@@ -3,9 +3,22 @@
 import json, random, pandas as pd
 from layout import point, RECTS
 import math
+DISPLAY = {"ak47": "AK-47", "m4a1": "M4A4", "awp": "AWP", "deagle": "Desert Eagle", "usp_silencer": "USP-S",
+           "glock": "Glock-18", "hegrenade": "HE Grenade"}
+HELD = ["AK-47", "M4A1-S", "AWP", "Desert Eagle", "USP-S", "Glock-18", "Flashbang", "knife_t", "Butterfly Knife"]
+
+
 class DemoParser:
     def __init__(self, path):
-        self.d = json.load(open(path))
+        with open(path) as f:
+            self.d = json.load(f)
+        self._k = None
+
+    def _kills(self):
+        if self._k is None:
+            self._k = {(e["tick"], str(e["attacker_steamid"])): e["weapon"]
+                       for e in self.d["events"].get("player_death", []) if e.get("attacker_steamid")}
+        return self._k
     def parse_header(self):
         return {"map_name": self.d["map"]}
     def parse_event(self, name, player=None, other=None):
@@ -16,7 +29,7 @@ class DemoParser:
         for t in ticks:
             for s, info in self.d["players"].items():
                 team = info["team_first"] if t < self.d["half_tick"] else 5 - info["team_first"]
-                rnd = random.Random(hash((s, t)) & 0xffffffff)
+                rnd = random.Random(hash((int(s), t)) & 0xffffffff)   # int statt str: String-Hashes ändern sich pro Prozess
                 x, y = point(rnd)
                 yaw = None
                 if "yaw" in props:   # Replay: gleichmäßige Bewegung
@@ -35,6 +48,10 @@ class DemoParser:
                     else:
                         level = random.Random(hash((team, t // 100)) & 0xffffffff).choice([900, 1600, 3300, 4700, 5600])
                         extra["current_equip_value"] = max(200, level + rnd.randint(-400, 400))
+                if "active_weapon_name" in props:
+                    # Angreifer hält einen Tick vor dem Kill die Kill-Waffe, alle anderen eine zufällige
+                    kill = self._kills().get((t + 1, s))
+                    extra["active_weapon_name"] = DISPLAY.get(kill, kill) if kill else rnd.choice(HELD)
                 rows.append({"tick": t, "steamid": int(s), "name": info["name"], "team_num": team,
                              "X": x, "Y": y, "Z": z, "health": 100, **extra})
         return pd.DataFrame(rows)

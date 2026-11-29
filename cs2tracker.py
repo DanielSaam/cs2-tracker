@@ -215,7 +215,7 @@ def ev(parser, name, **kw):
 LEVELS = {"de_nuke": -495, "de_vertigo": 11700}   # Z-Grenze: darunter = untere Ebene
 WALK_CELL = 24            # Rastergröße (Units) für den Map-Grundriss
 WALK_EVERY = 64           # jede wievielte Tick-Position (1 s) für den Grundriss gesammelt wird
-DATA_VERSION = 10      # erhöhen, wenn neue Stats dazukommen -> alte Einträge werden neu ausgewertet
+DATA_VERSION = 11     # erhöhen, wenn neue Stats dazukommen -> alte Einträge werden neu ausgewertet
 MOVING_SPEED = 100        # ab dieser Geschwindigkeit (Units/s) gilt ein Schuss als "in Bewegung"
 FIRST_SHOT_GAP = 32       # Ticks Pause (0,5 s), nach denen ein Schuss als "erster Schuss" zählt
 HIT_WINDOW = 2            # Ticks zwischen Schuss und Treffer-Event
@@ -593,7 +593,50 @@ def flash_stats(parser, me: str, deaths: list[dict], round_of, team_of) -> dict:
     return res
 
 
-BUY_TIME_S = 20          # Kaufzeit nach Rundenstart, falls buytime_ended fehlt
+KNIFE_WORDS = ("knife", "bayonet", "karambit", "dagger", "messer")
+UTILITY_WORDS = ("grenade", "flashbang", "molotov", "incendiary", "decoy", "c4")
+
+
+def weapon_group(name) -> str | None:
+    """Anzeigename aus active_weapon_name vereinheitlichen (Messer-Skins, Granaten)."""
+    if name is None or name != name or not str(name).strip():
+        return None
+    n = str(name).strip()
+    low = n.lower()
+    if any(w in low for w in KNIFE_WORDS):
+        return "Messer"
+    if any(w in low for w in UTILITY_WORDS):
+        return "Granate/C4"
+    return n
+
+
+def weapon_duels(parser, me: str, events: list[tuple]) -> tuple[dict, dict]:
+    """Duelle nach eigener Waffe (mit Distanzklasse) und nach Waffe des Gegners.
+    active_weapon_name wird einen Tick vor dem Kill gelesen: Am Todes-Tick ist die Waffe des Opfers schon leer."""
+    if not events:
+        return {}, {}
+    try:
+        df = parser.parse_ticks(["active_weapon_name"], ticks=sorted({t - 1 for t, *_ in events}))
+        held = {(int(r["tick"]), sid(r.get("steamid"))): weapon_group(r.get("active_weapon_name"))
+                for r in df.to_dict("records")}
+    except Exception:
+        return {}, {}
+    mine: dict[str, list] = {}
+    theirs: dict[str, list] = {}
+    for t, opp, won, b in events:
+        w, o = held.get((t - 1, me)), held.get((t - 1, opp))
+        if w:
+            # [gewonnen, verloren, [[gewonnen, verloren] je Distanzklasse]] – Duelle ohne Position nur in der Summe
+            row = mine.setdefault(w, [0, 0, [[0, 0] for _ in range(len(DUEL_BUCKETS) + 1)]])
+            row[0 if won else 1] += 1
+            if b is not None:
+                row[2][b][0 if won else 1] += 1
+        if o:
+            theirs.setdefault(o, [0, 0])[0 if won else 1] += 1
+    return mine, theirs
+
+
+BUY_TIME_S = 20         # Kaufzeit nach Rundenstart, falls buytime_ended fehlt
 ECO_MAX = 2000           # Team-Schnitt Ausrüstungswert: darunter Eco
 FULL_MIN = 4000          # ab hier voller Kauf, dazwischen Halb-/Force-Buy
 PISTOL_MAX = 1200        # erste Runde einer Hälfte mit so wenig Ausrüstung = Pistolenrunde
@@ -761,6 +804,7 @@ def analyze_demo(path: Path, me: str) -> dict | None:
         traded_round = [False] * n_rounds
         trade_kills = 0                # Kills am Mörder eines Teamkollegen innerhalb des Trade-Fensters
         duels = [[0, 0] for _ in range(len(DUEL_BUCKETS) + 1)]  # pro Distanzklasse: [gewonnen, verloren]
+        duel_events = []               # (Tick, Gegner, gewonnen, Distanzklasse) für Duelle nach Waffe
         entry_round = [0] * n_rounds   # 1 = Opening-Kill, -1 = Opening-Tod
         side = defaultdict(Counter)
         first_seen = set()
@@ -810,6 +854,7 @@ def analyze_demo(path: Path, me: str) -> dict | None:
                 b = duel_bucket(d)
                 if b is not None:
                     duels[b][0] += 1
+                duel_events.append((int(d["tick"]), vic, True, b))
                 # Trade-Kill: Opfer hat kurz vorher einen Teamkollegen getötet
                 t0 = int(d["tick"])
                 for d0 in reversed(deaths[:i]):
@@ -834,6 +879,7 @@ def analyze_demo(path: Path, me: str) -> dict | None:
                     b = duel_bucket(d)
                     if b is not None:
                         duels[b][1] += 1
+                    duel_events.append((int(d["tick"]), att, False, b))
                 # Trade: Mörder stirbt innerhalb des Fensters durch einen Teamkollegen
                 t0 = int(d["tick"])
                 for d2 in deaths[i + 1:]:
@@ -921,6 +967,7 @@ def analyze_demo(path: Path, me: str) -> dict | None:
                 aim["standing_hits"] += (not moving) and hit is not None
 
         flash = flash_stats(parser, me, deaths, round_of, team_of)
+        wduels, oduels = weapon_duels(parser, me, duel_events)
 
         # ---------------- Runden, KAST, Clutches
         won = [winners[r] == my_team[r] and my_team[r] != 0 for r in range(n_rounds)]
@@ -1026,6 +1073,8 @@ def analyze_demo(path: Path, me: str) -> dict | None:
             "duels": duels,                  # [[gewonnen, verloren], ...] je DUEL_BUCKETS-Klasse
             "flash": flash,
             "econ": econ,
+            "wduels": wduels,                # eigene Waffe -> [gewonnen, verloren, [[g, v] je Distanzklasse]]
+            "oduels": oduels,                # Waffe des Gegners -> [gewonnen, verloren]
             "k2": mk[2], "k3": mk[3], "k4": mk[4], "k5": mk[5],
             "clutch_attempts": clutch_att,
             "clutch_won": clutch_won,

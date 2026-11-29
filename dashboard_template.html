@@ -149,7 +149,7 @@ function agg(ms) {
     kast: r ? s("kast_rounds") / r : NaN, rating: ms.length ? s("rating") / ms.length : NaN,
     kpr: r ? k / r : NaN, udr: r ? s("util_damage") / r : NaN,
     entryK: s("entry_kills"), entryD: s("entry_deaths"),
-    duel: duelAgg(ms), flash: flashAgg(ms), econ: econAgg(ms),
+    duel: duelAgg(ms), flash: flashAgg(ms), econ: econAgg(ms), wd: weaponDuelAgg(ms),
     clA: s("clutch_attempts"), clW: s("clutch_won"),
     fa: s("flash_assists"), k3: s("k3"), k4: s("k4"), k5: s("k5"),
     t: { r: s("t_rounds"), w: s("t_won"), k: s("t_kills"), d: s("t_deaths") },
@@ -223,6 +223,45 @@ function econCard(e) {
       <div title="Du hast voll gekauft, während dein Team im Schnitt Eco gespielt hat">Alleine gekauft</div><div>${e.soloBuy}</div>
       <div title="Du hast gespart, während dein Team voll gekauft hat">Alleine gespart</div><div>${e.soloSave}</div>
     </div></div></div></section>`;
+}
+
+// Duelle nach Waffe gibt es erst ab Datenversion 11 (Felder "wduels"/"oduels").
+function weaponDuelAgg(ms) {
+  const nm = ms.filter(m => m.wduels);
+  const mine = {}, theirs = {};
+  nm.forEach(m => {
+    Object.entries(m.wduels).forEach(([w, [won, lost, dist]]) => {
+      const x = mine[w] ||= { won: 0, lost: 0, dist: DUEL_LABELS.map(() => [0, 0]) };
+      x.won += won; x.lost += lost;
+      dist.forEach((b, i) => { x.dist[i][0] += b[0]; x.dist[i][1] += b[1]; });
+    });
+    Object.entries(m.oduels || {}).forEach(([w, [won, lost]]) => {
+      const x = theirs[w] ||= { won: 0, lost: 0 };
+      x.won += won; x.lost += lost;
+    });
+  });
+  const list = o => Object.entries(o).map(([w, x]) => ({ w, ...x, n: x.won + x.lost })).sort((p, q) => q.n - p.n);
+  return { n: nm.length, mine: list(mine), theirs: list(theirs) };
+}
+
+function weaponDuelCard(d) {
+  const head = `<h2>Duelle nach Waffe <span class="sub">gewonnene Duelle (Kill) und verlorene (Tod), Waffe einen Tick vor dem Kill${d.n && d.n < DATA.matches.length ? ` · ${d.n} Matches` : ""}</span></h2>`;
+  if (!d.n) return `<section><div class="card">${head}<div class="sub">Erscheint, sobald Matches mit der neuen Version eingelesen sind.</div></div></section>`;
+  const MIN = 3;
+  const rate = (w, n) => n ? pct(w / n) : "–";
+  const cls = (w, n) => n >= MIN ? (w / n >= 0.5 ? "up" : "down") : "flat";
+  const mineRows = d.mine.filter(x => x.n >= MIN).slice(0, 10).map(x => `<tr><td>${esc(x.w)}</td><td>${x.n}</td>
+      <td class="${cls(x.won, x.n)}">${rate(x.won, x.n)}</td>
+      ${x.dist.map(([w, l], i) => `<td class="${cls(w, w + l)}" title="${DUEL_LABELS[i]}: ${w} gewonnen, ${l} verloren">${rate(w, w + l)}</td>`).join("")}</tr>`).join("");
+  const theirRows = d.theirs.filter(x => x.n >= MIN).slice(0, 10).map(x => `<tr><td>${esc(x.w)}</td><td>${x.n}</td>
+      <td class="${cls(x.won, x.n)}">${rate(x.won, x.n)}</td></tr>`).join("");
+  const none = `<div class="sub">Noch zu wenige Duelle (mind. ${MIN} pro Waffe).</div>`;
+  return `<section><div class="card">${head}<div class="split">
+    <div><h3 class="sub" style="margin:0 0 6px">Mit deiner Waffe</h3>${mineRows ? `<table><thead><tr><th>Waffe</th><th>Duelle</th><th>Gewonnen</th>
+      ${DUEL_LABELS.map(l => `<th>${l}</th>`).join("")}</tr></thead><tbody>${mineRows}</tbody></table>` : none}</div>
+    <div><h3 class="sub" style="margin:0 0 6px">Gegen die Waffe des Gegners</h3>${theirRows ? `<table><thead><tr><th>Waffe</th><th>Duelle</th><th>Gewonnen</th></tr></thead>
+      <tbody>${theirRows}</tbody></table>` : none}</div>
+    </div></div></section>`;
 }
 
 function aimAgg(ms) {
@@ -366,6 +405,8 @@ function render() {
   </section>
 
   ${econCard(a.econ)}
+
+  ${weaponDuelCard(a.wd)}
 
   <section class="grid2">
     <div class="card">
@@ -1088,6 +1129,13 @@ function tips(a, recent, before, hasCmp) {
   if (f.n >= 3 && f.thrown / f.rounds < 0.3) t.push(`Du wirfst nur ${fmt(f.thrown / f.rounds, 2)} Flashes pro Runde. Mehr Flashes vor Peeks und Executes geben deinem Team leichtere Duelle.`);
   else if (f.thrown >= 15 && f.effective / f.thrown < 0.4) t.push(`Nur ${pct(f.effective / f.thrown)} deiner Flashes blenden einen Gegner spürbar. Lerne ein paar Popflashes für deine Standard-Positionen, die über Kopfhöhe oder hinter Ecken platzen.`);
   if (f.thrown >= 15 && f.team > f.enemies * 0.5) t.push(`Deine Flashes blenden fast so oft dein Team (${f.team}×) wie die Gegner (${f.enemies}×). Sag Flashes an und wirf sie so, dass sie hinter deinen Mitspielern platzen.`);
+  const wd = a.wd, totalW = wd.mine.reduce((s, x) => s + x.won, 0), totalN = wd.mine.reduce((s, x) => s + x.n, 0);
+  const weak = wd.mine.filter(x => x.w !== "Granate/C4" && x.w !== "Messer" && x.n >= 15 && x.won / x.n < totalW / totalN - 0.15)[0];
+  if (weak) t.push(`Mit ${esc(weak.w)} gewinnst du nur ${pct(weak.won / weak.n)} deiner Duelle (insgesamt ${pct(totalW / totalN)}). Übe sie gezielt im Deathmatch oder greif in diesen Runden zu einer anderen Waffe.`);
+  const nade = wd.mine.find(x => x.w === "Granate/C4");
+  if (nade && nade.lost >= 5) t.push(`${nade.lost}× bist du mit einer Granate oder der Bombe in der Hand gestorben. Wirf Utility aus der Deckung und wechsle danach sofort zurück auf die Waffe.`);
+  const awp = wd.mine.find(x => x.w === "AWP");
+  if (awp) { const [w, l] = awp.dist[0]; if (w + l >= 6 && w / (w + l) < 0.4) t.push(`Mit der AWP verlierst du die meisten Duelle unter 10 m (${pct(w / (w + l))} gewonnen). Halte mit ihr eher lange Winkel und weiche engen Ecken aus.`); }
   const e = a.econ;
   if (e.antiEco[0] >= 8 && e.antiEco[1] / e.antiEco[0] < 0.8) t.push(`Gegen Eco-Runden der Gegner gewinnt ihr nur ${pct(e.antiEco[1] / e.antiEco[0])}. Mit voller Ausrüstung gegen Pistolen nicht einzeln peeken, sondern zusammen spielen und auf Distanz bleiben.`);
   if (e.n >= 3 && e.soloBuy + e.soloSave >= Math.max(3, e.rounds * 0.08)) t.push(`In ${e.soloBuy + e.soloSave} Runden hast du anders gekauft als dein Team (${e.soloBuy}× alleine gekauft, ${e.soloSave}× alleine gespart). Gemeinsam kaufen oder sparen gewinnt mehr Runden als ein einzelnes Gewehr.`);

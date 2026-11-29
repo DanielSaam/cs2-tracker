@@ -62,10 +62,13 @@ Eigenheiten echter Demos:
 - Wirtschaft: `current_equip_value` bei `buytime_ended` (20 s nach `round_freeze_end`) ist stabil und enthält
   auch behaltene Waffen. Messpunkt über den Rundenstart zuordnen, nicht über `round_of(buytime_ended)`.
   Schwellen pro Team-Schnitt: Eco < 2000, Halb < 4000, sonst voll; Pistole = erste Runde einer Hälfte ≤ 1200.
-- Für spätere Features sind auch die Tick-Props `pitch`, `balance`, `armor_value`, `is_alive` und
-  `active_weapon_name` vorhanden. Die Tick-Prop `velocity_X` ist unbrauchbar (riesige Werte, oft leer).
+- `active_weapon_name` (Anzeigename wie „AK-47“) ist am Todes-Tick des Opfers schon leer → einen Tick vorher
+  lesen. Messer heißen uneinheitlich (`knife_t`, Skin-Namen) → `weapon_group()` fasst Messer und Granaten zusammen.
+- Für spätere Features sind auch die Tick-Props `pitch`, `balance`, `armor_value` und `is_alive` vorhanden.
+  Die Tick-Prop `velocity_X` ist unbrauchbar (riesige Werte, oft leer).
+- Attrappe: Zufall nur mit int-Seeds (`hash()` von Strings ändert sich pro Prozess, Nachrechnungen weichen sonst ab).
 
 ## Ideen für später
 
-Crosshair Placement, Reaktionszeit, Duelle nach Waffe (`active_weapon_name`), Granaten-Karte mit Flugbahnen,
+Crosshair Placement, Reaktionszeit, Granaten-Karte mit Flugbahnen,
 Tilt-Erkennung, Ziele, KI-Coach über lokales Ollama, Hintergrunddienst (FastAPI) mit Zugriff vom Handy.
