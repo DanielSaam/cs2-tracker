@@ -15,6 +15,7 @@ import argparse
 import bz2
 import gzip
 import json
+import math
 import os
 import re
 import shutil
@@ -215,7 +216,7 @@ def ev(parser, name, **kw):
 LEVELS = {"de_nuke": -495, "de_vertigo": 11700}   # Z-Grenze: darunter = untere Ebene
 WALK_CELL = 24            # Rastergröße (Units) für den Map-Grundriss
 WALK_EVERY = 64           # jede wievielte Tick-Position (1 s) für den Grundriss gesammelt wird
-DATA_VERSION = 11     # erhöhen, wenn neue Stats dazukommen -> alte Einträge werden neu ausgewertet
+DATA_VERSION = 12    # erhöhen, wenn neue Stats dazukommen -> alte Einträge werden neu ausgewertet
 MOVING_SPEED = 100        # ab dieser Geschwindigkeit (Units/s) gilt ein Schuss als "in Bewegung"
 FIRST_SHOT_GAP = 32       # Ticks Pause (0,5 s), nach denen ein Schuss als "erster Schuss" zählt
 HIT_WINDOW = 2            # Ticks zwischen Schuss und Treffer-Event
@@ -636,7 +637,88 @@ def weapon_duels(parser, me: str, events: list[tuple]) -> tuple[dict, dict]:
     return mine, theirs
 
 
-BUY_TIME_S = 20         # Kaufzeit nach Rundenstart, falls buytime_ended fehlt
+CP_STEP = 2               # Ticks zwischen zwei Messpunkten für Sichtkontakte
+CP_GAP_S = 2              # so lange muss ein Gegner unsichtbar gewesen sein, damit es eine neue Begegnung ist
+CP_MAX_DEG = 90           # Begegnungen außerhalb des Sichtfelds (Gegner hinter mir) nicht werten
+CP_HIT_S = 3              # Zeit bis zum ersten Treffer nur werten, wenn er so schnell kommt
+EYE_STAND, EYE_DUCK = 64, 46   # Augen- bzw. Kopfhöhe über den Füßen (mit One-Tap-Headshots geprüft)
+
+
+def _eye(z, duck) -> float:
+    return z + EYE_STAND - (EYE_STAND - EYE_DUCK) * (num(duck) or 0)
+
+
+def crosshair_stats(parser, me: str, end_ticks: list[int], round_of) -> list[list]:
+    """Crosshair Placement: Winkel zwischen meinem Blick und dem Kopf eines Gegners in dem Moment,
+    in dem er für mich sichtbar wird. Sichtbarkeit aus approximate_spotted_by (Berechnung des Spiels),
+    also ohne Kartengeometrie. Dazu die Zeit bis zu meinem ersten Treffer an diesem Gegner.
+    Rückgabe: [[horizontal °, vertikal ° (positiv = Fadenkreuz zu tief), Distanz m, Zeit bis Treffer s|None], ...]"""
+    starts = {}
+    for e in ev(parser, "round_freeze_end"):
+        r = round_of(int(e["tick"]))
+        if 0 <= r < len(end_ticks):
+            starts.setdefault(r, int(e["tick"]))
+    ticks = [tk for r, s in sorted(starts.items()) for tk in range(s, end_ticks[r] + 1, CP_STEP)]
+    if not ticks:
+        return []
+    try:
+        df = parser.parse_ticks(["approximate_spotted_by", "X", "Y", "Z", "yaw", "pitch", "duck_amount",
+                                 "health", "team_num"], ticks=ticks)
+    except Exception:
+        return []
+    if df is None or len(df) == 0 or "approximate_spotted_by" not in df.columns or "pitch" not in df.columns:
+        return []
+    at: dict[int, dict] = defaultdict(dict)
+    for row in df.to_dict("records"):
+        at[int(row["tick"])][sid(row.get("steamid"))] = row
+    hits = defaultdict(list)   # Gegner -> Ticks meiner Waffentreffer (Granatenschaden ist keine Reaktion)
+    for h in ev(parser, "player_hurt"):
+        if sid(h.get("attacker_steamid")) == me and is_gun(wname(h.get("weapon"))):
+            hits[sid(h.get("user_steamid"))].append(int(h["tick"]))
+    for v in hits.values():
+        v.sort()
+
+    def spotted_by_me(row) -> bool:
+        try:
+            return me in {sid(x) for x in row.get("approximate_spotted_by") or []}
+        except TypeError:
+            return False
+
+    out, last_seen, cur_round = [], {}, None
+    for tk in ticks:
+        r = round_of(tk)
+        if r != cur_round:
+            cur_round, last_seen = r, {}
+        m = at.get(tk, {}).get(me)
+        if not m or (num(m.get("health")) or 0) <= 0:
+            continue
+        for s, row in at[tk].items():
+            if s == me or norm_team(row.get("team_num")) in (0, norm_team(m.get("team_num"))):
+                continue
+            if (num(row.get("health")) or 0) <= 0 or not spotted_by_me(row):
+                continue
+            new = tk - last_seen.get(s, -10**9) > CP_GAP_S * TICKRATE
+            last_seen[s] = tk
+            if not new:
+                continue
+            vals = [num(m.get(k)) for k in ("X", "Y", "Z", "yaw", "pitch")] + [num(row.get(k)) for k in ("X", "Y", "Z")]
+            if None in vals:
+                continue
+            mx, my, mz, yaw, pitch, ex, ey, ez = vals
+            dx, dy = ex - mx, ey - my
+            dz = _eye(ez, row.get("duck_amount")) - _eye(mz, m.get("duck_amount"))
+            flat = math.hypot(dx, dy)
+            h = (math.degrees(math.atan2(dy, dx)) - yaw + 180) % 360 - 180
+            v = pitch - (-math.degrees(math.atan2(dz, flat)))   # Pitch: positiv = nach unten
+            if math.hypot(h, v) > CP_MAX_DEG:
+                continue
+            first_hit = next((x for x in hits.get(s, []) if tk <= x <= tk + CP_HIT_S * TICKRATE), None)
+            out.append([round(h, 1), round(v, 1), round(flat * UNIT_M, 1),
+                        round((first_hit - tk) / TICKRATE, 2) if first_hit is not None else None])
+    return out
+
+
+BUY_TIME_S = 20        # Kaufzeit nach Rundenstart, falls buytime_ended fehlt
 ECO_MAX = 2000           # Team-Schnitt Ausrüstungswert: darunter Eco
 FULL_MIN = 4000          # ab hier voller Kauf, dazwischen Halb-/Force-Buy
 PISTOL_MAX = 1200        # erste Runde einer Hälfte mit so wenig Ausrüstung = Pistolenrunde
@@ -968,6 +1050,7 @@ def analyze_demo(path: Path, me: str) -> dict | None:
 
         flash = flash_stats(parser, me, deaths, round_of, team_of)
         wduels, oduels = weapon_duels(parser, me, duel_events)
+        crosshair = crosshair_stats(parser, me, end_ticks, round_of)
 
         # ---------------- Runden, KAST, Clutches
         won = [winners[r] == my_team[r] and my_team[r] != 0 for r in range(n_rounds)]
@@ -1075,6 +1158,7 @@ def analyze_demo(path: Path, me: str) -> dict | None:
             "econ": econ,
             "wduels": wduels,                # eigene Waffe -> [gewonnen, verloren, [[g, v] je Distanzklasse]]
             "oduels": oduels,                # Waffe des Gegners -> [gewonnen, verloren]
+            "cp": crosshair,                 # Begegnungen: [horizontal °, vertikal °, Distanz m, Zeit bis Treffer s|None]
             "k2": mk[2], "k3": mk[3], "k4": mk[4], "k5": mk[5],
             "clutch_attempts": clutch_att,
             "clutch_won": clutch_won,

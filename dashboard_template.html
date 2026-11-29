@@ -149,7 +149,7 @@ function agg(ms) {
     kast: r ? s("kast_rounds") / r : NaN, rating: ms.length ? s("rating") / ms.length : NaN,
     kpr: r ? k / r : NaN, udr: r ? s("util_damage") / r : NaN,
     entryK: s("entry_kills"), entryD: s("entry_deaths"),
-    duel: duelAgg(ms), flash: flashAgg(ms), econ: econAgg(ms), wd: weaponDuelAgg(ms),
+    duel: duelAgg(ms), flash: flashAgg(ms), econ: econAgg(ms), wd: weaponDuelAgg(ms), cp: crosshairAgg(ms),
     clA: s("clutch_attempts"), clW: s("clutch_won"),
     fa: s("flash_assists"), k3: s("k3"), k4: s("k4"), k5: s("k5"),
     t: { r: s("t_rounds"), w: s("t_won"), k: s("t_kills"), d: s("t_deaths") },
@@ -261,6 +261,54 @@ function weaponDuelCard(d) {
       ${DUEL_LABELS.map(l => `<th>${l}</th>`).join("")}</tr></thead><tbody>${mineRows}</tbody></table>` : none}</div>
     <div><h3 class="sub" style="margin:0 0 6px">Gegen die Waffe des Gegners</h3>${theirRows ? `<table><thead><tr><th>Waffe</th><th>Duelle</th><th>Gewonnen</th></tr></thead>
       <tbody>${theirRows}</tbody></table>` : none}</div>
+    </div></div></section>`;
+}
+
+// Crosshair Placement gibt es erst ab Datenversion 12 (Feld "cp": [horizontal, vertikal, Distanz m, Zeit bis Treffer]).
+const median = a => { if (!a.length) return NaN; const s = a.slice().sort((x, y) => x - y), m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
+const CP_BINS = [[0, 2, "unter 2°"], [2, 5, "2–5°"], [5, 10, "5–10°"], [10, 20, "10–20°"], [20, 999, "über 20°"]];
+const DUEL_LIMITS = [0, 10, 20, 30, 1e9];   // wie DUEL_BUCKETS in cs2tracker.py
+function crosshairAgg(ms) {
+  const nm = ms.filter(m => m.cp);
+  const enc = nm.flatMap(m => m.cp);
+  const tot = enc.map(([h, v]) => Math.hypot(h, v));
+  const ttd = enc.map(e => e[3]).filter(x => x != null);
+  return {
+    n: nm.length, count: enc.length,
+    med: median(tot), medH: median(enc.map(e => Math.abs(e[0]))), medV: median(enc.map(e => e[1])),
+    good: enc.length ? tot.filter(x => x <= 5).length / enc.length : NaN,
+    bins: CP_BINS.map(([lo, hi]) => tot.filter(x => x >= lo && x < hi).length),
+    byDist: DUEL_LABELS.map((_, i) => {
+      const xs = enc.filter(e => e[2] >= DUEL_LIMITS[i] && e[2] < DUEL_LIMITS[i + 1]);
+      return { n: xs.length, med: median(xs.map(([h, v]) => Math.hypot(h, v))), medV: median(xs.map(e => e[1])) };
+    }),
+    ttd: median(ttd), ttdN: ttd.length,
+  };
+}
+const deg = v => isNaN(v) ? "–" : v.toFixed(1).replace(".", ",") + "°";
+const vDir = v => isNaN(v) ? "–" : Math.abs(v) < 0.3 ? "auf Kopfhöhe" : `${deg(Math.abs(v))} zu ${v > 0 ? "tief" : "hoch"}`;
+
+function crosshairCard(c) {
+  const head = `<h2>Crosshair Placement <span class="sub" title="Gemessen in dem Moment, in dem das Spiel einen Gegner für dich als sichtbar markiert (vorher mind. 2 s nicht sichtbar). Kills durch Smoke oder Wände ohne Sichtkontakt zählen nicht.">Abstand deines Fadenkreuzes zum Kopf des Gegners, wenn er sichtbar wird${c.n && c.n < DATA.matches.length ? ` · ${c.n} Matches` : ""}</span></h2>`;
+  if (!c.n) return `<section><div class="card">${head}<div class="sub">Erscheint, sobald Matches mit der neuen Version eingelesen sind.</div></div></section>`;
+  if (!c.count) return `<section><div class="card">${head}<div class="sub">Keine Sichtkontakte gefunden.</div></div></section>`;
+  const bMax = Math.max(...c.bins, 1);
+  const bins = CP_BINS.map(([, , label], i) => `<div class="barrow"><div>${label}</div>
+      <div><div class="bar" style="width:${c.bins[i] / bMax * 100}%"></div></div><div class="n">${pct(c.bins[i] / c.count)}</div></div>`).join("");
+  const dist = c.byDist.map((x, i) => `<tr><td>${DUEL_LABELS[i]}</td><td>${x.n}</td><td>${deg(x.med)}</td><td>${vDir(x.medV)}</td></tr>`).join("");
+  return `<section><div class="card">${head}<div class="split">
+    <div><div class="kv">
+        <div>Sichtkontakte</div><div>${c.count}</div>
+        <div title="Median des Winkels zwischen Blickrichtung und Kopf">Abstand zum Kopf (Median)</div><div>${deg(c.med)}</div>
+        <div>davon seitlich</div><div>${deg(c.medH)}</div>
+        <div>Höhe des Fadenkreuzes</div><div class="${Math.abs(c.medV) > 1.5 ? "down" : ""}">${vDir(c.medV)}</div>
+        <div>Fadenkreuz höchstens 5° vom Kopf</div><div>${pct(c.good)}</div>
+        <div title="Vom Sichtkontakt bis zu deinem ersten Waffentreffer an diesem Gegner, nur wenn er innerhalb von 3 s kommt (${c.ttdN} Fälle)">Zeit bis zum ersten Treffer</div><div>${isNaN(c.ttd) ? "–" : Math.round(c.ttd * 1000) + " ms"}</div>
+      </div>
+      <h3 class="sub" style="margin:14px 0 6px">Verteilung</h3>${bins}</div>
+    <div><h3 class="sub" style="margin:0 0 6px">Nach Distanz</h3><table><thead><tr><th>Distanz</th><th>Kontakte</th><th>Abstand (Median)</th><th>Höhe</th></tr></thead>
+      <tbody>${dist}</tbody></table>
+      <div class="sub" style="margin-top:8px">Auf kurze Distanz ist derselbe Versatz am Bildschirm ein größerer Winkel, deshalb sind die Werte dort höher.</div></div>
     </div></div></section>`;
 }
 
@@ -408,6 +456,8 @@ function render() {
 
   ${weaponDuelCard(a.wd)}
 
+  ${crosshairCard(a.cp)}
+
   <section class="grid2">
     <div class="card">
       <h2>Aim und Technik</h2>
@@ -528,6 +578,7 @@ function openMatch(file) {
       ${tile("KAST", pct(m.kast_rounds / m.rounds), null)}
       ${tile("Opening K / T", `${m.entry_kills || 0} / ${m.entry_deaths || 0}`, null)}
       ${m.duels ? tile("Tode getradet", `${m.traded_deaths} / ${m.deaths}`, null) : ""}
+      ${m.cp && m.cp.length ? tile("Crosshair", deg(median(m.cp.map(([h, v]) => Math.hypot(h, v)))), null) : ""}
       ${m.econ && m.econ.my_equip != null ? tile("Ø Ausrüstung", "$" + m.econ.my_equip, null) : ""}
       ${m.flash && m.flash.thrown ? tile("Flashes wirksam", `${m.flash.effective} / ${m.flash.thrown}`, null) : ""}
       ${m.aim && m.aim.shots ? tile("Genauigkeit", pct(m.aim.hits / m.aim.shots), null) + tile("In Bewegung", pct(m.aim.moving_shots / m.aim.speed_known), null) : ""}
@@ -1129,6 +1180,9 @@ function tips(a, recent, before, hasCmp) {
   if (f.n >= 3 && f.thrown / f.rounds < 0.3) t.push(`Du wirfst nur ${fmt(f.thrown / f.rounds, 2)} Flashes pro Runde. Mehr Flashes vor Peeks und Executes geben deinem Team leichtere Duelle.`);
   else if (f.thrown >= 15 && f.effective / f.thrown < 0.4) t.push(`Nur ${pct(f.effective / f.thrown)} deiner Flashes blenden einen Gegner spürbar. Lerne ein paar Popflashes für deine Standard-Positionen, die über Kopfhöhe oder hinter Ecken platzen.`);
   if (f.thrown >= 15 && f.team > f.enemies * 0.5) t.push(`Deine Flashes blenden fast so oft dein Team (${f.team}×) wie die Gegner (${f.enemies}×). Sag Flashes an und wirf sie so, dass sie hinter deinen Mitspielern platzen.`);
+  const cp = a.cp;
+  if (cp.count >= 30 && cp.medV > 1.5) t.push(`Dein Fadenkreuz ist beim Sichtkontakt im Median ${deg(cp.medV)} unter dem Kopf des Gegners. Halte es beim Laufen und vor Peeks bewusst auf Kopfhöhe, an Kanten und Türrahmen orientieren.`);
+  if (cp.count >= 30 && cp.medH > 6) t.push(`Gegner tauchen im Median ${deg(cp.medH)} seitlich von deinem Fadenkreuz auf. Zieh das Fadenkreuz vor dem Peek an die Kante, hinter der der Gegner stehen kann, statt in die Mitte des Raums.`);
   const wd = a.wd, totalW = wd.mine.reduce((s, x) => s + x.won, 0), totalN = wd.mine.reduce((s, x) => s + x.n, 0);
   const weak = wd.mine.filter(x => x.w !== "Granate/C4" && x.w !== "Messer" && x.n >= 15 && x.won / x.n < totalW / totalN - 0.15)[0];
   if (weak) t.push(`Mit ${esc(weak.w)} gewinnst du nur ${pct(weak.won / weak.n)} deiner Duelle (insgesamt ${pct(totalW / totalN)}). Übe sie gezielt im Deathmatch oder greif in diesen Runden zu einer anderen Waffe.`);

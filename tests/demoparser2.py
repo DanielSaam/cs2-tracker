@@ -52,6 +52,15 @@ class DemoParser:
                     # Angreifer hält einen Tick vor dem Kill die Kill-Waffe, alle anderen eine zufällige
                     kill = self._kills().get((t + 1, s))
                     extra["active_weapon_name"] = DISPLAY.get(kill, kill) if kill else rnd.choice(HELD)
+                if "pitch" in props:
+                    extra["pitch"] = rnd.uniform(-4, 6)
+                if "duck_amount" in props:
+                    extra["duck_amount"] = rnd.choice([0.0, 0.0, 0.0, 1.0])
+                if "approximate_spotted_by" in props:
+                    # Gegner sehen diesen Spieler in festen Zeitfenstern (alle paar Sekunden für ~1 s)
+                    enemies = [o for o, oi in self.d["players"].items()
+                               if (oi["team_first"] if t < self.d["half_tick"] else 5 - oi["team_first"]) != team]
+                    extra["approximate_spotted_by"] = [int(o) for o in enemies if (t // 64 + int(s) + int(o)) % 6 == 0]
                 rows.append({"tick": t, "steamid": int(s), "name": info["name"], "team_num": team,
                              "X": x, "Y": y, "Z": z, "health": 100, **extra})
         return pd.DataFrame(rows)

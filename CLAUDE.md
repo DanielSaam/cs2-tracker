@@ -64,11 +64,17 @@ Eigenheiten echter Demos:
   Schwellen pro Team-Schnitt: Eco < 2000, Halb < 4000, sonst voll; Pistole = erste Runde einer Hälfte ≤ 1200.
 - `active_weapon_name` (Anzeigename wie „AK-47“) ist am Todes-Tick des Opfers schon leer → einen Tick vorher
   lesen. Messer heißen uneinheitlich (`knife_t`, Skin-Namen) → `weapon_group()` fasst Messer und Granaten zusammen.
-- Für spätere Features sind auch die Tick-Props `pitch`, `balance`, `armor_value` und `is_alive` vorhanden.
+- Crosshair Placement: Sichtbarkeit aus der Tick-Prop `approximate_spotted_by` (Liste der SteamIDs, die den
+  Spieler sehen; vom Spiel berechnet). Augen- und Kopfhöhe 64 Units stehend, 46 geduckt (`duck_amount`);
+  mit One-Tap-Headshots geprüft (Median −0,1°). `pitch` positiv = nach unten. Spray-Headshots liegen ~7 Units
+  tiefer (Rückstoß), deshalb nie mit allen Headshots kalibrieren. Rund 20 % der Kills haben keinen Sichtkontakt
+  davor (Smoke, Wallbang, nur teilweise sichtbar, Markierung erst im Kill-Tick) – das ist so gewollt.
+  Abfrage alle 2 Ticks im Rundenfenster dauert ~2 s pro Match (Attrappe deutlich langsamer).
+- Für spätere Features sind auch die Tick-Props `balance`, `armor_value` und `is_alive` vorhanden.
   Die Tick-Prop `velocity_X` ist unbrauchbar (riesige Werte, oft leer).
 - Attrappe: Zufall nur mit int-Seeds (`hash()` von Strings ändert sich pro Prozess, Nachrechnungen weichen sonst ab).
 
 ## Ideen für später
 
-Crosshair Placement, Reaktionszeit, Granaten-Karte mit Flugbahnen,
+Granaten-Karte mit Flugbahnen,
 Tilt-Erkennung, Ziele, KI-Coach über lokales Ollama, Hintergrunddienst (FastAPI) mit Zugriff vom Handy.
