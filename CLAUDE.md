@@ -18,7 +18,15 @@ Der Tracker soll auch unter Linux laufen: keine Windows-only-APIs ohne `sys.plat
   - Rundenzuordnung über `round_officially_ended` (Fallback `round_end`), Warmup über
     `round_announce_match_start`. Teams pro Runde aus `parse_ticks(["team_num"])` am Rundenende (Seitenwechsel!).
   - Spieldatum aus `.dem.info` (Protobuf, Feld 2 = matchtime), sonst Dateidatum (`date_src`).
-  - Heatmap-Grundriss: Raster der Laufwege aller Spieler (Tabelle `walk`), keine Radar-Bilder.
+  - Karten-Hintergrund: echte Radar-Karten aus `game/csgo/pak01_dir.vpk` (`Vpk`, `radar_infos()`), einmalig als PNG
+    nach `maps/` (Valves Bilder, nicht committen), gemerkt in `maps/radar.json` (auch Maps ohne Radar, neu bei
+    geänderter VPK). Übersichtsdatei `resource/overviews/<map>.txt` (KeyValues, `parse_kv`): `pos_x`, `pos_y`,
+    `scale`, `verticalsections` → `split` (Ebenengrenze, `ensure_levels()` überschreibt `LEVELS`). Bild
+    `panorama/images/overheadmaps/<map>[_lower]_radar_psd.vtex_c`: alle Defuse-Radare Format 28 (BGRA8888), 1024²,
+    eine Stufe, LZ4-Block hinter dem Ressourcen-Teil (`vtex_decode`). DXT5 (cs_italy u. a.) wird nicht gelesen.
+    `box` = deckende Pixel (Alpha ≥ 100) als Ausschnitt; die `inset_*`-Werte der Übersicht passen nicht (Nuke 0,33).
+    Dashboard: `radarFor()`/`drawRadar()`, Bildpixel = ((x − pos_x)/scale, (pos_y − y)/scale). Fehlt das Bild,
+    Grundriss aus den Laufwegen (Tabelle `walk`) wie bisher.
   - 2D-Replay: `replays/<sha1>.js` (JSONP, lädt auch über `file://`), 4 Bilder/s.
   - Demo-Download (`download_new_matches()`, vor `collect_demos()`): lädt `steam_api64.dll` / `libsteam_api.so` aus
     `game/bin/...` des CS2-Ordners per `ctypes`, `SteamAPI_InitFlat` mit `SteamAppId=730`, ISteamGameCoordinator über
@@ -47,7 +55,7 @@ Optionen: `--rebuild`, `--reset`, `--only-dashboard`, `--choose-player`, `--no-o
   am besten mit einer unabhängigen Nachrechnung aus den Rohdaten.
 - Zahlen gegen Rohdaten gegenprüfen (Kills, Treffer, Runden), nicht nur „läuft ohne Fehler“.
 - Dashboard nach Änderungen im Browser ansehen und auf JS-Fehler prüfen.
-- Persönliches nie committen: `config.json`, `cs2stats.db`, `dashboard.html`, `replays/` (siehe `.gitignore`).
+- Persönliches nie committen: `config.json`, `cs2stats.db`, `dashboard.html`, `replays/`, `maps/` (siehe `.gitignore`).
 
 ## Diagnose
 
@@ -59,7 +67,8 @@ Download. `--raw` zeigt die GC-Antwort als Feldbaum. Ausgabe auch in `diagnose_d
 
 ## Offene Punkte (mit echten Demos noch nicht geprüft)
 
-- Ebenen-Grenzen in `LEVELS` (Nuke −495, Vertigo 11700): `diagnose.py` mit einer Nuke-/Vertigo-Demo.
+- Ebenen mit echten Demos: Die Grenzen (Nuke −495, Vertigo 11700, Train −50) stehen so in Valves Übersichtsdateien,
+  die unteren Radar-Bilder wurden aber noch nicht mit einer Nuke-/Vertigo-/Train-Demo im Dashboard angesehen.
 - Ob `demo_gototick <tick>` in CS2 genau an der Parser-Tick-Position landet.
 - `.dem.info`: matchtime aus Feld 2 wird gelesen, ob das Datum stimmt, muss der Nutzer bestätigen.
 - Match-Art FACEIT (`match_mode()`): Erkennung über „faceit“ im `server_name` des Headers oder im Dateipfad ist mit
@@ -97,6 +106,9 @@ Eigenheiten echter Demos:
   `rank_type_id` 11 = Premier, 12 = Competitive, 7 = Wingman, `num_wins`). 0 = kein sichtbares Rating (Platzierung);
   nach der Platzierung ist nur `rank_old` 0. Bei Premier schließt `rank_new` an `rank_old` des nächsten Matches an
   (gute Kontrolle, Lücken = fehlende Demos). Farbstufen in `CS_TIERS` im Dashboard.
+- Radar-Karten (geprüft 29.11.2026 mit 10 echten Demos): Positionen landen auf deckenden Radar-Pixeln, Mirage, Dust2,
+  Inferno, Anubis, Cache 100 %, Ancient 99 %, Cobblestone 86 % (Rest in Bereichen, die das Radar-Bild nicht zeigt).
+  Prüfung im Browser über einen lokalen Server (`python -m http.server`), `file://` lässt der Browser-Bereich nicht zu.
 - Demo-Download (geprüft 29.11.2026 mit echtem Steam): Auf das GC-Hello (4006) kommt bei CS2 keine Begrüßung (4004),
   die Abfrage klappt trotzdem (Antwort nach ~5 s). Link im letzten Rundenstand (MatchInfo Feld 5, darin Feld 3):
   `http://replay<N>.valve.net/730/<id>_<reservation>.dem.bz2`. CS2 speichert das als `match730_<id>_<reservation>_<N>.dem`.

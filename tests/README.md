@@ -19,6 +19,8 @@ darüber laufen und prüft u. a.:
 - die JavaScript-Syntax des erzeugten Dashboards (wenn `node` installiert ist)
 - den Demo-Download mit einer Steam-Attrappe und einem lokalen Server: Entpacken, `.dem.info`, keine Doppelten,
   abgelaufene und abgebrochene Downloads, anderer Steam-Account
+- die Radar-Karten mit einer künstlichen CS2-Installation (VPK, Übersichtsdatei, LZ4- und ungepacktes Bild):
+  Umrechnung, Ebenengrenze, sichtbarer Ausschnitt, Farben im PNG
 
 Projektdateien (`config.json`, `cs2stats.db`, `dashboard.html`, `replays/`) werden nicht angefasst.
 Mit `run_tests.py 30` laufen mehr Demos durch (dauert entsprechend länger).

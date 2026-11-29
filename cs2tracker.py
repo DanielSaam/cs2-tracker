@@ -20,12 +20,14 @@ import os
 import re
 import shutil
 import sqlite3
+import struct
 import subprocess
 import sys
 import tempfile
 import time
 import traceback
 import webbrowser
+import zlib
 from collections import Counter, defaultdict
 from contextlib import contextmanager
 from datetime import datetime
@@ -611,11 +613,288 @@ def ev(parser, name, **kw):
     return df.to_dict("records")
 
 
+# --------------------------------------------------------------------------- Radar-Karten aus CS2
+# Die echten Radar-Bilder liegen im Spielarchiv pak01_dir.vpk: Übersichtsdatei resource/overviews/<map>.txt
+# (Umrechnung Welt -> Bild, Ebenen) und panorama/images/overheadmaps/<map>[_lower]_radar_psd.vtex_c (Bild).
+# Sie werden einmalig als PNG nach maps/ geschrieben (nicht committen, Valves Bilder).
+RADAR_DIR = BASE / "maps"
+VPK_SIGNATURE = 0x55AA1234
+VPK_SAME_FILE = 0x7FFF        # Daten liegen direkt in der _dir.vpk hinter dem Verzeichnis
+VTEX_BGRA8888 = 28            # Bildformat aller Defuse-Radare (ungepackt oder mit LZ4 gepackt)
+
+
+class Vpk:
+    """Liest Dateien aus einem Valve-Archiv (VPK Version 1/2): Verzeichnis in <name>_dir.vpk,
+    Daten in <name>_000.vpk, <name>_001.vpk, ..."""
+
+    def __init__(self, path: Path):
+        self.path = path
+        self.raw = d = path.read_bytes()
+        sig, ver, tree = struct.unpack_from("<III", d, 0)
+        if sig != VPK_SIGNATURE:
+            raise ValueError(f"{path.name} ist kein VPK-Archiv")
+        hdr = 28 if ver == 2 else 12
+        self.data_start = hdr + tree
+        self.files: dict[str, tuple[int, int, int, bytes]] = {}
+        i = hdr
+
+        def text() -> str:
+            nonlocal i
+            j = d.index(b"\0", i)
+            s, i = d[i:j].decode("utf-8", "replace"), j + 1
+            return s
+
+        while ext := text():
+            while folder := text():
+                while name := text():
+                    _crc, pre, arc, off, ln, _end = struct.unpack_from("<IHHIIH", d, i)
+                    i += 18
+                    full = f"{name}.{ext}" if folder == " " else f"{folder}/{name}.{ext}"
+                    self.files[full.lower()] = (arc, off, ln, d[i:i + pre])
+                    i += pre
+
+    def read(self, name: str) -> bytes | None:
+        e = self.files.get(name.lower())
+        if e is None:
+            return None
+        arc, off, ln, pre = e
+        if not ln:
+            return pre
+        if arc == VPK_SAME_FILE:
+            return pre + self.raw[self.data_start + off:self.data_start + off + ln]
+        with open(self.path.with_name(self.path.name.replace("_dir.vpk", f"_{arc:03d}.vpk")), "rb") as f:
+            f.seek(off)
+            return pre + f.read(ln)
+
+
+def find_cs2_vpk() -> Path | None:
+    for replays in find_cs2_replay_folders():
+        p = replays.parent / "pak01_dir.vpk"    # .../game/csgo/replays -> .../game/csgo/pak01_dir.vpk
+        if p.is_file():
+            return p
+    return None
+
+
+def parse_kv(text: str) -> dict:
+    """Valve-KeyValues (Übersichtsdateien): "key" "value" und "key" { ... }, Kommentare mit //. Schlüssel klein."""
+    tokens: list[tuple[str, str]] = []           # (Text, Klammer) – Klammer "{" / "}" oder ""
+    for quoted, brace, bare in re.findall(r'"([^"]*)"|([{}])|([^\s{}"]+)', re.sub(r"//[^\n]*", "", text)):
+        tokens.append(("", brace) if brace else (bare or quoted, ""))
+
+    def block(i: int) -> tuple[dict, int]:
+        res = {}
+        while i < len(tokens):
+            key, brace = tokens[i]
+            if brace == "}":
+                return res, i + 1
+            if i + 1 >= len(tokens):
+                break
+            val, vbrace = tokens[i + 1]
+            if vbrace == "{":
+                res[key.lower()], i = block(i + 2)
+            else:
+                res[key.lower()], i = val, i + 2
+        return res, i
+
+    return block(0)[0]
+
+
+def lz4_block(buf: bytes, out_size: int) -> bytes:
+    """Entpackt einen LZ4-Block (ohne Frame-Kopf), wie ihn Source-2-Texturen nutzen."""
+    out = bytearray()
+    i, n = 0, len(buf)
+    while i < n:
+        tok = buf[i]
+        i += 1
+        lit = tok >> 4
+        if lit == 15:
+            while True:
+                b = buf[i]
+                i += 1
+                lit += b
+                if b != 255:
+                    break
+        out += buf[i:i + lit]
+        i += lit
+        if i >= n or len(out) >= out_size:
+            break
+        off = buf[i] | buf[i + 1] << 8
+        i += 2
+        ml = tok & 15
+        if ml == 15:
+            while True:
+                b = buf[i]
+                i += 1
+                ml += b
+                if b != 255:
+                    break
+        ml += 4
+        start = len(out) - off
+        if off <= 0 or start < 0:
+            raise ValueError("LZ4: ungültiger Verweis")
+        if off >= ml:
+            out += out[start:start + ml]
+        else:                                     # überlappende Kopie (Muster wiederholen)
+            for k in range(ml):
+                out.append(out[start + k])
+    return bytes(out)
+
+
+def png_rgba(width: int, height: int, rgba: bytes) -> bytes:
+    def chunk(typ: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + typ + data + struct.pack(">I", zlib.crc32(typ + data))
+    stride = width * 4
+    rows = b"".join(b"\0" + rgba[y * stride:(y + 1) * stride] for y in range(height))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(rows, 6)) + chunk(b"IEND", b""))
+
+
+RADAR_ALPHA_MIN = 100         # Pixel mit weniger Deckkraft (Hilfsraster am Rand) zählen nicht zum Kartenausschnitt
+_ALPHA_MASK = bytes(0 if a < RADAR_ALPHA_MIN else 1 for a in range(256))
+
+
+def alpha_box(width: int, height: int, rgba: bytes) -> list[int] | None:
+    """Rechteck [x0, y0, x1, y1] der deckenden Pixel, None bei leerem Bild."""
+    alpha = rgba[3::4].translate(_ALPHA_MASK)
+    x0, y0, x1, y1 = width, height, -1, -1
+    for y in range(height):
+        row = alpha[y * width:(y + 1) * width]
+        left = len(row) - len(row.lstrip(b"\0"))
+        if left == width:
+            continue
+        right = len(row.rstrip(b"\0"))
+        x0, x1, y0, y1 = min(x0, left), max(x1, right), min(y0, y), y + 1
+    return [x0, y0, x1, y1] if x1 > 0 else None
+
+
+def vtex_decode(vtex: bytes) -> tuple[int, int, bytes] | None:
+    """Source-2-Textur (.vtex_c) im Format BGRA8888 mit einer Stufe -> (Breite, Höhe, RGBA). Andere Formate: None."""
+    data_end = struct.unpack_from("<I", vtex, 0)[0]     # Pixel beginnen hinter dem Ressourcen-Teil
+    boff, bcnt = struct.unpack_from("<II", vtex, 8)
+    for k in range(bcnt):
+        o = 8 + boff + k * 12
+        if vtex[o:o + 4] != b"DATA":
+            continue
+        do = o + 4 + struct.unpack_from("<I", vtex, o + 4)[0]
+        w, h = struct.unpack_from("<HH", vtex, do + 20)
+        fmt, mips = vtex[do + 26], vtex[do + 27]
+        if fmt != VTEX_BGRA8888 or mips != 1 or not w or not h:
+            return None
+        need, pix = w * h * 4, vtex[data_end:]
+        px = pix[:need] if len(pix) == need else lz4_block(pix, need)
+        if len(px) != need:
+            return None
+        rgba = bytearray(px)
+        rgba[0::4], rgba[2::4] = px[2::4], px[0::4]       # BGRA -> RGBA
+        return w, h, bytes(rgba)
+    return None
+
+
+def extract_radar(vpk: Vpk, map_name: str) -> dict | None:
+    """Übersichtsdatei lesen und Radar-Bild(er) als PNG nach RADAR_DIR schreiben. None, wenn es keins gibt."""
+    txt = vpk.read(f"resource/overviews/{map_name}.txt")
+    img = vpk.read(f"panorama/images/overheadmaps/{map_name}_radar_psd.vtex_c")
+    if txt is None or img is None:
+        return None
+    kv = parse_kv(txt.decode("utf-8", "replace"))
+    ov = kv.get(map_name.lower()) or next((v for v in kv.values() if isinstance(v, dict)), {})
+    try:
+        info = {"x": float(ov["pos_x"]), "y": float(ov["pos_y"]), "scale": float(ov["scale"])}
+    except (KeyError, ValueError):
+        return None
+    dec = vtex_decode(img)
+    if dec is None:
+        return None
+    w, h, rgba = dec
+    RADAR_DIR.mkdir(parents=True, exist_ok=True)
+    info["img"] = f"{map_name}.png"
+    info["size"] = w
+    info["box"] = alpha_box(w, h, rgba) or [0, 0, w, h]   # sichtbarer Kartenteil in Bildpixeln
+    (RADAR_DIR / info["img"]).write_bytes(png_rgba(w, h, rgba))
+    # Zweite Ebene (Nuke, Vertigo, Train): Abschnitt neben "default", Grenze = dessen AltitudeMax
+    for name, sec in (ov.get("verticalsections") or {}).items():
+        if name == "default" or not isinstance(sec, dict):
+            continue
+        try:
+            info["split"] = float(sec["altitudemax"])
+        except (KeyError, ValueError):
+            continue
+        lower = vpk.read(f"panorama/images/overheadmaps/{map_name}_{name}_radar_psd.vtex_c")
+        ldec = vtex_decode(lower) if lower else None
+        if ldec and ldec[0] == w and ldec[1] == h:          # gleiche Umrechnung wie das Hauptbild
+            info["lower"] = f"{map_name}_{name}.png"
+            (RADAR_DIR / info["lower"]).write_bytes(png_rgba(*ldec))
+            lb = alpha_box(*ldec)
+            if lb:
+                b = info["box"]
+                info["box"] = [min(b[0], lb[0]), min(b[1], lb[1]), max(b[2], lb[2]), max(b[3], lb[3])]
+        break
+    return info
+
+
+_radar_cache: dict | None = None
+
+
+def radar_infos(maps) -> dict[str, dict]:
+    """Radar-Infos für die genannten Maps, fehlende werden einmalig aus der CS2-VPK geholt.
+    Gemerkt in maps/radar.json (auch Maps ohne Radar, damit die VPK nicht jedes Mal gelesen wird)."""
+    global _radar_cache
+    cache_path = RADAR_DIR / "radar.json"
+    if _radar_cache is None:
+        try:
+            _radar_cache = json.loads(cache_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            _radar_cache = {}
+    cache = _radar_cache
+    maps = [m for m in dict.fromkeys(maps) if m]
+
+    def usable(m):
+        i = cache.get(m)
+        return i is None or (RADAR_DIR / i["img"]).is_file()
+
+    missing = [m for m in maps if m not in cache or not usable(m)]
+    vpk_path = find_cs2_vpk() if missing or cache.get("_vpk") is None else None
+    stamp = f"{vpk_path}|{vpk_path.stat().st_mtime_ns}" if vpk_path else None
+    if stamp and cache.get("_vpk") not in (None, stamp):          # CS2-Update -> Radare neu holen
+        missing = maps
+        cache.clear()
+    if missing and vpk_path:
+        try:
+            vpk = Vpk(vpk_path)
+        except (OSError, ValueError, struct.error) as e:
+            print(f"  ! CS2-Archiv nicht lesbar ({e}), Karten ohne Radar-Bild.")
+            vpk = None
+        for m in missing if vpk else []:
+            try:
+                cache[m] = extract_radar(vpk, m)
+            except Exception as e:          # kaputte Datei darf den Lauf nicht abbrechen
+                if os.environ.get("CS2_DEBUG"):
+                    traceback.print_exc()
+                print(f"  ! Radar für {m} nicht lesbar ({e}).")
+                cache[m] = None
+        cache["_vpk"] = stamp
+        try:
+            RADAR_DIR.mkdir(parents=True, exist_ok=True)
+            cache_path.write_text(json.dumps(cache, indent=1), encoding="utf-8")
+        except OSError:
+            pass
+    return {m: cache[m] for m in maps if cache.get(m) and usable(m)}
+
+
+def ensure_levels(map_name: str) -> None:
+    """Ebenengrenze aus der Übersichtsdatei übernehmen (überschreibt den eingebauten Wert in LEVELS)."""
+    info = radar_infos([map_name]).get(map_name)
+    if info and info.get("split") is not None:
+        LEVELS[map_name] = info["split"]
+
+
 # --------------------------------------------------------------------------- analysis
-LEVELS = {"de_nuke": -495, "de_vertigo": 11700}   # Z-Grenze: darunter = untere Ebene
+# Z-Grenze: darunter = untere Ebene. Wird aus Valves Übersichtsdatei übernommen, wenn CS2 installiert ist
+# (ensure_levels). Diese Werte sind der Rückfall und stimmen mit den Übersichtsdateien überein (29.11.2026).
+LEVELS = {"de_nuke": -495, "de_vertigo": 11700, "de_train": -50}
 WALK_CELL = 24            # Rastergröße (Units) für den Map-Grundriss
 WALK_EVERY = 64           # jede wievielte Tick-Position (1 s) für den Grundriss gesammelt wird
-DATA_VERSION = 14  # erhöhen, wenn neue Stats dazukommen -> alte Einträge werden neu ausgewertet
+DATA_VERSION = 15  # erhöhen, wenn neue Stats dazukommen -> alte Einträge werden neu ausgewertet
 MOVING_SPEED = 100        # ab dieser Geschwindigkeit (Units/s) gilt ein Schuss als "in Bewegung"
 FIRST_SHOT_GAP = 32       # Ticks Pause (0,5 s), nach denen ein Schuss als "erster Schuss" zählt
 HIT_WINDOW = 2            # Ticks zwischen Schuss und Treffer-Event
@@ -1262,6 +1541,7 @@ def analyze_demo(path: Path, me: str) -> dict | None:
         parser = DemoParser(str(real))
         header = parser.parse_header()
         map_name = str(header.get("map_name", "unbekannt"))
+        ensure_levels(map_name)
 
         # Matchbeginn (Warmup überspringen)
         starts = [int(e["tick"]) for e in ev(parser, "round_announce_match_start")]
@@ -1743,14 +2023,23 @@ def build_dashboard(con, me: str) -> Path:
         m["file"] = file
         matches.append(m)
     matches.sort(key=lambda m: m["date"])
+    walk = merged_walk(con)
+    radar = radar_infos(sorted({m["map"] for m in matches} | set(walk)))
+    rel = Path(os.path.relpath(RADAR_DIR, DASHBOARD_PATH.parent)).as_posix()   # Bilder relativ zum Dashboard
+    radar = {m: dict(i, img=f"{rel}/{i['img']}", **({"lower": f"{rel}/{i['lower']}"} if i.get("lower") else {}))
+             for m, i in radar.items()}
+    for m, i in radar.items():
+        if i.get("split") is not None:
+            LEVELS[m] = i["split"]
     payload = {
         "generated": datetime.now().isoformat(timespec="minutes"),
         "steamid": me,
         "player": next((m["player_name"] for m in reversed(matches) if m.get("player_name")), ""),
         "matches": matches,
-        "walk": merged_walk(con),
+        "walk": walk,
         "walk_cell": WALK_CELL,
         "levels": {m: True for m in LEVELS},
+        "radar": radar,
     }
     html = TEMPLATE_PATH.read_text(encoding="utf-8")
     blob = json.dumps(payload, ensure_ascii=False).replace("</", "<\\/")

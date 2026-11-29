@@ -107,8 +107,11 @@ Dazu kommen:
 - **Mitspieler:** Winrate und Rating mit und ohne die Leute, mit denen du oft spielst
 - **Match-Details:** Klick auf ein Match zeigt Rundenverlauf und das Scoreboard beider Teams
 - **Heatmap:** Wo du stirbst, wo deine Killer stehen, wo du Kills machst und wo deine Opfer stehen, getrennt nach Map,
-  Seite und bei Nuke und Vertigo nach Ebene. Den Grundriss der Map zeichnet der Tracker aus den Laufwegen aller Spieler
-  in deinen Demos, es werden also keine Map-Bilder gebraucht.
+  Seite und bei Nuke, Vertigo und Train nach Ebene.
+- **Karten:** Heatmap und 2D-Replay zeigen die echten Radar-Karten. Der Tracker holt sie einmalig aus deiner
+  CS2-Installation (nichts wird heruntergeladen) und legt sie im Ordner `maps` ab. Nach einem CS2-Update werden sie
+  automatisch neu geholt. Für Karten ohne Radar (Workshop, Community) zeichnet der Tracker den Grundriss aus den
+  Laufwegen aller Spieler in deinen Demos.
 - **2D-Replay:** Jede Runde als animierte Draufsicht mit allen Spielern, Blickrichtung, Leben, Kills, Granaten und Bombe.
   Öffnen über ein Match in der Liste: „2D-Replay“ oder direkt auf eine Runde klicken. Steuerung: Leertaste, Pfeiltasten.
   Die Replays liegen im Ordner `replays` (ca. 1 MB pro Match) und bleiben erhalten, auch wenn du die Demo löschst.

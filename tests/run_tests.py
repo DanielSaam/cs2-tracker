@@ -66,6 +66,11 @@ def unit_tests() -> None:
     check(t.demo_base("a.dem.bz2") == t.demo_base("a.dem.gz") == t.demo_base("a.dem") == "a.dem", "demo_base()")
     check(t.pb_decode(t.pb_field_varint(1, 300) + t.pb_field_bytes(2, t.pb_field_varint(3, 5)) + t.pb_field_bytes(4, b"hi"))
           == {1: [300], 2: [{3: [5]}], 4: ["hi"]}, "pb_decode()")
+    kv = t.parse_kv('"m" { "a" "1" // Kommentar\n "Sub" { "B" "x y" } bare 2 }')
+    check(kv == {"m": {"a": "1", "sub": {"b": "x y"}, "bare": "2"}}, f"parse_kv(): {kv}")
+    check(t.lz4_block(bytes([0x32]) + b"abc" + bytes([3, 0]) + bytes([0x10]) + b"!", 100) == b"abcabcabc!",
+          "lz4_block(): Rückverweis")
+    check(t.lz4_block(lz4_literals(bytes(range(200))), 200) == bytes(range(200)), "lz4_block(): lange Literale")
     ms = t.parse_match_list(t.pb_field_bytes(4, fake_match(42, 1795975566, url, (6, 13))))
     check(len(ms) == 1 and (ms[0]["matchid"], ms[0]["score"], ms[0]["name"]) == (42, "13:6", t.cs2_demo_name(url)),
           "parse_match_list()")
@@ -99,6 +104,132 @@ def fake_match(match_id: int, when: int, url: str, score=(13, 9)) -> bytes:
     last += t.pb_field_varint(12, score[0]) + t.pb_field_varint(12, score[1])
     return (t.pb_field_varint(1, match_id) + t.pb_field_varint(2, when) + t.pb_field_bytes(3, t.pb_field_varint(1, 7))
             + t.pb_field_bytes(5, first) + t.pb_field_bytes(5, last))
+
+
+def lz4_literals(data: bytes) -> bytes:
+    """Gültiger LZ4-Block nur aus Literalen (reicht als Testeingabe für den Entpacker)."""
+    n = len(data)
+    if n < 15:
+        return bytes([n << 4]) + data
+    rest, ext = n - 15, bytearray()
+    while rest >= 255:
+        ext.append(255)
+        rest -= 255
+    ext.append(rest)
+    return bytes([0xF0]) + bytes(ext) + data
+
+
+def fake_vtex(w: int, h: int, bgra: bytes, packed: bool) -> bytes:
+    """Source-2-Textur wie im CS2-Archiv: Kopf, ein DATA-Block (Format 28 = BGRA8888), dahinter die Pixel."""
+    import struct
+    head_len, data_off = 80, 40
+    data = struct.pack("<HH", 1, 0) + bytes(16) + struct.pack("<HHHBB", w, h, 1, t.VTEX_BGRA8888, 1) + bytes(4)
+    head = struct.pack("<IHHII", head_len, 12, 0, 8, 1) + b"DATA" + struct.pack("<II", data_off - 20, len(data))
+    head = head.ljust(data_off, b"\0") + data
+    return head.ljust(head_len, b"\0") + (lz4_literals(bgra) if packed else bgra)
+
+
+def fake_vpk(path: Path, files: dict[str, tuple[bytes, bool]]) -> None:
+    """VPK v2 (pak01_dir.vpk + pak01_000.vpk). files: Pfad -> (Inhalt, in der _dir.vpk statt in _000.vpk)."""
+    import struct
+    tree: dict[str, dict[str, dict[str, tuple[bytes, bool]]]] = {}
+    for full, val in files.items():
+        folder, _, fname = full.rpartition("/")
+        name, _, ext = fname.rpartition(".")
+        tree.setdefault(ext, {}).setdefault(folder or " ", {})[name] = val
+    out, inline, arch = bytearray(), bytearray(), bytearray()
+    for ext, folders in tree.items():
+        out += ext.encode() + b"\0"
+        for folder, names in folders.items():
+            out += folder.encode() + b"\0"
+            for name, (content, in_dir) in names.items():
+                target = inline if in_dir else arch
+                out += name.encode() + b"\0" + struct.pack("<IHHIIH", 0, 0, t.VPK_SAME_FILE if in_dir else 0,
+                                                           len(target), len(content), 0xFFFF)
+                target += content
+            out += b"\0"
+        out += b"\0"
+    out += b"\0"
+    path.write_bytes(struct.pack("<IIIIIII", t.VPK_SIGNATURE, 2, len(out), len(inline), 0, 0, 0) + out + inline)
+    path.with_name("pak01_000.vpk").write_bytes(bytes(arch))
+
+
+def png_pixels(png: bytes) -> tuple[int, int, bytes]:
+    import struct
+    import zlib
+    w, h = struct.unpack_from(">II", png, 16)
+    raw = zlib.decompress(png[png.index(b"IDAT") + 4:png.index(b"IEND") - 8])
+    return w, h, b"".join(raw[y * (w * 4 + 1) + 1:(y + 1) * (w * 4 + 1)] for y in range(h))
+
+
+MIRAGE_TXT = '''// Übersicht
+"de_mirage"
+{
+	"material"	"overviews/de_mirage"	// texture file
+	"pos_x"		"-3230"
+	"pos_y"		"1713"
+	"scale"		"5.00"
+}
+'''
+NUKE_TXT = '''"de_nuke"
+{
+	"pos_x"		"-3453"
+	"pos_y"		"2887"
+	"scale"		"7"
+	"verticalsections"
+	{
+		"default" { "AltitudeMax" "10000" "AltitudeMin" "-400" }
+		"lower"
+		{
+			"AltitudeMax" "-400"
+			"AltitudeMin" "-10000"
+		}
+	}
+}
+'''
+
+
+def setup_radar(work: Path) -> bytes:
+    """Künstliche CS2-Installation mit Radar für Mirage (LZ4) und Nuke (ungepackt, zwei Ebenen)."""
+    w = h = 8
+    bgra = bytearray(w * h * 4)                    # durchsichtig, nur ein Rechteck x 2..5 / y 1..6 deckend
+    for y in range(1, 7):
+        for x in range(2, 6):
+            bgra[(y * w + x) * 4:(y * w + x + 1) * 4] = bytes([10, 20, 30, 255])
+    bgra[0:4] = bytes([0, 0, 0, 40])               # fast durchsichtiger Pixel (Hilfsraster) zählt nicht
+    vpk = work / "pak01_dir.vpk"
+    fake_vpk(vpk, {
+        "resource/overviews/de_mirage.txt": (MIRAGE_TXT.encode(), True),
+        "panorama/images/overheadmaps/de_mirage_radar_psd.vtex_c": (fake_vtex(w, h, bytes(bgra), True), False),
+        "resource/overviews/de_nuke.txt": (NUKE_TXT.encode(), False),
+        "panorama/images/overheadmaps/de_nuke_radar_psd.vtex_c": (fake_vtex(w, h, bytes(bgra), False), True),
+        "panorama/images/overheadmaps/de_nuke_lower_radar_psd.vtex_c": (fake_vtex(w, h, bytes(bgra), True), False),
+    })
+    t.find_cs2_vpk = lambda: vpk
+    t.RADAR_DIR = work / "maps"
+    t._radar_cache = None
+    return bytes(bgra)
+
+
+def radar_checks(work: Path, html: str, bgra: bytes) -> None:
+    start = html.index("const DATA = ") + len("const DATA = ")
+    data = json.JSONDecoder().raw_decode(html.replace("<\\/", "</"), start)[0]
+    radar = data.get("radar") or {}
+    mi, nu = radar.get("de_mirage") or {}, radar.get("de_nuke") or {}
+    check((mi.get("x"), mi.get("y"), mi.get("scale"), mi.get("size")) == (-3230, 1713, 5, 8), f"Radar Mirage: {mi}")
+    check(mi.get("img") == "maps/de_mirage.png" and (work / mi.get("img", "-")).is_file(), "Radar: Bildpfad falsch")
+    check(mi.get("box") == [2, 1, 6, 7], f"Radar: sichtbarer Ausschnitt {mi.get('box')} statt [2, 1, 6, 7]")
+    check(nu.get("split") == -400 and nu.get("lower") == "maps/de_nuke_lower.png", f"Radar Nuke: {nu}")
+    check(t.LEVELS.get("de_nuke") == -400, "Ebenengrenze aus der Übersichtsdatei nicht übernommen")
+    check(data.get("levels", {}).get("de_nuke") and "de_dust2" not in radar, "Dashboard: Ebenen/Radar falsch")
+    w, h, px = png_pixels((work / "maps" / "de_mirage.png").read_bytes())
+    i = (1 * w + 2) * 4
+    check((w, h) == (8, 8) and px[i:i + 4] == bytes([30, 20, 10, 255]) and px[4:8] == bytes(4),
+          "Radar-PNG: Farben (BGRA -> RGBA) oder Größe falsch")
+    check(png_pixels((work / "maps" / "de_nuke.png").read_bytes())[2] == png_pixels(
+        (work / "maps" / "de_nuke_lower.png").read_bytes())[2], "Radar: ungepacktes und LZ4-Bild unterschiedlich")
+    cache = json.loads((work / "maps" / "radar.json").read_text(encoding="utf-8"))
+    check("de_dust2" in cache and cache["de_dust2"] is None, "radar.json merkt sich Maps ohne Radar nicht")
 
 
 def download_tests(work: Path) -> None:
@@ -270,6 +401,7 @@ def main() -> int:
     try:
         subprocess.run([sys.executable, str(TESTS / "gen_demos.py"), str(work / "demos"), str(COUNT)], check=True)
         print(f"{COUNT} simulierte Demos erzeugt, Tracker läuft ...")
+        bgra = setup_radar(work)
         out = run_tracker(work)
         check("Fehler" not in out, "Tracker meldet Fehler:\n" + "\n".join(l for l in out.splitlines() if "Fehler" in l))
         con = t.db()
@@ -284,7 +416,9 @@ def main() -> int:
         check(len(chain) >= 2 and all(a["new"] == b["old"] for a, b in zip(chain, chain[1:])), "CS-Rating-Kette hat Lücken")
         check(any((m.get("cs") or {}).get("type") == 12 for m in rows.values()) or COUNT < 4, "Competitive-Match fehlt im Test")
         check(any(m.get("mode") == "faceit" for m in rows.values()) or COUNT < 6, "FACEIT-Match fehlt im Test")
-        dashboard_checks(t.DASHBOARD_PATH.read_text(encoding="utf-8"))
+        html = t.DASHBOARD_PATH.read_text(encoding="utf-8")
+        dashboard_checks(html)
+        radar_checks(work, html, bgra)
         download_tests(work)
     finally:
         shutil.rmtree(work, ignore_errors=True)

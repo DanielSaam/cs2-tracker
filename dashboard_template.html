@@ -587,7 +587,7 @@ function render() {
         <div id="hmScale"><div style="margin-top:14px" class="sub">Dichte</div>
         <div class="scale"></div>
         <div class="legend" style="justify-content:space-between"><span>wenig</span><span>viel</span></div></div>
-        <p class="sub" style="margin-top:14px">Der graue Grundriss entsteht aus den Laufwegen aller Spieler in deinen Demos. Je mehr Demos, desto genauer wird er.
+        <p class="sub" style="margin-top:14px">Der Hintergrund ist die Radar-Karte aus deiner CS2-Installation. Für Karten ohne Radar entsteht ein grauer Grundriss aus den Laufwegen aller Spieler in deinen Demos.
         Die Heatmap berücksichtigt die Filter oben (Map und Anzahl Matches).</p>
       </div>
     </div>
@@ -751,7 +751,10 @@ const HEAT_PALETTE = (() => {
   return g.getImageData(0, 0, 256, 1).data;
 })();
 
+let heatMs = [];
+const heatRedraw = () => drawHeatmap(heatMs);
 function drawHeatmap(ms) {
+  heatMs = ms;
   const { map, kind, side, level, mode } = hmState;
   const hasLevels = DATA.levels && DATA.levels[map];
   $("#hmLevel").style.display = hasLevels ? "" : "none";
@@ -765,12 +768,14 @@ function drawHeatmap(ms) {
       if ((side === "0" || p[3] === +side) && p[2] === lvl) pts.push(p);
     });
   });
-  const cells = ((DATA.walk || {})[map] || []).filter(c => c[2] === lvl);
+  let cells = ((DATA.walk || {})[map] || []).filter(c => c[2] === lvl);
   const cs = DATA.walk_cell || 24;
+  const radar = radarFor(map);
 
-  // Ausschnitt bestimmen: Grundriss, sonst Punkte
+  // Ausschnitt bestimmen: Radar-Karte, sonst Grundriss, sonst Punkte
   let xs = [], ys = [];
-  if (cells.length) {
+  if (radar) [xs, ys] = radarBounds(radar);
+  else if (cells.length) {
     const minCount = cells.length > 400 ? 2 : 1;
     cells.forEach(c => { if (c[3] >= minCount) { xs.push(c[0] * cs, (c[0] + 1) * cs); ys.push(c[1] * cs, (c[1] + 1) * cs); } });
   }
@@ -792,7 +797,8 @@ function drawHeatmap(ms) {
   const sx = x => (x - (cx - span / 2)) / span * size;
   const sy = y => size - (y - (cy - span / 2)) / span * size;   // Welt-Y zeigt nach oben
 
-  // Grundriss
+  // Hintergrund: Radar-Karte (lädt beim ersten Mal asynchron, dann neu zeichnen), sonst Grundriss
+  if (radar && drawRadar(g, radar, lvl, sx, sy, 0.85, heatRedraw)) cells = [];
   if (cells.length) {
     const maxC = cells.reduce((m, c) => c[3] > m ? c[3] : m, 1);
     const px = cs / span * size + 0.6;
@@ -966,13 +972,49 @@ function togglePlay(force) {
   $("#rpPlay").textContent = RP.playing ? "❚❚ Pause" : "▶ Play";
 }
 
-// Kartenausschnitt + Grundriss (gecacht), gemeinsamer Maßstab für alle Ebenen
+// Echte Radar-Karte aus CS2 (DATA.radar, vom Tracker als PNG nach maps/ geschrieben).
+// Umrechnung wie im Spiel: Bildpixel = (x - pos_x) / scale, (pos_y - y) / scale.
+const RADAR_IMGS = {};
+function radarImage(src, redraw) {
+  let e = RADAR_IMGS[src];
+  if (!e) {
+    e = RADAR_IMGS[src] = { img: new Image(), ok: false, failed: false, waiting: [] };
+    const done = ok => { e.ok = ok; e.failed = !ok; e.waiting.splice(0).forEach(f => f()); };
+    e.img.onload = () => done(true);
+    e.img.onerror = () => done(false);   // z. B. Ordner maps/ fehlt -> Grundriss aus den Laufwegen
+    e.img.src = src;
+  }
+  if (!e.ok && !e.failed && redraw && !e.waiting.includes(redraw)) e.waiting.push(redraw);
+  return e;
+}
+function radarFor(map) {
+  const R = (DATA.radar || {})[map];
+  return R && !radarImage(R.img).failed ? R : null;
+}
+function radarBounds(R) {   // sichtbarer Kartenteil in Weltkoordinaten
+  const b = R.box || [0, 0, R.size, R.size];
+  return [[R.x + b[0] * R.scale, R.x + b[2] * R.scale], [R.y - b[3] * R.scale, R.y - b[1] * R.scale]];
+}
+function drawRadar(g, R, lvl, sx, sy, alpha, redraw) {
+  const e = radarImage(lvl && R.lower ? R.lower : R.img, redraw);
+  if (!e.ok) return false;
+  const w = R.size * R.scale, x0 = sx(R.x), y0 = sy(R.y);
+  g.globalAlpha = alpha;
+  g.drawImage(e.img, x0, y0, sx(R.x + w) - x0, sy(R.y - w) - y0);
+  g.globalAlpha = 1;
+  return true;
+}
+
+// Kartenausschnitt + Hintergrund (gecacht), gemeinsamer Maßstab für alle Ebenen.
+// Hintergrund: echte Radar-Karte, sonst Grundriss aus den Laufwegen aller Demos.
 function replayView(data, lvl, size) {
   const cs = DATA.walk_cell || 24;
   const allCells = (DATA.walk || {})[data.map] || [];
+  const radar = radarFor(data.map);
   let xs = [], ys = [];
   const minCount = allCells.length > 400 ? 2 : 1;
-  allCells.forEach(c => { if (c[3] >= minCount) { xs.push(c[0] * cs, (c[0] + 1) * cs); ys.push(c[1] * cs, (c[1] + 1) * cs); } });
+  if (radar) [xs, ys] = radarBounds(radar);
+  else allCells.forEach(c => { if (c[3] >= minCount) { xs.push(c[0] * cs, (c[0] + 1) * cs); ys.push(c[1] * cs, (c[1] + 1) * cs); } });
   if (!xs.length) {  // Fallback: Positionen aus dem Replay
     data.rounds.forEach(R => R.frames.forEach((f, i) => {
       if (i % 4) return;
@@ -988,7 +1030,8 @@ function replayView(data, lvl, size) {
   const base = document.createElement("canvas"); base.width = base.height = size;
   const g = base.getContext("2d");
   g.fillStyle = "#0b0d11"; g.fillRect(0, 0, size, size);
-  const cells = allCells.filter(c => c[2] === lvl);
+  const redraw = () => { if (RP && RP.data === data) { RP.base = null; drawReplay(); } };
+  const cells = radar && drawRadar(g, radar, lvl, sx, sy, 0.8, redraw) ? [] : allCells.filter(c => c[2] === lvl);
   if (cells.length) {
     const maxC = cells.reduce((mm, c) => c[3] > mm ? c[3] : mm, 1);
     const px = cs / span * size + 0.6;
