@@ -351,6 +351,42 @@ def death_ctx_checks(p: str, m: dict, demo: dict, start: int) -> None:
     check(all(c[1] is None or 0 < c[1] <= t.OVERPEEK_S for c in ctx), p + "Sekunden seit eigenem Kill außerhalb")
 
 
+def spray_checks(p: str, m: dict, demo: dict) -> None:
+    """Spray gegen die Attrappe: Originalmuster = deren Rückstoß, meine Kugeln = (1 - SPRAY_COMP) * Rückstoß am Kopf."""
+    import demoparser2 as mock
+    names = {k: t.SPRAY_WEAPONS[k] for k in (7, 60, 16)}
+    fb = sorted(demo["events"].get("fire_bullets", []), key=lambda e: e["tick"])
+    runs, cur = [], {}
+    for e in fb:
+        s = str(e["user_steamid"])
+        if s in cur and e["tick"] - cur[s][-1]["tick"] <= t.SPRAY_GAP and cur[s][-1]["item_def_index"] == e["item_def_index"]:
+            cur[s].append(e)
+        else:
+            cur[s] = [e]
+            runs.append(cur[s])
+    ref = m.get("recoil_ref") or {}
+    exp_n0 = {}
+    for run in runs:
+        if run[0]["recoil_index"] == 0:
+            exp_n0[names[run[0]["item_def_index"]]] = exp_n0.get(names[run[0]["item_def_index"]], 0) + 1
+    check({w: acc[0][0] for w, acc in ref.items()} == exp_n0, p + "Originalmuster: falsche Salven gezählt (Pausen?)")
+    bad = [(w, i) for w, acc in ref.items() for i, (n, sx, sy) in enumerate(acc)
+           if n and (abs(sx / n + mock.punch(next(k for k, v in names.items() if v == w), i)[1]) > 0.01
+                     or abs(sy / n + mock.punch(next(k for k, v in names.items() if v == w), i)[0]) > 0.01)]
+    check(not bad, p + f"Originalmuster weicht vom Rückstoß ab: {bad[:3]}")
+    c = 1 - mock.SPRAY_COMP
+    expected = [[names[r[0]["item_def_index"]], [[-c * mock.punch(e["item_def_index"], e["recoil_index"])[1],
+                                                  -c * mock.punch(e["item_def_index"], e["recoil_index"])[0],
+                                                  int(e["recoil_index"] % 3 == 1)] for e in r]]
+                for r in runs if r[0].get("_target")]
+    got = m.get("spray") or []
+    check(len(got) == len(expected), p + f"{len(got)} statt {len(expected)} eigene Salven")
+    ok = all(g[0] == e[0] and len(g[2]) == len(e[1]) and g[1] > 0 and all(
+        abs(a[0] - b[0]) <= 0.02 and abs(a[1] - b[1]) <= 0.02 and a[2] == b[2] for a, b in zip(g[2], e[1]))
+        for g, e in zip(got, expected))
+    check(ok, p + "eigene Salven: Abstand zum Kopf oder Treffer falsch")
+
+
 def match_checks(name: str, m: dict, demo: dict) -> None:
     ev = demo["events"]
     p = f"{name}: "
@@ -359,6 +395,7 @@ def match_checks(name: str, m: dict, demo: dict) -> None:
     raw_kills = sum(1 for d in ev["player_death"] if str(d["attacker_steamid"]) == ME and d["tick"] >= start)
     raw_deaths = sum(1 for d in ev["player_death"] if str(d["user_steamid"]) == ME and d["tick"] >= start)
     death_ctx_checks(p, m, demo, start)
+    spray_checks(p, m, demo)
     check(m.get("v") == t.DATA_VERSION, p + "falsche Datenversion")
     check(n == len(ev["round_end"]), p + f"Runden {n} statt {len(ev['round_end'])}")
     check(m["kills"] == raw_kills, p + f"Kills {m['kills']} statt {raw_kills} (Warmup oder Rundengrenzen?)")

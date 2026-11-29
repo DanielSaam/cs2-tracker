@@ -894,7 +894,7 @@ def ensure_levels(map_name: str) -> None:
 LEVELS = {"de_nuke": -495, "de_vertigo": 11700, "de_train": -50}
 WALK_CELL = 24            # Rastergröße (Units) für den Map-Grundriss
 WALK_EVERY = 64           # jede wievielte Tick-Position (1 s) für den Grundriss gesammelt wird
-DATA_VERSION = 16  # erhöhen, wenn neue Stats dazukommen -> alte Einträge werden neu ausgewertet
+DATA_VERSION = 17  # erhöhen, wenn neue Stats dazukommen -> alte Einträge werden neu ausgewertet
 MOVING_SPEED = 100        # ab dieser Geschwindigkeit (Units/s) gilt ein Schuss als "in Bewegung"
 FIRST_SHOT_GAP = 32       # Ticks Pause (0,5 s), nach denen ein Schuss als "erster Schuss" zählt
 HIT_WINDOW = 2            # Ticks zwischen Schuss und Treffer-Event
@@ -1363,6 +1363,127 @@ def _eye(z, duck) -> float:
     return z + EYE_STAND - (EYE_STAND - EYE_DUCK) * (num(duck) or 0)
 
 
+# --------------------------------------------------------------------------- Spray
+# fire_bullets kommt für jede Kugel und enthält die Schussrichtung inklusive Rückstoß (angles_x = Pitch,
+# angles_y = Yaw). Geprüft an echten Demos: Schussrichtung = Blickwinkel (Tick-Prop) + aim_punch aus bullet_damage.
+SPRAY_WEAPONS = {7: "AK-47", 60: "M4A1-S", 16: "M4A4", 10: "FAMAS", 13: "Galil AR", 8: "AUG", 39: "SG 553",
+                 34: "MP9", 17: "MAC-10", 33: "MP7", 24: "UMP-45", 19: "P90", 26: "PP-Bizon", 23: "MP5-SD",
+                 14: "M249", 28: "Negev"}   # item_def_index -> Anzeigename (Automatikwaffen)
+SPRAY_GAP = 12            # Ticks: längere Pause zwischen zwei Kugeln = neue Salve (Kugeln kommen alle 4–7 Ticks)
+SPRAY_MIN = 3             # erst ab so vielen Kugeln ist es eine Salve (Taps zählen nicht)
+SPRAY_MAX = 30            # so viele Kugeln einer Salve werden ausgewertet
+SPRAY_TARGET_DEG = 8      # Ziel = Gegner, dessen Kopf der ersten Kugel am nächsten liegt (höchstens so weit weg)
+SPRAY_LOST_DEG = 15       # liegt eine Kugel weiter vom Ziel weg, wurde das Ziel gewechselt -> Salve endet dort
+
+
+def _wrap(a: float) -> float:
+    return (a + 180) % 360 - 180
+
+
+def spray_stats(parser, me: str, round_of) -> tuple[list, dict]:
+    """Eigene Salven: [Waffe, Distanz m, [[dx, dy, Treffer 0/1], ...]], dx/dy = Abstand der Kugel zum Kopf des Ziels
+    in Grad aus meiner Sicht (rechts/oben positiv). Das Ziel bewegt sich mit, Mitziehen zählt also nicht als Fehler.
+    Rückstoß-Referenz aus den durchgehenden Salven aller Spieler: {Waffe: [[Anzahl, Σx, Σy], ...]} pro Kugel-Nummer,
+    Rückstoß = Schussrichtung − Blickwinkel (rechts/oben positiv) = wohin die Kugeln ohne Gegenziehen fliegen."""
+    bullets = []
+    for e in ev(parser, "fire_bullets"):
+        w = SPRAY_WEAPONS.get(int(num(e.get("item_def_index")) or -1))
+        t = int(e["tick"])
+        if w and round_of(t) >= 0 and num(e.get("angles_x")) is not None and num(e.get("angles_y")) is not None:
+            bullets.append((t, sid(e.get("user_steamid")), w, e))
+    if not bullets:
+        return [], {}
+    try:
+        df = parser.parse_ticks(["X", "Y", "Z", "pitch", "yaw", "health", "team_num", "duck_amount"],
+                                ticks=sorted({b[0] for b in bullets}))
+    except Exception:
+        return [], {}
+    state: dict[int, dict[str, dict]] = defaultdict(dict)
+    for row in df.to_dict("records"):
+        state[int(row["tick"])][sid(row.get("steamid"))] = row
+    my_hits: dict[int, list[float]] = defaultdict(list)     # Tick -> recoil_index meiner Kugeln mit Schaden
+    for b in ev(parser, "bullet_damage"):
+        if sid(b.get("attacker_steamid")) == me:
+            my_hits[int(b["tick"])].append(num(b.get("recoil_index")) or 0)
+
+    # Salven: Kugeln desselben Spielers mit derselben Waffe und kurzen Abständen
+    runs: list[list] = []
+    current: dict[str, list] = {}
+    for t, s, w, e in sorted(bullets, key=lambda b: b[0]):
+        run = current.get(s)
+        if run and run[-1][2] == w and t - run[-1][0] <= SPRAY_GAP:
+            run.append((t, s, w, e))
+        else:
+            current[s] = [(t, s, w, e)]
+            runs.append(current[s])
+
+    ref: dict[str, list[list[float]]] = {}
+    sprays = []
+    for run in runs:
+        w = run[0][2]
+        # Rückstoß-Referenz nur aus durchgehenden Salven (recoil_index = Kugel-Nummer, kein Abklingen durch Pausen)
+        for i, (t, s, _w, e) in enumerate(run[:SPRAY_MAX]):
+            eye = state[t].get(s)
+            p, y = (num(eye.get("pitch")), num(eye.get("yaw"))) if eye else (None, None)
+            if p is None or y is None or abs((num(e.get("recoil_index")) or 0) - i) > 0.01:
+                break
+            acc = ref.setdefault(w, [])
+            while len(acc) <= i:
+                acc.append([0, 0.0, 0.0])
+            acc[i][0] += 1
+            acc[i][1] += -_wrap(num(e["angles_y"]) - y)
+            acc[i][2] += -(num(e["angles_x"]) - p)
+        if run[0][1] != me or len(run) < SPRAY_MIN:
+            continue
+        sprays.append(_my_spray(run, state, me, my_hits))
+    sprays = [s for s in sprays if s and len(s[2]) >= SPRAY_MIN]
+    return sprays, {w: [[n, round(sx, 3), round(sy, 3)] for n, sx, sy in acc] for w, acc in ref.items()}
+
+
+def _my_spray(run: list, state: dict, me: str, my_hits: dict) -> list | None:
+    """Eine eigene Salve relativ zum Kopf des Ziels (siehe spray_stats)."""
+    def offsets(t, e, target):
+        enemy = state[t].get(target)
+        if not enemy or (num(enemy.get("health")) or 0) <= 0:
+            return None
+        vals = [num(e.get(k)) for k in ("origin_x", "origin_y", "origin_z")] + [num(enemy.get(k)) for k in ("X", "Y", "Z")]
+        if None in vals:
+            return None
+        ox, oy, oz, ex, ey, ez = vals
+        dx, dy, dz = ex - ox, ey - oy, _eye(ez, enemy.get("duck_amount")) - oz
+        flat = math.hypot(dx, dy)
+        if flat < 1:
+            return None
+        h = -_wrap(num(e["angles_y"]) - math.degrees(math.atan2(dy, dx)))       # rechts positiv
+        v = -(num(e["angles_x"]) - (-math.degrees(math.atan2(dz, flat))))      # oben positiv (Pitch: positiv = unten)
+        return h, v, math.hypot(flat, dz) * UNIT_M
+
+    t0, _s, w, e0 = run[0]
+    me_row = state[t0].get(me)
+    if not me_row:
+        return None
+    my_team = norm_team(me_row.get("team_num"))
+    best = None
+    for s, row in state[t0].items():
+        if s == me or norm_team(row.get("team_num")) in (0, my_team):
+            continue
+        o = offsets(t0, e0, s)
+        if o and math.hypot(o[0], o[1]) <= SPRAY_TARGET_DEG and (best is None or math.hypot(*o[:2]) < math.hypot(*best[1][:2])):
+            best = (s, o)
+    if best is None:
+        return None
+    target, (_h, _v, dist) = best
+    out = []
+    for t, _s2, _w, e in run[:SPRAY_MAX]:
+        o = offsets(t, e, target)
+        if o is None or math.hypot(o[0], o[1]) > SPRAY_LOST_DEG:
+            break
+        ri = num(e.get("recoil_index")) or 0
+        hit = any(abs(r - ri) < 0.01 for tt in (t - 1, t, t + 1) for r in my_hits.get(tt, ()))
+        out.append([round(o[0], 2), round(o[1], 2), int(hit)])
+    return [w, round(dist, 1), out]
+
+
 def crosshair_stats(parser, me: str, end_ticks: list[int], round_of) -> list[list]:
     """Crosshair Placement: Winkel zwischen meinem Blick und dem Kopf eines Gegners in dem Moment,
     in dem er für mich sichtbar wird. Sichtbarkeit aus approximate_spotted_by (Berechnung des Spiels),
@@ -1825,6 +1946,7 @@ def analyze_demo(path: Path, me: str) -> dict | None:
         flash = flash_stats(parser, me, deaths, round_of, team_of)
         wduels, oduels = weapon_duels(parser, me, duel_events)
         crosshair = crosshair_stats(parser, me, end_ticks, round_of)
+        sprays, recoil_ref = spray_stats(parser, me, round_of)
 
         # ---------------- Runden, KAST, Clutches
         won = [winners[r] == my_team[r] and my_team[r] != 0 for r in range(n_rounds)]
@@ -1946,6 +2068,8 @@ def analyze_demo(path: Path, me: str) -> dict | None:
             "cs": my_rank,                   # Rang/CS Rating: {type, old, new, change, wins} oder None
             "mode": mode,                    # premier, competitive, wingman, faceit, valve, community
             "server": server,
+            "spray": sprays,                # Salven: [Waffe, Distanz m, [[dx °, dy °, Treffer], ...]]
+            "recoil_ref": recoil_ref,       # Rückstoß aller Spieler pro Waffe und Kugel: [Anzahl, Σx °, Σy °]
             "cp": crosshair,                # Begegnungen: [horizontal °, vertikal °, Distanz m, Zeit bis Treffer s|None]
             "k2": mk[2], "k3": mk[3], "k4": mk[4], "k5": mk[5],
             "clutch_attempts": clutch_att,

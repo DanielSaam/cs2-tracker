@@ -22,6 +22,8 @@ darüber laufen und prüft u. a.:
 - die Radar-Karten mit einer künstlichen CS2-Installation (VPK, Übersichtsdatei, LZ4- und ungepacktes Bild):
   Umrechnung, Ebenengrenze, sichtbarer Ausschnitt, Farben im PNG
 - den Kontext deiner Tode gegen die Rohdaten: Nachsetzen nach eigenem Kill, keiner mehr am Leben, Trades
+- das Spray: Originalmuster gegen den Rückstoß der Attrappe (inklusive Salven nach einer Pause, die nicht zählen),
+  jede eigene Kugel gegen den erwarteten Abstand zum Kopf des Ziels und die Treffer
 
 Projektdateien (`config.json`, `cs2stats.db`, `dashboard.html`, `replays/`) werden nicht angefasst.
 Mit `run_tests.py 30` laufen mehr Demos durch (dauert entsprechend länger).

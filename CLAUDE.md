@@ -43,7 +43,7 @@ Der Tracker soll auch unter Linux laufen: keine Windows-only-APIs ohne `sys.plat
   `.gitattributes` erzwingt LF für `.sh` und CRLF für `.bat`; `.sh` sind in Git ausführbar (`git update-index --chmod=+x`).
 - `reset.bat` → `start.bat --reset` (Rückfrage, leert DB und `replays/`).
 - `tests/` – Attrappe von `demoparser2`, Generator für simulierte Demos und Regressionstest `run_tests.py`
-  (`test.bat`, ~30 s, siehe `tests/README.md`).
+  (`test.bat`, ~45 s, siehe `tests/README.md`).
 
 Optionen: `--rebuild`, `--reset`, `--only-dashboard`, `--choose-player`, `--no-open`, Debug mit `CS2_DEBUG=1`.
 
@@ -106,6 +106,17 @@ Eigenheiten echter Demos:
   `rank_type_id` 11 = Premier, 12 = Competitive, 7 = Wingman, `num_wins`). 0 = kein sichtbares Rating (Platzierung);
   nach der Platzierung ist nur `rank_old` 0. Bei Premier schließt `rank_new` an `rank_old` des nächsten Matches an
   (gute Kontrolle, Lücken = fehlende Demos). Farbstufen in `CS_TIERS` im Dashboard.
+- Spray (`spray_stats()`, Felder `spray` und `recoil_ref`, ab Datenversion 17): Event `fire_bullets` kommt für jede
+  Kugel (alle Spieler) mit `angles_x/y` = Schussrichtung inklusive Rückstoß, `origin_x/y/z` = Augenposition,
+  `recoil_index` (= Kugel-Nummer, Nachkommastellen = abgeklungen nach Pause), `item_def_index` (7 AK, 60 M4A1-S,
+  16 M4A4, 10 FAMAS, 13 Galil, 34 MP9, 17 MAC-10 …), `inaccuracy`, `seed`. `bullet_damage` (nur Kugeln mit Schaden)
+  hat dieselbe Schussrichtung (`shoot_ang_x/y`) plus `aim_punch_x/y`. Geprüft: Schussrichtung = Blick-Tick-Prop +
+  `aim_punch` (Faktor 1, Median 0,10°). Die Tick-Prop `aim_punch_angle` ist in den Demos leer. Originalmuster =
+  Ø (Schussrichtung − Blick) über durchgehende Salven aller Spieler, stimmt mit `aim_punch` auf meist < 0,2° überein
+  (AK: ~10° hoch, dann links, dann rechts). Ziel einer Salve = Gegner, dessen Kopf (`_eye`) der ersten Kugel am
+  nächsten liegt (≤ 8°), Ende bei Tod oder > 15°. Treffer = `bullet_damage` mit gleichem Tick ±1 und `recoil_index`.
+  Echte Werte (10 Matches, AK): 94 Salven, Rückstoß nach oben 97 % ausgeglichen, zur Seite 40 % (Kugel 7–9 links).
+  Die Attrappe rechnet `fire_bullets` aus Blick + `punch()`; mein Blick zielt dort auf das Ziel mit `SPRAY_COMP` = 0,6.
 - Kontext der Tode (`death_context()`, Feld `death_ctx`, ab Datenversion 16): pro eigenem Tod Runde, Sekunden seit
   eigenem Kill (≤ `OVERPEEK_S`, gleicher Tick zählt nicht), Abstand zum nächsten lebenden Mitspieler (−1 = keiner mehr
   am Leben), getradet. Mit 4 echten Demos unabhängig nachgerechnet (`is_alive` statt `health`): 61 von 61 Toden gleich.

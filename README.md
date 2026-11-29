@@ -72,7 +72,7 @@ Unter Linux jeweils das `.sh`-Skript statt der `.bat`-Datei verwenden.
   Vorher kommt eine Rückfrage. Matches, deren Demo du gelöscht hast, sind danach endgültig weg.
 - `diagnose.bat` prüft an deiner neuesten Demo, ob alle Daten, die der Tracker braucht, darin vorhanden sind.
   Eine bestimmte Demo kannst du per Drag & Drop auf `diagnose.bat` ziehen. Das Ergebnis steht auch in `diagnose.txt`.
-- `test.bat` lässt den Tracker über simulierte Demos laufen und prüft die Ergebnisse (für Entwicklung, ca. 30 s).
+- `test.bat` lässt den Tracker über simulierte Demos laufen und prüft die Ergebnisse (für Entwicklung, ca. 45 s).
   Deine eigenen Daten werden dabei nicht angefasst.
 
 Nach einem Update des Trackers werden ältere Einträge automatisch neu ausgewertet, solange die Demo noch existiert.
@@ -96,6 +96,13 @@ Dazu kommen:
   CS-Rating-Verlauf, bestem Match, was besser und was schlechter geworden ist, und einem Schwerpunkt für die nächste
   Woche. Mit den Pfeilen blätterst du durch frühere Wochen. Veränderungen werden erst hervorgehoben, wenn die Woche
   und die Zeit davor je mindestens 3 Matches haben. Modus- und Map-Filter gelten, „letzte N Matches“ nicht.
+- **Spray:** pro Automatikwaffe (AK-47, M4A4, M4A1-S, Galil, FAMAS, SMGs …) oben eine Bewertung in Klartext, wie gut du
+  den Rückstoß nach oben und zur Seite ausgleichst. Links „So ziehst du die Maus“: das Rückstoßmuster gespiegelt (so
+  wäre es richtig) gegen deinen durchschnittlichen Mausweg, rote Linien zeigen die Abweichung pro Kugel. Das Muster ist
+  aus den Salven aller Spieler in deinen Demos gemessen. Rechts „Wo deine Kugeln landen“: Durchschnitt pro Kugel am Kopf
+  des Gegners, auf den du sprayst (er bewegt sich mit, Mitziehen ist kein Fehler), mit Kopf und Körper in der Größe
+  auf deiner typischen Distanz, einzelne Kugeln zuschaltbar. Die Länge richtet sich nach deinen üblichen Salven.
+  Darunter Treffer pro Salven-Abschnitt und Hinweise wie „Kugel 7–9 wandern nach links, du müsstest dort nach rechts ziehen“.
 - **Wie du stirbst:** Wie oft du mehr als 15 m vom nächsten lebenden Mitspieler entfernt stirbst (und wie oft du dann
   getradet wirst), wie oft als Letzter deines Teams und wie oft bis 3 s nach deinem eigenen Kill (nachgesetzt statt
   zurückgezogen).

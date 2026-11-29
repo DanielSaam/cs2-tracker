@@ -64,6 +64,24 @@ def make(seed, skill):
             ev["player_death"].append({"tick": t, "user_X": vx, "user_Y": vy, "user_Z": mapz(), "attacker_X": ax, "attacker_Y": ay, "attacker_Z": mapz(), "attacker_steamid": a, "user_steamid": v, "assister_steamid": ast,
                                        "headshot": rnd.random() < 0.45, "weapon": w, "noscope": w == "awp" and rnd.random() < .2, "penetrated": int(rnd.random() < .1), "thrusmoke": rnd.random() < .08, "attackerblind": rnd.random() < .05, "attackerinair": rnd.random() < .05, "attacker_name": players[a]["name"], "user_name": players[v]["name"], "assistedflash": bool(ast) and rnd.random() < 0.3})
             alive.discard(v)
+        # Salven (fire_bullets) vor dem ersten Kill, wenn noch alle leben. Eigener Zufall, damit sich die übrigen
+        # simulierten Daten nicht verändern. Winkel und Position füllt die Attrappe (Blick + Rückstoß).
+        rs = random.Random(seed * 31337 + r)
+        fb = ev.setdefault("fire_bullets", [])
+        start = tick + 1100
+        enemies_me = [s for s in players if team(s) != team(ME)]
+        shooters = [(ME, rs.choice(enemies_me))] + [(s, None) for s in rs.sample([p for p in players if p != ME], 2)]
+        for k, (s, target) in enumerate(shooters):
+            w = (7 if r % 2 else 60) if s == ME else rs.choice([7, 60, 16])
+            n = rs.randint(4, 12) if s == ME else rs.randint(3, 15)
+            t0 = start + k * 120
+            off = 2.5 if s != ME and k == 2 and r % 3 == 0 else 0   # abgeklungener Rückstoß (Pause) -> nicht ins Muster
+            for i in range(n):
+                fb.append({"tick": t0 + i * 6, "user_steamid": s, "item_def_index": w, "recoil_index": float(i) + off,
+                           **({"_target": target} if target else {})})
+                if target and i % 3 == 1:
+                    ev.setdefault("bullet_damage", []).append({"tick": t0 + i * 6, "attacker_steamid": ME,
+                                                               "victim_steamid": target, "recoil_index": float(i)})
         teams_alive = {team(s) for s in alive}
         winner = teams_alive.pop() if len(teams_alive) == 1 else rnd.choice([2, 3])
         score[winner] += 1
