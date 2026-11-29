@@ -19,16 +19,22 @@ Plattform des Nutzers: Windows (Python von python.org über `py`, kein MSYS2-Pyt
   - 2D-Replay: `replays/<sha1>.js` (JSONP, lädt auch über `file://`), 4 Bilder/s.
 - `dashboard_template.html` – komplettes Dashboard (HTML/CSS/Vanilla-JS, Canvas, keine Libraries).
   Python ersetzt `/*__DATA__*/null` durch die Daten → `dashboard.html`.
+  Reiter (`TABS`, `curTab`, Hash in der URL): Alle Reiter werden gerendert, inaktive per CSS versteckt, damit die
+  Event-Handler bestehen bleiben. Reiterwechsel ruft `render()` neu auf, weil Canvas-Grafiken ihre Breite nur sichtbar messen.
+  Neue Karten in den passenden `<div class="tab" data-tab="…">` einhängen.
 - `start.bat` – legt `.venv` über den `py`-Starter an, installiert `demoparser2`, startet den Tracker.
 - `reset.bat` → `start.bat --reset` (Rückfrage, leert DB und `replays/`).
-- `tests/` – Attrappe von `demoparser2` + Generator für simulierte Demos (siehe `tests/README.md`).
+- `tests/` – Attrappe von `demoparser2`, Generator für simulierte Demos und Regressionstest `run_tests.py`
+  (`test.bat`, ~30 s, siehe `tests/README.md`).
 
 Optionen: `--rebuild`, `--reset`, `--only-dashboard`, `--choose-player`, `--no-open`, Debug mit `CS2_DEBUG=1`.
 
 ## Arbeitsweise
 
-- Änderungen erst mit der Attrappe testen (`tests/`), dann mit echten Demos des Nutzers
-  (CS2-Ordner `...\Counter-Strike Global Offensive\game\csgo\replays`).
+- Nach jeder Änderung `tests/run_tests.py` laufen lassen. Neue Stats dort mit einer Summen- oder Rohdaten-Prüfung
+  absichern, neue Tick-Props/Events auch in der Attrappe (`tests/demoparser2.py`, `tests/gen_demos.py`) nachbilden.
+- Danach mit echten Demos des Nutzers prüfen (CS2-Ordner `...\Counter-Strike Global Offensive\game\csgo\replays`),
+  am besten mit einer unabhängigen Nachrechnung aus den Rohdaten.
 - Zahlen gegen Rohdaten gegenprüfen (Kills, Treffer, Runden), nicht nur „läuft ohne Fehler“.
 - Dashboard nach Änderungen im Browser ansehen und auf JS-Fehler prüfen.
 - Persönliches nie committen: `config.json`, `cs2stats.db`, `dashboard.html`, `replays/` (siehe `.gitignore`).

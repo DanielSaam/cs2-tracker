@@ -36,6 +36,10 @@ Die Stats landen in `cs2stats.db`. Du kannst Demos danach löschen, die Werte bl
 - `start.bat --choose-player` wählt neu aus, welcher Spieler du bist.
 - `reset.bat` (oder `start.bat --reset`) leert die Datenbank komplett und liest alle vorhandenen Demos neu ein.
   Vorher kommt eine Rückfrage. Matches, deren Demo du gelöscht hast, sind danach endgültig weg.
+- `diagnose.bat` prüft an deiner neuesten Demo, ob alle Daten, die der Tracker braucht, darin vorhanden sind.
+  Eine bestimmte Demo kannst du per Drag & Drop auf `diagnose.bat` ziehen. Das Ergebnis steht auch in `diagnose.txt`.
+- `test.bat` lässt den Tracker über simulierte Demos laufen und prüft die Ergebnisse (für Entwicklung, ca. 30 s).
+  Deine eigenen Daten werden dabei nicht angefasst.
 
 Nach einem Update des Trackers werden ältere Einträge automatisch neu ausgewertet, solange die Demo noch existiert.
 Dafür ist kein Reset nötig.
@@ -46,9 +50,20 @@ Kills, Tode und Assists, K/D, Headshot-Quote, ADR (Schaden pro Runde, pro Gegner
 KAST, Opening-Duelle, Clutches (1vX), Multikills, Utility-Schaden, Flash-Assists, T-/CT-Seite, Waffen,
 Winrate pro Map und ein Rating nach der HLTV-1.0-Formel (1,00 = Durchschnitt).
 
+Das Dashboard ist in Reiter aufgeteilt: Übersicht, Aim, Duelle, Utility & Wirtschaft, Heatmap und Matches & Mitspieler.
 Dazu kommen:
 - **Aim:** Treffergenauigkeit, erster Schuss gegen Spray, Kopftreffer, Genauigkeit pro Waffe
+- **Crosshair Placement:** Wie weit dein Fadenkreuz vom Kopf eines Gegners entfernt ist, wenn er für dich sichtbar wird,
+  seitlich und in der Höhe, auch nach Distanz. Dazu die Zeit vom Sichtkontakt bis zu deinem ersten Treffer.
+  Sichtkontakt heißt: Das Spiel selbst markiert den Gegner als für dich sichtbar.
 - **Bewegung:** Anteil der Schüsse, die du mit mehr als 100 Units/s abfeuerst (fehlendes Counter-Strafing)
+- **Duelle:** Siegquote nach Distanz, nach deiner Waffe (auch je Distanz) und nach der Waffe des Gegners.
+  Rundensiege nach eigenem Opening-Kill bzw. -Tod, wie oft deine Tode getradet werden und deine Trade-Kills.
+- **Flashbangs:** Geworfene und wirksame Flashes (Gegner mindestens 1 s geblendet), geblendete Gegner pro Flash,
+  Blenddauer, Kills an Geblendeten und wie oft du Teamkollegen oder dich selbst blendest
+- **Wirtschaft:** Jede Runde wird nach dem Ausrüstungswert deines Teams am Ende der Kaufzeit eingeordnet
+  (Pistole, Eco, Halb-/Force-Buy, voller Kauf), jeweils mit Siegquote und deinen Werten. Dazu Anti-Eco-Runden,
+  Siege mit schwächerer Ausrüstung und wie oft du anders kaufst als dein Team.
 - **Mitspieler:** Winrate und Rating mit und ohne die Leute, mit denen du oft spielst
 - **Match-Details:** Klick auf ein Match zeigt Rundenverlauf und das Scoreboard beider Teams
 - **Heatmap:** Wo du stirbst, wo deine Killer stehen, wo du Kills machst und wo deine Opfer stehen, getrennt nach Map,

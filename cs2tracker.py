@@ -668,9 +668,18 @@ def crosshair_stats(parser, me: str, end_ticks: list[int], round_of) -> list[lis
         return []
     if df is None or len(df) == 0 or "approximate_spotted_by" not in df.columns or "pitch" not in df.columns:
         return []
+    # Spaltenweise statt to_dict("records"): bei ~300.000 Zeilen pro Match deutlich schneller
+    names = ("approximate_spotted_by", "X", "Y", "Z", "yaw", "pitch", "duck_amount", "health", "team_num")
+    cols = {c: df[c].tolist() for c in names if c in df.columns}
+    tick_col, sid_col = df["tick"].tolist(), [sid(v) for v in df["steamid"].tolist()]
     at: dict[int, dict] = defaultdict(dict)
-    for row in df.to_dict("records"):
-        at[int(row["tick"])][sid(row.get("steamid"))] = row
+    for i, tk in enumerate(tick_col):
+        at[int(tk)][sid_col[i]] = {c: cols[c][i] for c in cols}
+    me_ids = {me}
+    try:
+        me_ids.add(int(me))
+    except ValueError:
+        pass
     hits = defaultdict(list)   # Gegner -> Ticks meiner Waffentreffer (Granatenschaden ist keine Reaktion)
     for h in ev(parser, "player_hurt"):
         if sid(h.get("attacker_steamid")) == me and is_gun(wname(h.get("weapon"))):
@@ -679,8 +688,9 @@ def crosshair_stats(parser, me: str, end_ticks: list[int], round_of) -> list[lis
         v.sort()
 
     def spotted_by_me(row) -> bool:
+        v = row.get("approximate_spotted_by")
         try:
-            return me in {sid(x) for x in row.get("approximate_spotted_by") or []}
+            return any(x in me_ids for x in v) if v is not None and len(v) else False
         except TypeError:
             return False
 

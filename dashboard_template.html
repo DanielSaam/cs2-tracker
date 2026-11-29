@@ -92,6 +92,13 @@
   .rp-kill{font-size:12px;margin:4px 0}
   .rd.click{cursor:pointer}
   .rd.click:hover{outline:1px solid var(--accent)}
+  .tabs{display:flex;flex-wrap:wrap;gap:4px;border-bottom:1px solid var(--line)}
+  .tabs button{background:none;border:0;border-bottom:2px solid transparent;color:var(--muted);font:inherit;font-weight:600;
+    padding:8px 14px;cursor:pointer;margin-bottom:-1px}
+  .tabs button:hover{color:var(--text)}
+  .tabs button.on{color:var(--text);border-bottom-color:var(--accent)}
+  .tab{display:none;gap:16px}
+  .tab.on{display:grid}
   .btn{background:var(--accent);color:#111;border:0;border-radius:8px;padding:7px 14px;font:inherit;font-weight:650;cursor:pointer}
   .hl{display:grid;grid-template-columns:54px minmax(0,1fr) auto;gap:12px;align-items:center;padding:10px 0;border-bottom:1px solid var(--line)}
   .hl:last-child{border-bottom:0}
@@ -344,6 +351,9 @@ const perMatch = {
   first: { label: "Erster Schuss %", f: m => m.aim && m.aim.first_shots ? m.aim.first_hits / m.aim.first_shots * 100 : NaN, d: 0 },
 };
 
+const TABS = [["overview", "Übersicht"], ["aim", "Aim"], ["duels", "Duelle"], ["utility", "Utility & Wirtschaft"],
+  ["heatmap", "Heatmap"], ["matches", "Matches & Mitspieler"]];
+let curTab = TABS.some(([k]) => k === location.hash.slice(1)) ? location.hash.slice(1) : "overview";
 let chartMetric = "rating";
 let sortKey = "date", sortDir = -1;
 
@@ -398,6 +408,9 @@ function render() {
     ${tile("KAST", pct(a.kast), hasCmp ? dlt("kast") * 100 : null, 0, " %-Pkt.")}
   </section>
 
+  <nav class="tabs">${TABS.map(([k, l]) => `<button data-tab="${k}" class="${k === curTab ? "on" : ""}">${l}</button>`).join("")}</nav>
+
+  <div class="tab ${curTab === "overview" ? "on" : ""}" data-tab="overview">
   <section class="grid2">
     <div class="card">
       <h2>Verlauf
@@ -424,6 +437,23 @@ function render() {
     <div id="hlList"></div>
   </section>
 
+  <section class="card">
+    <h2>Maps</h2>
+    <table><thead><tr><th>Map</th><th>Matches</th><th>Winrate</th><th>Rating</th><th>K/D</th><th>ADR</th><th>HS %</th><th>KAST</th></tr></thead>
+    <tbody>${mapRows.map(r => `<tr><td>${mapName(r.map)}</td><td>${r.n}</td><td>${pct(r.winrate)}</td><td>${fmt(r.rating)}</td>
+      <td>${fmt(r.kd)}</td><td>${fmt(r.adr, 0)}</td><td>${pct(r.hs)}</td><td>${pct(r.kast)}</td></tr>`).join("")}</tbody></table>
+  </section>
+  </div>
+
+  <div class="tab ${curTab === "aim" ? "on" : ""}" data-tab="aim">
+  ${crosshairCard(a.cp)}
+  <section class="card">
+    <h2>Aim und Technik</h2>
+    ${aimCard(a.aim)}
+  </section>
+  </div>
+
+  <div class="tab ${curTab === "duels" ? "on" : ""}" data-tab="duels">
   <section class="grid3">
     <div class="card">
       <h2>T- und CT-Seite</h2>
@@ -431,7 +461,6 @@ function render() {
         ${sideBox("T", a.t, "var(--t)")}
         ${sideBox("CT", a.ct, "var(--ct)")}
       </div>
-      ${flashBlock(a.flash)}
     </div>
     <div class="card">
       <h2>Duelle und Impact</h2>
@@ -439,8 +468,6 @@ function render() {
         <div>Opening-Duelle gewonnen</div><div>${a.entryK} / ${a.entryK + a.entryD} (${pct(a.entryK / (a.entryK + a.entryD))})</div>
         <div>Clutches gewonnen</div><div>${a.clW} / ${a.clA} (${pct(a.clW / a.clA)})</div>
         <div>Kills pro Runde</div><div>${fmt(a.kpr)}</div>
-        <div>Utility-Schaden pro Runde</div><div>${fmt(a.udr, 1)}</div>
-        <div>Flash-Assists</div><div>${a.fa}</div>
         <div>3K / 4K / Ace</div><div>${a.k3} / ${a.k4} / ${a.k5}</div>
       </div>
       ${duelBlock(a.duel)}
@@ -451,24 +478,23 @@ function render() {
         <div><div class="bar" style="width:${v / wMax * 100}%"></div></div><div class="n">${v}</div></div>`).join("") || "<div class='sub'>Keine Daten</div>"}
     </div>
   </section>
-
-  ${econCard(a.econ)}
-
   ${weaponDuelCard(a.wd)}
+  </div>
 
-  ${crosshairCard(a.cp)}
-
+  <div class="tab ${curTab === "utility" ? "on" : ""}" data-tab="utility">
   <section class="grid2">
+    <div class="card">${flashBlock(a.flash)}</div>
     <div class="card">
-      <h2>Aim und Technik</h2>
-      ${aimCard(a.aim)}
-    </div>
-    <div class="card">
-      <h2>Mitspieler <span class="sub">ab 2 gemeinsamen Matches</span></h2>
-      ${duoCard(ms)}
+      <h2>Utility</h2>
+      <div class="kv">
+        <div title="Schaden durch HE-Granaten und Molotovs pro Runde">Utility-Schaden pro Runde</div><div>${fmt(a.udr, 1)}</div>
+      </div>
     </div>
   </section>
+  ${econCard(a.econ)}
+  </div>
 
+  <div class="tab ${curTab === "heatmap" ? "on" : ""}" data-tab="heatmap">
   <section class="card">
     <h2>Heatmap
       <span class="hm-controls">
@@ -496,14 +522,9 @@ function render() {
       </div>
     </div>
   </section>
+  </div>
 
-  <section class="card">
-    <h2>Maps</h2>
-    <table><thead><tr><th>Map</th><th>Matches</th><th>Winrate</th><th>Rating</th><th>K/D</th><th>ADR</th><th>HS %</th><th>KAST</th></tr></thead>
-    <tbody>${mapRows.map(r => `<tr><td>${mapName(r.map)}</td><td>${r.n}</td><td>${pct(r.winrate)}</td><td>${fmt(r.rating)}</td>
-      <td>${fmt(r.kd)}</td><td>${fmt(r.adr, 0)}</td><td>${pct(r.hs)}</td><td>${pct(r.kast)}</td></tr>`).join("")}</tbody></table>
-  </section>
-
+  <div class="tab ${curTab === "matches" ? "on" : ""}" data-tab="matches">
   <section class="card">
     <h2>Matches <span class="sub">Klick auf ein Match für Details · ≈ = nur Dateidatum bekannt</span></h2>
     <div class="scroll"><table id="mt"><thead><tr>
@@ -511,8 +532,19 @@ function render() {
          ["adr", "ADR"], ["hsp", "HS %"], ["kastp", "KAST"], ["rating", "Rating"]]
         .map(([k, l]) => `<th data-k="${k}">${l}${sortKey === k ? (sortDir > 0 ? " ▲" : " ▼") : ""}</th>`).join("")}
     </tr></thead><tbody>${matchRows(ms)}</tbody></table></div>
-  </section>`;
+  </section>
+  <section class="card">
+    <h2>Mitspieler <span class="sub">ab 2 gemeinsamen Matches</span></h2>
+    ${duoCard(ms)}
+  </section>
+  </div>`;
 
+  // Reiter: neu rendern, damit Canvas-Grafiken (Verlauf, Heatmap) beim Sichtbarwerden ihre Breite bekommen
+  document.querySelectorAll(".tabs button").forEach(b => b.onclick = () => {
+    curTab = b.dataset.tab;
+    history.replaceState(null, "", "#" + curTab);
+    render();
+  });
   $("#metric").onchange = e => { chartMetric = e.target.value; drawTrend(ms); };
   document.querySelectorAll("#mt th").forEach(th => th.onclick = () => {
     const k = th.dataset.k; sortDir = sortKey === k ? -sortDir : -1; sortKey = k; render();
@@ -1121,7 +1153,7 @@ function duelBlock(x) {
 }
 
 function flashBlock(f) {
-  const head = `<h2 style="margin-top:20px">Flashbangs${f.n && f.n < DATA.matches.length ? ` <span class="sub" title="Nur Matches, die mit der aktuellen Version ausgewertet wurden">${f.n} Matches</span>` : ""}</h2>`;
+  const head = `<h2>Flashbangs${f.n && f.n < DATA.matches.length ? ` <span class="sub" title="Nur Matches, die mit der aktuellen Version ausgewertet wurden">${f.n} Matches</span>` : ""}</h2>`;
   if (!f.n) return head + `<div class="sub">Erscheint, sobald Matches mit der neuen Version eingelesen sind.</div>`;
   if (!f.thrown) return head + `<div class="sub">In diesen Matches hast du keine Flashbang geworfen.</div>`;
   return head + `<div class="kv">

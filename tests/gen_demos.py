@@ -73,15 +73,19 @@ def make(seed, skill):
             ev["bomb_planted"].append({"tick": tick + 2600, "user_steamid": rnd.choice(list(players)), "user_X": bx, "user_Y": by, "user_Z": 0, "site": 1})
             ev["bomb_exploded" if rnd.random() < .5 else "bomb_defused"].append({"tick": tick + 2600 + 2560, "user_steamid": None})
         ev["round_end"].append({"tick": end, "winner": "CT" if winner == 3 else "T"})
-        ev["round_officially_ended"].append({"tick": end + 448})
+        # Wie in echten CS2-Demos: round_officially_ended kommt doppelt mit gleichem Tick
+        ev["round_officially_ended"] += [{"tick": end + 448}, {"tick": end + 448}]
         tick = end + 448; r += 1
     return {"map": d_map, "players": players, "half_tick": half_tick or 10**9, "events": ev}
+# Aufruf: gen_demos.py [Zielordner] [Anzahl, Standard 30]. Die letzte Demo wird als .dem.gz gespeichert.
 OUT = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(os.path.abspath(__file__)), "demos")
+COUNT = int(sys.argv[2]) if len(sys.argv) > 2 else 30
 os.makedirs(OUT, exist_ok=True)
 now = time.time()
-for i in range(30):
+for i in range(COUNT):
     d = make(i, 0.35 + i * 0.01)
-    name = os.path.join(OUT, f"match_{i:03d}.dem" + (".gz" if i == 29 else ""))
+    name = os.path.join(OUT, f"match_{i:03d}.dem" + (".gz" if i == COUNT - 1 else ""))
     data = json.dumps(d).encode()
-    (gzip.open if name.endswith(".gz") else open)(name, "wb").write(data)
-    os.utime(name, (now - (30 - i) * 86400, now - (30 - i) * 86400))
+    with (gzip.open if name.endswith(".gz") else open)(name, "wb") as f:
+        f.write(data)
+    os.utime(name, (now - (COUNT - i) * 86400, now - (COUNT - i) * 86400))

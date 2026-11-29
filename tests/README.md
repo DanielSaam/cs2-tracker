@@ -1,12 +1,31 @@
 # Tests ohne echte Demos
 
-`demoparser2.py` ist eine Attrappe des echten Parsers. Sie liest simulierte „Demos“ (JSON), die `gen_demos.py` erzeugt.
-Damit lässt sich der komplette Tracker ohne CS2 durchspielen.
+`demoparser2.py` ist eine Attrappe des echten Parsers. Sie liest simulierte „Demos“ (JSON), die `gen_demos.py` erzeugt,
+und erfindet die Tick-Daten (Positionen, Blickrichtung, Ausrüstung, Sichtkontakte) deterministisch.
+Wie echte CS2-Demos enthalten sie doppelte `round_officially_ended`, einen Warmup-Kill und eine gepackte `.dem.gz`.
 
-```bash
-python tests/gen_demos.py /tmp/cs2-test/demos
-# config.json: "auto_detect_cs2_replays": false, "demo_folders": ["/tmp/cs2-test/demos"]
-PYTHONPATH=tests python cs2tracker.py --no-open
+## Regressionstest
+
+```powershell
+.venv\Scripts\python.exe tests\run_tests.py
 ```
 
-Unter Windows statt `PYTHONPATH=tests` vorher `set PYTHONPATH=tests` ausführen.
+oder `test.bat` im Projektordner. Der Test erzeugt 8 Demos in einem Temp-Ordner, lässt den kompletten Tracker
+darüber laufen und prüft u. a.:
+- Kills, Tode, Runden und Flashes gegen die Rohdaten der Demo (fängt Fehler bei Warmup und Rundengrenzen)
+- Summen, die immer aufgehen müssen: Duelle nach Distanz und nach Waffe = Kills und Tode, Kaufarten = alle Runden,
+  T + CT = alle Runden
+- einige Hilfsfunktionen direkt (`sid`, `weapon_group`, `buy_kind`, `duel_bucket`)
+- die JavaScript-Syntax des erzeugten Dashboards (wenn `node` installiert ist)
+
+Projektdateien (`config.json`, `cs2stats.db`, `dashboard.html`, `replays/`) werden nicht angefasst.
+Mit `run_tests.py 30` laufen mehr Demos durch (dauert entsprechend länger).
+
+## Manuell
+
+```powershell
+.venv\Scripts\python.exe tests\gen_demos.py C:\Temp\cs2-test\demos
+```
+
+Danach in einer eigenen `config.json` `"auto_detect_cs2_replays": false` und `"demo_folders": ["C:\\Temp\\cs2-test\\demos"]`
+setzen und den Tracker mit `set PYTHONPATH=tests` starten. Achtung: Das schreibt in die Projekt-Datenbank.
