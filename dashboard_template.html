@@ -149,7 +149,7 @@ function agg(ms) {
     kast: r ? s("kast_rounds") / r : NaN, rating: ms.length ? s("rating") / ms.length : NaN,
     kpr: r ? k / r : NaN, udr: r ? s("util_damage") / r : NaN,
     entryK: s("entry_kills"), entryD: s("entry_deaths"),
-    duel: duelAgg(ms), flash: flashAgg(ms),
+    duel: duelAgg(ms), flash: flashAgg(ms), econ: econAgg(ms),
     clA: s("clutch_attempts"), clW: s("clutch_won"),
     fa: s("flash_assists"), k3: s("k3"), k4: s("k4"), k5: s("k5"),
     t: { r: s("t_rounds"), w: s("t_won"), k: s("t_kills"), d: s("t_deaths") },
@@ -185,6 +185,44 @@ function flashAgg(ms) {
     thrown: s("thrown"), effective: s("effective"), enemies: s("enemies"), time: s("enemy_time"),
     team: s("team"), self: s("self"), kills: s("kills"),
   };
+}
+
+// Wirtschaft gibt es erst ab Datenversion 10 (Feld "econ"), ältere Matches werden ausgelassen.
+const BUY_KINDS = [["pistol", "Pistolenrunde"], ["eco", "Eco"], ["half", "Halb-/Force-Buy"], ["full", "Voller Kauf"]];
+function econAgg(ms) {
+  const nm = ms.filter(m => m.econ);
+  const by = {};
+  BUY_KINDS.forEach(([k]) => by[k] = [0, 0, 0, 0, 0]);
+  const pair = k => nm.reduce((a, m) => [a[0] + m.econ[k][0], a[1] + m.econ[k][1]], [0, 0]);
+  nm.forEach(m => Object.entries(m.econ.by).forEach(([k, v]) => v.forEach((x, i) => by[k][i] += x)));
+  const eq = nm.filter(m => m.econ.my_equip != null);
+  return {
+    n: nm.length, by, antiEco: pair("anti_eco"), upset: pair("upset"),
+    soloBuy: nm.reduce((a, m) => a + m.econ.solo_buy, 0), soloSave: nm.reduce((a, m) => a + m.econ.solo_save, 0),
+    rounds: nm.reduce((a, m) => a + m.rounds, 0),
+    myEquip: eq.length ? eq.reduce((a, m) => a + m.econ.my_equip, 0) / eq.length : NaN,
+  };
+}
+
+function econCard(e) {
+  const head = `<h2>Wirtschaft <span class="sub">Kaufart deines Teams nach Ø Ausrüstungswert am Ende der Kaufzeit${e.n && e.n < DATA.matches.length ? ` · ${e.n} Matches` : ""}</span></h2>`;
+  if (!e.n) return `<section><div class="card">${head}<div class="sub">Erscheint, sobald Matches mit der neuen Version eingelesen sind.</div></div></section>`;
+  const rows = BUY_KINDS.filter(([k]) => e.by[k][0]).map(([k, label]) => {
+    const [n, w, kills, deaths, dmg] = e.by[k];
+    return `<tr><td>${label}</td><td>${n}</td><td>${pct(w / n)}</td><td>${fmt(kills / n)}</td><td>${fmt(deaths / n)}</td><td>${fmt(dmg / n, 0)}</td></tr>`;
+  }).join("");
+  const rate = p => p[0] ? `${p[1]} / ${p[0]} (${pct(p[1] / p[0])})` : "–";
+  return `<section><div class="card">${head}<div class="split">
+    <div><table><thead><tr><th>Kaufart</th><th>Runden</th><th>Siegquote</th><th>Kills / Runde</th><th>Tode / Runde</th><th>ADR</th></tr></thead>
+      <tbody>${rows}</tbody></table>
+      <div class="sub" style="margin-top:8px">Eco unter $2000, Halb-/Force-Buy bis $4000, darüber voller Kauf (Ø pro Spieler).</div></div>
+    <div class="kv">
+      <div title="Ihr habt voll gekauft, die Gegner Eco gespielt">Anti-Eco gewonnen</div><div>${rate(e.antiEco)}</div>
+      <div title="Ihr hattet Eco oder Halb-Buy, die Gegner voll gekauft">Runden mit schwächerer Ausrüstung gewonnen</div><div>${rate(e.upset)}</div>
+      <div>Dein Ø Ausrüstungswert</div><div>${isNaN(e.myEquip) ? "–" : "$" + Math.round(e.myEquip)}</div>
+      <div title="Du hast voll gekauft, während dein Team im Schnitt Eco gespielt hat">Alleine gekauft</div><div>${e.soloBuy}</div>
+      <div title="Du hast gespart, während dein Team voll gekauft hat">Alleine gespart</div><div>${e.soloSave}</div>
+    </div></div></div></section>`;
 }
 
 function aimAgg(ms) {
@@ -327,6 +365,8 @@ function render() {
     </div>
   </section>
 
+  ${econCard(a.econ)}
+
   <section class="grid2">
     <div class="card">
       <h2>Aim und Technik</h2>
@@ -447,6 +487,7 @@ function openMatch(file) {
       ${tile("KAST", pct(m.kast_rounds / m.rounds), null)}
       ${tile("Opening K / T", `${m.entry_kills || 0} / ${m.entry_deaths || 0}`, null)}
       ${m.duels ? tile("Tode getradet", `${m.traded_deaths} / ${m.deaths}`, null) : ""}
+      ${m.econ && m.econ.my_equip != null ? tile("Ø Ausrüstung", "$" + m.econ.my_equip, null) : ""}
       ${m.flash && m.flash.thrown ? tile("Flashes wirksam", `${m.flash.effective} / ${m.flash.thrown}`, null) : ""}
       ${m.aim && m.aim.shots ? tile("Genauigkeit", pct(m.aim.hits / m.aim.shots), null) + tile("In Bewegung", pct(m.aim.moving_shots / m.aim.speed_known), null) : ""}
     </div>`;
@@ -457,7 +498,7 @@ function openMatch(file) {
   } else {
     const half = m.rounds_detail.findIndex((r, i) => i > 0 && r.s !== m.rounds_detail[i - 1].s);
     const strip = m.rounds_detail.map((r, i) => `<div class="rd ${r.w ? "w" : ""} ${i === half ? "half" : ""} ${m.replay ? "click" : ""}" data-r="${i}"
-        title="Runde ${i + 1} (${r.s}) · ${r.w ? "gewonnen" : "verloren"} · ${r.k} Kills · ${r.dmg} Schaden${r.d ? " · gestorben" : ""}${r.e === 1 ? " · Opening-Kill" : r.e === -1 ? " · Opening-Tod" : ""}${r.c ? " · Clutch " + r.c : ""}">
+        title="Runde ${i + 1} (${r.s}) · ${r.w ? "gewonnen" : "verloren"} · ${r.k} Kills · ${r.dmg} Schaden${r.d ? " · gestorben" : ""}${r.e === 1 ? " · Opening-Kill" : r.e === -1 ? " · Opening-Tod" : ""}${r.c ? " · Clutch " + r.c : ""}${r.b ? ` · ${BUY_KINDS.find(x => x[0] === r.b)[1]} ($${r.eq[0]} gegen $${r.eq[1]})` : ""}">
         <div class="no">${i + 1}</div><div class="kk">${r.k || "·"}</div><div>${r.d ? "✝" : "♥"}</div>
         ${r.c ? `<span class="tag">${r.c}</span>` : r.e ? `<span class="tag">${r.e > 0 ? "OK" : "OT"}</span>` : ""}</div>`).join("");
     const sbTable = (title, list) => `<div><h2>${title}</h2><table><thead><tr><th>Spieler</th><th>K</th><th>D</th><th>A</th><th>ADR</th><th>HS %</th><th>Rating</th></tr></thead><tbody>
@@ -1047,6 +1088,9 @@ function tips(a, recent, before, hasCmp) {
   if (f.n >= 3 && f.thrown / f.rounds < 0.3) t.push(`Du wirfst nur ${fmt(f.thrown / f.rounds, 2)} Flashes pro Runde. Mehr Flashes vor Peeks und Executes geben deinem Team leichtere Duelle.`);
   else if (f.thrown >= 15 && f.effective / f.thrown < 0.4) t.push(`Nur ${pct(f.effective / f.thrown)} deiner Flashes blenden einen Gegner spürbar. Lerne ein paar Popflashes für deine Standard-Positionen, die über Kopfhöhe oder hinter Ecken platzen.`);
   if (f.thrown >= 15 && f.team > f.enemies * 0.5) t.push(`Deine Flashes blenden fast so oft dein Team (${f.team}×) wie die Gegner (${f.enemies}×). Sag Flashes an und wirf sie so, dass sie hinter deinen Mitspielern platzen.`);
+  const e = a.econ;
+  if (e.antiEco[0] >= 8 && e.antiEco[1] / e.antiEco[0] < 0.8) t.push(`Gegen Eco-Runden der Gegner gewinnt ihr nur ${pct(e.antiEco[1] / e.antiEco[0])}. Mit voller Ausrüstung gegen Pistolen nicht einzeln peeken, sondern zusammen spielen und auf Distanz bleiben.`);
+  if (e.n >= 3 && e.soloBuy + e.soloSave >= Math.max(3, e.rounds * 0.08)) t.push(`In ${e.soloBuy + e.soloSave} Runden hast du anders gekauft als dein Team (${e.soloBuy}× alleine gekauft, ${e.soloSave}× alleine gespart). Gemeinsam kaufen oder sparen gewinnt mehr Runden als ein einzelnes Gewehr.`);
   if (a.fa < a.n * 0.5) t.push(`Nur ${a.fa} Flash-Assists in ${a.n} Matches. Ein paar Popflashes für Teamkollegen lernen bringt viel.`);
   if (hasCmp) {
     const d = recent.rating - before.rating;

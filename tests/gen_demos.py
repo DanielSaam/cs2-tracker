@@ -20,6 +20,7 @@ def make(seed, skill):
         team = lambda s: players[s]["team_first"] if half_tick is None else 5 - players[s]["team_first"]
         alive = set(players); t = tick + 1500
         ev["round_freeze_end"].append({"tick": tick + 1000})
+        ev.setdefault("buytime_ended", []).append({"tick": tick + 1000 + 1280})
         eid = r * 10
         for kind, end_kind, off, dur in (("smokegrenade_detonate", "smokegrenade_expired", 1700, 1152), ("smokegrenade_detonate", "smokegrenade_expired", 1900, 1152),
                                          ("inferno_startburn", "inferno_expire", 2100, 448), ("flashbang_detonate", None, 1600, 0), ("hegrenade_detonate", None, 2300, 0)):

@@ -26,6 +26,15 @@ class DemoParser:
                     x, y = cx + rx * math.cos(t / 400 + ph), cy + ry * math.sin(t / 530 + ph)
                     yaw = math.degrees(math.atan2(ry * math.cos(t / 530 + ph) / 530, -rx * math.sin(t / 400 + ph) / 400))
                 z = rnd.choice([-300, -650]) if self.d["map"] == "de_nuke" else 0
+                extra = {"yaw": yaw} if yaw is not None else {}
+                if "current_equip_value" in props:
+                    # Kaufart pro Team und Runde, dazu etwas Streuung pro Spieler; Pistolenrunden zu Beginn jeder Hälfte
+                    ht = self.d["half_tick"]
+                    if t < 3500 or ht < t < ht + 2500:
+                        extra["current_equip_value"] = 800
+                    else:
+                        level = random.Random(hash((team, t // 100)) & 0xffffffff).choice([900, 1600, 3300, 4700, 5600])
+                        extra["current_equip_value"] = max(200, level + rnd.randint(-400, 400))
                 rows.append({"tick": t, "steamid": int(s), "name": info["name"], "team_num": team,
-                             "X": x, "Y": y, "Z": z, "health": 100, **({"yaw": yaw} if yaw is not None else {})})
+                             "X": x, "Y": y, "Z": z, "health": 100, **extra})
         return pd.DataFrame(rows)

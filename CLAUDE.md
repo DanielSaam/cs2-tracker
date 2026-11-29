@@ -59,11 +59,13 @@ Eigenheiten echter Demos:
   deshalb über `health` filtern. Die Dauer ist zweigeteilt (unter 0,8 s / 2–5 s), wirksam = ab 1 s (`FLASH_MIN_S`).
   Der Flash-Assist des Spiels (`assistedflash`) zählt auch Kills kurz nach Ablauf von `blind_duration`.
 - `.dem.gz`/`.bz2`: Temp-Datei aus `mkstemp()` muss geschlossen werden, sonst bleibt sie unter Windows gesperrt.
-- Für spätere Features sind auch die Tick-Props `pitch`,
-  `balance`, `current_equip_value`, `armor_value`, `is_alive` und `active_weapon_name` vorhanden.
-  Die Tick-Prop `velocity_X` ist unbrauchbar (riesige Werte, oft leer).
+- Wirtschaft: `current_equip_value` bei `buytime_ended` (20 s nach `round_freeze_end`) ist stabil und enthält
+  auch behaltene Waffen. Messpunkt über den Rundenstart zuordnen, nicht über `round_of(buytime_ended)`.
+  Schwellen pro Team-Schnitt: Eco < 2000, Halb < 4000, sonst voll; Pistole = erste Runde einer Hälfte ≤ 1200.
+- Für spätere Features sind auch die Tick-Props `pitch`, `balance`, `armor_value`, `is_alive` und
+  `active_weapon_name` vorhanden. Die Tick-Prop `velocity_X` ist unbrauchbar (riesige Werte, oft leer).
 
 ## Ideen für später
 
 Crosshair Placement, Reaktionszeit, Duelle nach Waffe (`active_weapon_name`), Granaten-Karte mit Flugbahnen,
-Wirtschaft, Tilt-Erkennung, Ziele, KI-Coach über lokales Ollama, Hintergrunddienst (FastAPI) mit Zugriff vom Handy.
+Tilt-Erkennung, Ziele, KI-Coach über lokales Ollama, Hintergrunddienst (FastAPI) mit Zugriff vom Handy.

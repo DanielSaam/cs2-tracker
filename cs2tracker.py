@@ -215,7 +215,7 @@ def ev(parser, name, **kw):
 LEVELS = {"de_nuke": -495, "de_vertigo": 11700}   # Z-Grenze: darunter = untere Ebene
 WALK_CELL = 24            # Rastergröße (Units) für den Map-Grundriss
 WALK_EVERY = 64           # jede wievielte Tick-Position (1 s) für den Grundriss gesammelt wird
-DATA_VERSION = 9       # erhöhen, wenn neue Stats dazukommen -> alte Einträge werden neu ausgewertet
+DATA_VERSION = 10      # erhöhen, wenn neue Stats dazukommen -> alte Einträge werden neu ausgewertet
 MOVING_SPEED = 100        # ab dieser Geschwindigkeit (Units/s) gilt ein Schuss als "in Bewegung"
 FIRST_SHOT_GAP = 32       # Ticks Pause (0,5 s), nach denen ein Schuss als "erster Schuss" zählt
 HIT_WINDOW = 2            # Ticks zwischen Schuss und Treffer-Event
@@ -593,6 +593,92 @@ def flash_stats(parser, me: str, deaths: list[dict], round_of, team_of) -> dict:
     return res
 
 
+BUY_TIME_S = 20          # Kaufzeit nach Rundenstart, falls buytime_ended fehlt
+ECO_MAX = 2000           # Team-Schnitt Ausrüstungswert: darunter Eco
+FULL_MIN = 4000          # ab hier voller Kauf, dazwischen Halb-/Force-Buy
+PISTOL_MAX = 1200        # erste Runde einer Hälfte mit so wenig Ausrüstung = Pistolenrunde
+BUY_KINDS = ("pistol", "eco", "half", "full")
+
+
+def buy_kind(avg: float, pistol: bool) -> str:
+    if pistol:
+        return "pistol"
+    return "eco" if avg < ECO_MAX else "half" if avg < FULL_MIN else "full"
+
+
+def econ_stats(parser, me, n_rounds, round_of, my_team, won, kills_per_round, died_round, dmg_round):
+    """Wirtschaft: Ausrüstungswert beider Teams am Ende der Kaufzeit, Einordnung als
+    Pistole/Eco/Halb/Voll und Siegquote je Kaufart. Liefert (Zusammenfassung, pro Runde)."""
+    # Messpunkt pro Runde: erstes buytime_ended nach dem Rundenstart (Fallback: Start + Kaufzeit).
+    # Die Runde wird über den Rundenstart bestimmt, weil eine Runde schon vor Ende der Kaufzeit enden kann.
+    buy_ends = sorted(int(e["tick"]) for e in ev(parser, "buytime_ended"))
+    sample: dict[int, int] = {}
+    for f in sorted(int(e["tick"]) for e in ev(parser, "round_freeze_end")):
+        r = round_of(f)
+        if r < 0 or r in sample:
+            continue
+        limit = f + (BUY_TIME_S + 10) * TICKRATE
+        sample[r] = next((b for b in buy_ends if f <= b <= limit), f + BUY_TIME_S * TICKRATE)
+    empty = {"by": {}, "anti_eco": [0, 0], "upset": [0, 0], "solo_buy": 0, "solo_save": 0, "my_equip": None}
+    if not sample:
+        return empty, [None] * n_rounds
+    try:
+        df = parser.parse_ticks(["current_equip_value", "team_num"], ticks=sorted(set(sample.values())))
+        rows = df.to_dict("records")
+    except Exception:
+        return empty, [None] * n_rounds
+    at: dict[int, list] = defaultdict(list)
+    for row in rows:
+        at[int(row["tick"])].append(row)
+
+    by = {k: [0, 0, 0, 0, 0] for k in BUY_KINDS}   # Runden, gewonnen, meine Kills, meine Tode, mein Schaden
+    anti_eco, upset = [0, 0], [0, 0]
+    solo_buy = solo_save = 0
+    my_vals, buys = [], [None] * n_rounds
+    for r in range(n_rounds):
+        mt = my_team[r]
+        if r not in sample or mt not in (2, 3):
+            continue
+        mine, mates, enemies = None, [], []
+        for row in at.get(sample[r], []):
+            v, tm = num(row.get("current_equip_value")), norm_team(row.get("team_num"))
+            if v is None or tm not in (2, 3):
+                continue
+            if sid(row.get("steamid")) == me:
+                mine = v
+            (mates if tm == mt else enemies).append(v)
+        if not mates or not enemies:
+            continue
+        own, opp = sum(mates) / len(mates), sum(enemies) / len(enemies)
+        pistol = (r == 0 or my_team[r - 1] != mt) and max(own, opp) <= PISTOL_MAX
+        kind, kind_opp = buy_kind(own, pistol), buy_kind(opp, pistol)
+        b = by[kind]
+        b[0] += 1
+        b[1] += won[r]
+        b[2] += kills_per_round[r]
+        b[3] += died_round[r]
+        b[4] += dmg_round[r]
+        if kind == "full" and kind_opp == "eco":
+            anti_eco[0] += 1
+            anti_eco[1] += won[r]
+        if kind in ("eco", "half") and kind_opp == "full":
+            upset[0] += 1
+            upset[1] += won[r]
+        if mine is not None and not pistol:
+            my_vals.append(mine)
+            rest =(sum(mates) - mine) / (len(mates) - 1) if len(mates) > 1 else own
+            if mine >= FULL_MIN and rest < ECO_MAX:
+                solo_buy += 1
+            elif mine < ECO_MAX and rest >= FULL_MIN:
+                solo_save += 1
+        buys[r] = {"b": kind, "eq": [round(own), round(opp)]}
+    return {
+        "by": {k: v for k, v in by.items() if v[0]},
+        "anti_eco": anti_eco, "upset": upset, "solo_buy": solo_buy, "solo_save": solo_save,
+        "my_equip": round(sum(my_vals) / len(my_vals)) if my_vals else None,
+    }, buys
+
+
 def analyze_demo(path: Path, me: str) -> dict | None:
     from demoparser2 import DemoParser
 
@@ -904,10 +990,14 @@ def analyze_demo(path: Path, me: str) -> dict | None:
 
         highlights = find_highlights(deaths, me, n_rounds, won, clutch_round, team_of)
 
+        econ, buys = econ_stats(parser, me, n_rounds, round_of, my_team, won,
+                                kills_per_round, died_round, dmg_round)
+
         rounds_detail = [{
             "w": won[r], "s": "CT" if my_team[r] == 3 else "T" if my_team[r] == 2 else "?",
             "k": kills_per_round[r], "d": died_round[r], "dmg": dmg_round[r],
             "e": entry_round[r], "c": clutch_round[r],
+            **({"b": buys[r]["b"], "eq": buys[r]["eq"]} if buys[r] else {}),
         } for r in range(n_rounds)]
 
         return {
@@ -935,6 +1025,7 @@ def analyze_demo(path: Path, me: str) -> dict | None:
             "trade_kills": trade_kills,
             "duels": duels,                  # [[gewonnen, verloren], ...] je DUEL_BUCKETS-Klasse
             "flash": flash,
+            "econ": econ,
             "k2": mk[2], "k3": mk[3], "k4": mk[4], "k5": mk[5],
             "clutch_attempts": clutch_att,
             "clutch_won": clutch_won,
