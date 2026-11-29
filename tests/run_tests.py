@@ -109,6 +109,15 @@ def match_checks(name: str, m: dict, demo: dict) -> None:
     check(f["effective"] <= f["thrown"] and f["enemies"] >= f["effective"], p + "Flash-Werte inkonsistent")
     my_flashes = sum(1 for e in ev["flashbang_detonate"] if str(e["user_steamid"]) == ME and e["tick"] >= start)
     check(f["thrown"] == my_flashes, p + f"Flashes {f['thrown']} statt {my_flashes}")
+    ru = {str(e["user_steamid"]): e for e in ev.get("rank_update", [])}
+    mine = ru.get(ME)
+    cs = m.get("cs")
+    check(mine is not None and cs is not None and (cs["type"], cs["old"], cs["new"]) ==
+          (mine["rank_type_id"], mine["rank_old"], mine["rank_new"]), p + f"CS Rating {cs} passt nicht zu den Rohdaten")
+    check(all(pl.get("cs", {}).get("new") == ru[pl["id"]]["rank_new"] for pl in m["scoreboard"] if pl["id"] in ru)
+          and all("cs" in pl for pl in m["scoreboard"]), p + "Rang im Scoreboard fehlt oder falsch")
+    unranked = [pl["cs"] for pl in m["scoreboard"] if pl.get("cs", {}).get("new") == 0]
+    check(all(u["change"] is None for u in unranked), p + "Spieler ohne Rating hat eine Rating-Änderung")
     check(len(m["cp"]) > 0 and all(len(e) == 4 and abs(e[0]) <= 180 and abs(e[1]) <= 90 for e in m["cp"]),
           p + "Crosshair-Daten fehlen oder sind ungültig")
 
@@ -144,6 +153,10 @@ def main() -> int:
         for demo in sorted((work / "demos").iterdir()):
             if demo.name in rows:
                 match_checks(demo.name, rows[demo.name], raw(demo))
+        # CS Rating schließt über aufeinanderfolgende Premier-Matches lückenlos an (nachher = vorher im nächsten)
+        chain = [m["cs"] for m in sorted(rows.values(), key=lambda m: m["date"]) if m.get("cs") and m["cs"]["type"] == t.RANK_PREMIER]
+        check(len(chain) >= 2 and all(a["new"] == b["old"] for a, b in zip(chain, chain[1:])), "CS-Rating-Kette hat Lücken")
+        check(any(m.get("cs", {}).get("type") == 12 for m in rows.values()) or COUNT < 4, "Competitive-Match fehlt im Test")
         dashboard_checks(t.DASHBOARD_PATH.read_text(encoding="utf-8"))
     finally:
         shutil.rmtree(work, ignore_errors=True)

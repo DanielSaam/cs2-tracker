@@ -65,6 +65,8 @@
   .rd.half{margin-left:10px}
   .tag{display:inline-block;font-size:10px;padding:0 4px;border-radius:4px;background:#2b3240;color:var(--muted)}
   .split{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+  .split>*{min-width:0;overflow-x:auto}   /* breite Tabellen scrollen in ihrer Spalte statt die Seite zu verbreitern */
+  @media (max-width:1180px){.modal .split{grid-template-columns:1fr}}
   @media(max-width:900px){.split{grid-template-columns:1fr}}
   .modal .tiles{grid-template-columns:repeat(auto-fit,minmax(120px,1fr))}
   .modal .delta{display:none}
@@ -92,6 +94,18 @@
   .rp-kill{font-size:12px;margin:4px 0}
   .rd.click{cursor:pointer}
   .rd.click:hover{outline:1px solid var(--accent)}
+  /* CS Rating: schräges Abzeichen in der Farbe der Rating-Stufe (--c), letzte drei Ziffern kleiner */
+  .csr{display:inline-block;transform:skewX(-14deg);padding:1px 9px 1px 8px;border-left:4px solid var(--c);
+    background:linear-gradient(90deg,color-mix(in srgb,var(--c) 32%,transparent),color-mix(in srgb,var(--c) 6%,transparent));
+    color:var(--c);font-weight:800;font-style:italic;line-height:1.25;white-space:nowrap;font-variant-numeric:tabular-nums;
+    box-shadow:-2px 0 0 0 color-mix(in srgb,var(--c) 45%,transparent) inset}
+  .csr>span{display:inline-block;transform:skewX(14deg)}
+  .csr small{font-size:.74em;opacity:.9}
+  .csr.none{--c:#6b7280}
+  .csr.big{font-size:24px;padding:2px 12px 2px 10px}
+  .csd{font-weight:700;font-variant-numeric:tabular-nums;margin-left:6px;white-space:nowrap}
+  .csflow{display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap}
+  .csflow .arrow{color:var(--muted)}
   .tabs{display:flex;flex-wrap:wrap;gap:4px;border-bottom:1px solid var(--line)}
   .tabs button{background:none;border:0;border-bottom:2px solid transparent;color:var(--muted);font:inherit;font-weight:600;
     padding:8px 14px;cursor:pointer;margin-bottom:-1px}
@@ -339,8 +353,43 @@ function aimAgg(ms) {
   };
 }
 
+// ---------------- CS Rating (Premier) – gibt es erst ab Datenversion 13 (Feld "cs")
+const RANK_PREMIER = 11;   // wie in cs2tracker.py
+const RANK_MODES = { 11: "Premier", 12: "Competitive", 7: "Wingman" };
+const CS_TIERS = [[30000, "#ffd700"], [25000, "#eb4b4b"], [20000, "#d32ce6"], [15000, "#8847ff"],
+  [10000, "#4b69ff"], [5000, "#5e98d9"], [0, "#b0c3d9"]];
+const csColor = v => CS_TIERS.find(([lo]) => v >= lo)[1];
+const isPremier = cs => cs && cs.type === RANK_PREMIER;
+function csBadge(v, big = false) {
+  if (!v) return `<span class="csr none ${big ? "big" : ""}" title="Kein sichtbares Rating (Platzierungsspiele)"><span>– – –</span></span>`;
+  const head = Math.floor(v / 1000), tail = String(v % 1000).padStart(3, "0");
+  return `<span class="csr ${big ? "big" : ""}" style="--c:${csColor(v)}" title="CS Rating ${v.toLocaleString("de-DE")}"><span>${head}<small>,${tail}</small></span></span>`;
+}
+const csDelta = c => c == null ? "" : `<span class="csd ${c > 0 ? "up" : c < 0 ? "down" : "flat"}">${c > 0 ? "+" : c < 0 ? "−" : "±"}${Math.abs(c).toLocaleString("de-DE")}</span>`;
+// Rang eines Spielers in einem Match: bei Premier Abzeichen + Änderung, sonst Modus und Rang als Text
+function rankCell(cs, withDelta = true) {
+  if (!cs) return `<span class="sub">–</span>`;
+  if (isPremier(cs)) return csBadge(cs.new) + (withDelta ? csDelta(cs.change) : "");
+  return cs.new ? `<span class="sub">${RANK_MODES[cs.type] || "Rang"} ${cs.new}</span>` : `<span class="sub">–</span>`;
+}
+// Vorher → nachher (± Änderung)
+function csFlow(cs) {
+  if (!isPremier(cs)) return cs ? `<span class="sub">${RANK_MODES[cs.type] || "Rang"}: ${cs.old || "–"} → ${cs.new || "–"}</span>` : "";
+  return `<span class="csflow">${csBadge(cs.old)}<span class="arrow">→</span>${csBadge(cs.new)}${csDelta(cs.change)}</span>`;
+}
+function csTile(ms) {
+  const pm = ms.filter(m => isPremier(m.cs) && m.cs.new);
+  if (!pm.length) return "";
+  const last = pm[pm.length - 1].cs.new, peak = Math.max(...pm.map(m => m.cs.new));
+  const sum = pm.reduce((a, m) => a + (m.cs.change || 0), 0);
+  return `<div class="tile"><div class="lbl">CS Rating</div><div class="val" style="margin-top:6px">${csBadge(last, true)}</div>
+    <div class="delta ${sum > 0 ? "up" : sum < 0 ? "down" : "flat"}" title="Summe der Änderungen in den ${pm.length} gefilterten Premier-Matches · Höchstwert ${peak.toLocaleString("de-DE")}">
+    ${sum > 0 ? "▲" : sum < 0 ? "▼" : "±"} ${Math.abs(sum).toLocaleString("de-DE")} in ${pm.length} Matches</div></div>`;
+}
+
 const perMatch = {
   rating: { label: "Rating", f: m => m.rating, d: 2 },
+  csr: { label: "CS Rating", f: m => isPremier(m.cs) && m.cs.new ? m.cs.new : NaN, d: 0 },
   adr: { label: "ADR", f: m => m.damage / m.rounds, d: 0 },
   kd: { label: "K/D", f: m => m.deaths ? m.kills / m.deaths : m.kills, d: 2 },
   hs: { label: "HS %", f: m => m.kills ? m.hs / m.kills * 100 : 0, d: 0 },
@@ -399,6 +448,7 @@ function render() {
 
   app.innerHTML = `
   <section class="tiles">
+    ${csTile(ms)}
     ${tile("Matches", a.n, null)}
     ${tile("Winrate", pct(a.winrate), hasCmp ? dlt("winrate") * 100 : null, 0, " %-Pkt.")}
     ${tile("Rating", fmt(a.rating), dlt("rating"), 2)}
@@ -529,7 +579,7 @@ function render() {
     <h2>Matches <span class="sub">Klick auf ein Match für Details · ≈ = nur Dateidatum bekannt</span></h2>
     <div class="scroll"><table id="mt"><thead><tr>
       ${[["date", "Datum"], ["map", "Map"], ["score", "Ergebnis"], ["kills", "K"], ["deaths", "D"], ["assists", "A"],
-         ["adr", "ADR"], ["hsp", "HS %"], ["kastp", "KAST"], ["rating", "Rating"]]
+         ["adr", "ADR"], ["hsp", "HS %"], ["kastp", "KAST"], ["rating", "Rating"], ["csr", "CS Rating"]]
         .map(([k, l]) => `<th data-k="${k}">${l}${sortKey === k ? (sortDir > 0 ? " ▲" : " ▼") : ""}</th>`).join("")}
     </tr></thead><tbody>${matchRows(ms)}</tbody></table></div>
   </section>
@@ -603,7 +653,8 @@ function openMatch(file) {
   if (!m) return;
   const box = $("#overlay");
   const head = `<div class="top"><div><h2>${mapName(m.map)} <span class="${m.result}">${m.rounds_won}:${m.rounds_lost}</span></h2>
-      <div class="sub">${showDate(m)} · ${esc(m.file)}</div></div><button class="close" id="close">Schließen ✕</button></div>`;
+      <div class="sub">${showDate(m)} · ${esc(m.file)}</div>
+      ${m.cs ? `<div style="margin-top:8px">${csFlow(m.cs)}</div>` : ""}</div><button class="close" id="close">Schließen ✕</button></div>`;
   const mine = `<div class="tiles">
       ${tile("Rating", fmt(m.rating), null)}${tile("K / D / A", `${m.kills} / ${m.deaths} / ${m.assists}`, null)}
       ${tile("ADR", fmt(m.damage / m.rounds, 0), null)}${tile("HS %", pct(m.kills ? m.hs / m.kills : NaN), null)}
@@ -625,9 +676,9 @@ function openMatch(file) {
         title="Runde ${i + 1} (${r.s}) · ${r.w ? "gewonnen" : "verloren"} · ${r.k} Kills · ${r.dmg} Schaden${r.d ? " · gestorben" : ""}${r.e === 1 ? " · Opening-Kill" : r.e === -1 ? " · Opening-Tod" : ""}${r.c ? " · Clutch " + r.c : ""}${r.b ? ` · ${BUY_KINDS.find(x => x[0] === r.b)[1]} ($${r.eq[0]} gegen $${r.eq[1]})` : ""}">
         <div class="no">${i + 1}</div><div class="kk">${r.k || "·"}</div><div>${r.d ? "✝" : "♥"}</div>
         ${r.c ? `<span class="tag">${r.c}</span>` : r.e ? `<span class="tag">${r.e > 0 ? "OK" : "OT"}</span>` : ""}</div>`).join("");
-    const sbTable = (title, list) => `<div><h2>${title}</h2><table><thead><tr><th>Spieler</th><th>K</th><th>D</th><th>A</th><th>ADR</th><th>HS %</th><th>Rating</th></tr></thead><tbody>
+    const sbTable = (title, list) => `<div><h2>${title}</h2><table><thead><tr><th>Spieler</th><th>K</th><th>D</th><th>A</th><th>ADR</th><th>HS %</th><th>Rating</th><th>CS Rating</th></tr></thead><tbody>
       ${list.map(p => `<tr class="${p.id === DATA.steamid ? "me" : ""}"><td>${esc(p.name)}</td><td>${p.k}</td><td>${p.d}</td><td>${p.a}</td>
-        <td>${fmt(p.adr, 0)}</td><td>${pct(p.k ? p.hs / p.k : NaN)}</td><td>${fmt(p.rating)}</td></tr>`).join("")}</tbody></table></div>`;
+        <td>${fmt(p.adr, 0)}</td><td>${pct(p.k ? p.hs / p.k : NaN)}</td><td>${fmt(p.rating)}</td><td>${rankCell(p.cs)}</td></tr>`).join("")}</tbody></table></div>`;
     body = `<div class="card"><h2>Runden <span class="sub">Zahl = deine Kills · ♥ überlebt · ✝ gestorben · OK/OT = Opening-Kill/-Tod${m.replay ? " · Klick auf eine Runde startet das Replay" : ""}</span>
         ${m.replay ? `<button class="btn" id="rpOpen">▶ 2D-Replay</button>` : ""}</h2><div class="strip">${strip}</div></div>
       ${m.highlights && m.highlights.length ? `<div class="card"><h2>Highlights in diesem Match</h2>${m.highlights.map(h => hlRow(m, h, false)).join("")}</div>` : ""}
@@ -1179,13 +1230,14 @@ function matchRows(ms) {
   const rows = ms.map(m => ({
     ...m, score: m.rounds_won - m.rounds_lost, adr: m.damage / m.rounds,
     hsp: m.kills ? m.hs / m.kills : 0, kastp: m.kast_rounds / m.rounds,
+    csr: isPremier(m.cs) && m.cs.new ? m.cs.new : -1,
   }));
   rows.sort((x, y) => (x[sortKey] > y[sortKey] ? 1 : x[sortKey] < y[sortKey] ? -1 : 0) * sortDir);
   return rows.map(m => `<tr class="click" data-file="${esc(m.file)}" title="${esc(m.file)}">
     <td>${showDate(m)}</td><td>${mapName(m.map)}</td>
     <td><span class="${m.result}">${m.rounds_won}:${m.rounds_lost}</span></td>
     <td>${m.kills}</td><td>${m.deaths}</td><td>${m.assists}</td><td>${fmt(m.adr, 0)}</td>
-    <td>${pct(m.hsp)}</td><td>${pct(m.kastp)}</td><td>${fmt(m.rating)}</td></tr>`).join("");
+    <td>${pct(m.hsp)}</td><td>${pct(m.kastp)}</td><td>${fmt(m.rating)}</td><td>${rankCell(m.cs)}</td></tr>`).join("");
 }
 
 function tips(a, recent, before, hasCmp) {

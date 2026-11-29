@@ -83,6 +83,10 @@ Eigenheiten echter Demos:
   Abfrage alle 2 Ticks im Rundenfenster dauert ~2 s pro Match (Attrappe deutlich langsamer).
 - Für spätere Features sind auch die Tick-Props `balance`, `armor_value` und `is_alive` vorhanden.
   Die Tick-Prop `velocity_X` ist unbrauchbar (riesige Werte, oft leer).
+- CS Rating: Event `rank_update` am Matchende, ein Eintrag pro Spieler (`rank_old`, `rank_new`, `rank_change`,
+  `rank_type_id` 11 = Premier, 12 = Competitive, 7 = Wingman, `num_wins`). 0 = kein sichtbares Rating (Platzierung);
+  nach der Platzierung ist nur `rank_old` 0. Bei Premier schließt `rank_new` an `rank_old` des nächsten Matches an
+  (gute Kontrolle, Lücken = fehlende Demos). Farbstufen in `CS_TIERS` im Dashboard.
 - Attrappe: Zufall nur mit int-Seeds (`hash()` von Strings ändert sich pro Prozess, Nachrechnungen weichen sonst ab).
 
 ## Ideen für später

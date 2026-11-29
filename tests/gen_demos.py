@@ -76,7 +76,29 @@ def make(seed, skill):
         # Wie in echten CS2-Demos: round_officially_ended kommt doppelt mit gleichem Tick
         ev["round_officially_ended"] += [{"tick": end + 448}, {"tick": end + 448}]
         tick = end + 448; r += 1
+    # Rang am Matchende (rank_update) wie in echten Demos: Premier (Typ 11) mit CS Rating, dein Rating schließt
+    # über die Matches lückenlos an, ein Spieler ohne Rating (0/0); Seed 3 ist Competitive (Typ 12, Rang 1–18).
+    rb = random.Random(seed * 7919 + 1)
+    premier = seed % 8 != 3
+    end_team = {s: (p["team_first"] if half_tick is None else 5 - p["team_first"]) for s, p in players.items()}
+    won_team = 2 if score[2] > score[3] else 3
+    ev["rank_update"] = []
+    for i, s in enumerate(players):
+        delta = rb.randint(60, 520) * (1 if end_team[s] == won_team else -1)
+        if not premier:
+            old = rb.randint(5, 15); new = max(1, min(18, old + (1 if delta > 0 else -1)))
+        elif s == ME:
+            old = RATING["me"]; new = old + delta; RATING["me"] = new
+        elif i == 4:
+            old = new = 0
+        else:
+            old = rb.randint(8000, 31000); new = old + delta
+        ev["rank_update"].append({"tick": tick, "user_steamid": s, "rank_type_id": 11 if premier else 12, "rank_old": old,
+                                  "rank_new": new, "rank_change": float(new - old), "num_wins": rb.randint(5, 200)})
     return {"map": d_map, "players": players, "half_tick": half_tick or 10**9, "events": ev}
+
+
+RATING = {"me": 14700}   # dein CS Rating, wird von Match zu Match fortgeschrieben
 # Aufruf: gen_demos.py [Zielordner] [Anzahl, Standard 30]. Die letzte Demo wird als .dem.gz gespeichert.
 OUT = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(os.path.abspath(__file__)), "demos")
 COUNT = int(sys.argv[2]) if len(sys.argv) > 2 else 30

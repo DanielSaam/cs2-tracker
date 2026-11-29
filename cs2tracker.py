@@ -222,7 +222,7 @@ def ev(parser, name, **kw):
 LEVELS = {"de_nuke": -495, "de_vertigo": 11700}   # Z-Grenze: darunter = untere Ebene
 WALK_CELL = 24            # Rastergröße (Units) für den Map-Grundriss
 WALK_EVERY = 64           # jede wievielte Tick-Position (1 s) für den Grundriss gesammelt wird
-DATA_VERSION = 12    # erhöhen, wenn neue Stats dazukommen -> alte Einträge werden neu ausgewertet
+DATA_VERSION = 13   # erhöhen, wenn neue Stats dazukommen -> alte Einträge werden neu ausgewertet
 MOVING_SPEED = 100        # ab dieser Geschwindigkeit (Units/s) gilt ein Schuss als "in Bewegung"
 FIRST_SHOT_GAP = 32       # Ticks Pause (0,5 s), nach denen ein Schuss als "erster Schuss" zählt
 HIT_WINDOW = 2            # Ticks zwischen Schuss und Treffer-Event
@@ -734,7 +734,26 @@ def crosshair_stats(parser, me: str, end_ticks: list[int], round_of) -> list[lis
     return out
 
 
-BUY_TIME_S = 20        # Kaufzeit nach Rundenstart, falls buytime_ended fehlt
+RANK_PREMIER = 11   # rank_type_id: 11 = Premier (CS Rating), 12 = Competitive (Rang pro Map), 7 = Wingman
+
+
+def rank_updates(parser) -> dict[str, dict]:
+    """Rang am Matchende aus rank_update (ein Eintrag pro Spieler).
+    Bei Premier ist old/new das CS Rating. 0 heißt: kein sichtbares Rating (Platzierungsspiele);
+    nach dem letzten Platzierungsspiel ist nur old 0, dann gibt es kein Vorher und keine Änderung."""
+    out = {}
+    for e in ev(parser, "rank_update"):
+        s = sid(e.get("user_steamid"))
+        if not s:
+            continue
+        old, new = int(num(e.get("rank_old")) or 0), int(num(e.get("rank_new")) or 0)
+        out[s] = {"type": int(num(e.get("rank_type_id")) or 0), "old": old, "new": new,
+                  "change": int(num(e.get("rank_change")) or 0) if old and new else None,
+                  "wins": int(num(e.get("num_wins")) or 0)}
+    return out
+
+
+BUY_TIME_S = 20       # Kaufzeit nach Rundenstart, falls buytime_ended fehlt
 ECO_MAX = 2000           # Team-Schnitt Ausrüstungswert: darunter Eco
 FULL_MIN = 4000          # ab hier voller Kauf, dazwischen Halb-/Force-Buy
 PISTOL_MAX = 1200        # erste Runde einer Hälfte mit so wenig Ausrüstung = Pistolenrunde
@@ -1111,6 +1130,7 @@ def analyze_demo(path: Path, me: str) -> dict | None:
 
         # ---------------- Scoreboard (alle Spieler, Team aus Sicht der letzten Runde)
         last = n_rounds - 1
+        ranks = rank_updates(parser)
         scoreboard = []
         for s, t in round_teams[last].items():
             if t not in (2, 3) or not s or s == "0":
@@ -1122,6 +1142,7 @@ def analyze_demo(path: Path, me: str) -> dict | None:
                 "k": c["k"], "d": c["d"], "a": c["a"], "hs": c["hs"],
                 "adr": round(c["dmg"] / n_rounds, 1),
                 "rating": round(hltv_rating(c["k"], c["d"], n_rounds, pmk), 3),
+                **({"cs": ranks[s]} if s in ranks else {}),
             })
         scoreboard.sort(key=lambda p: (-p["mate"], -p["rating"]))
 
@@ -1174,7 +1195,8 @@ def analyze_demo(path: Path, me: str) -> dict | None:
             "econ": econ,
             "wduels": wduels,                # eigene Waffe -> [gewonnen, verloren, [[g, v] je Distanzklasse]]
             "oduels": oduels,                # Waffe des Gegners -> [gewonnen, verloren]
-            "cp": crosshair,                 # Begegnungen: [horizontal °, vertikal °, Distanz m, Zeit bis Treffer s|None]
+            "cs": ranks.get(me),             # Rang/CS Rating: {type, old, new, change, wins} oder None
+            "cp": crosshair,                # Begegnungen: [horizontal °, vertikal °, Distanz m, Zeit bis Treffer s|None]
             "k2": mk[2], "k3": mk[3], "k4": mk[4], "k5": mk[5],
             "clutch_attempts": clutch_att,
             "clutch_won": clutch_won,

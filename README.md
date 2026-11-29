@@ -78,6 +78,9 @@ Dazu kommen:
 - **Wirtschaft:** Jede Runde wird nach dem Ausrüstungswert deines Teams am Ende der Kaufzeit eingeordnet
   (Pistole, Eco, Halb-/Force-Buy, voller Kauf), jeweils mit Siegquote und deinen Werten. Dazu Anti-Eco-Runden,
   Siege mit schwächerer Ausrüstung und wie oft du anders kaufst als dein Team.
+- **CS Rating (Premier):** Dein Rating vor und nach jedem Match mit Plus/Minus, in den Farben der Rating-Stufen.
+  Oben als Kachel (aktuelles Rating und Summe der Änderungen im Filter), im Verlauf als eigene Kurve, in der
+  Match-Liste und in jedem Match für alle Spieler im Scoreboard. Bei Competitive- oder Wingman-Matches steht der Rang als Zahl.
 - **Mitspieler:** Winrate und Rating mit und ohne die Leute, mit denen du oft spielst
 - **Match-Details:** Klick auf ein Match zeigt Rundenverlauf und das Scoreboard beider Teams
 - **Heatmap:** Wo du stirbst, wo deine Killer stehen, wo du Kills machst und wo deine Opfer stehen, getrennt nach Map,
