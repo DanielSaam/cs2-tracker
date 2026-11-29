@@ -214,7 +214,7 @@ def ev(parser, name, **kw):
 LEVELS = {"de_nuke": -495, "de_vertigo": 11700}   # Z-Grenze: darunter = untere Ebene
 WALK_CELL = 24            # Rastergröße (Units) für den Map-Grundriss
 WALK_EVERY = 64           # jede wievielte Tick-Position (1 s) für den Grundriss gesammelt wird
-DATA_VERSION = 7         # erhöhen, wenn neue Stats dazukommen -> alte Einträge werden neu ausgewertet
+DATA_VERSION = 8        # erhöhen, wenn neue Stats dazukommen -> alte Einträge werden neu ausgewertet
 MOVING_SPEED = 100        # ab dieser Geschwindigkeit (Units/s) gilt ein Schuss als "in Bewegung"
 FIRST_SHOT_GAP = 32       # Ticks Pause (0,5 s), nach denen ein Schuss als "erster Schuss" zählt
 HIT_WINDOW = 2            # Ticks zwischen Schuss und Treffer-Event
@@ -231,6 +231,21 @@ def wname(w) -> str:
 
 def is_gun(w: str) -> bool:
     return not (w in NON_GUNS or "knife" in w or "bayonet" in w)
+
+
+UNIT_M = 0.0254                 # 1 Hammer-Unit ≈ 1 Zoll
+DUEL_BUCKETS = (10, 20, 30)     # Grenzen in Metern: <10, 10–20, 20–30, ab 30
+
+
+def duel_bucket(d: dict) -> int | None:
+    """Distanzklasse eines Kills aus den Positionen von Angreifer und Opfer (Index in duels)."""
+    a = [num(d.get(f"attacker_{c}")) for c in "XYZ"]
+    u = [num(d.get(f"user_{c}")) for c in "XYZ"]
+    if None in a[:2] or None in u[:2]:
+        return None
+    dz = (a[2] - u[2]) if a[2] is not None and u[2] is not None else 0
+    m = ((a[0] - u[0]) ** 2 + (a[1] - u[1]) ** 2 + dz ** 2) ** 0.5 * UNIT_M
+    return sum(m >= g for g in DUEL_BUCKETS)
 
 
 def is_head(v) -> bool:
@@ -602,6 +617,8 @@ def analyze_demo(path: Path, me: str) -> dict | None:
         ka_round = [False] * n_rounds  # Kill oder Assist
         died_round = [False] * n_rounds
         traded_round = [False] * n_rounds
+        trade_kills = 0                # Kills am Mörder eines Teamkollegen innerhalb des Trade-Fensters
+        duels = [[0, 0] for _ in range(len(DUEL_BUCKETS) + 1)]  # pro Distanzklasse: [gewonnen, verloren]
         entry_round = [0] * n_rounds   # 1 = Opening-Kill, -1 = Opening-Tod
         side = defaultdict(Counter)
         first_seen = set()
@@ -648,6 +665,18 @@ def analyze_demo(path: Path, me: str) -> dict | None:
                 hs += bool(d.get("headshot"))
                 weapons[wname(d.get("weapon")) or "?"] += 1
                 side[my_team[r]]["kills"] += 1
+                b = duel_bucket(d)
+                if b is not None:
+                    duels[b][0] += 1
+                # Trade-Kill: Opfer hat kurz vorher einen Teamkollegen getötet
+                t0 = int(d["tick"])
+                for d0 in reversed(deaths[:i]):
+                    if t0 - int(d0["tick"]) > trade_ticks:
+                        break
+                    if (d0["_att"] == vic and d0["_vic"] not in ("", me)
+                            and team_of(d0["_vic"], r) == my_team[r]):
+                        trade_kills += 1
+                        break
             if ast == me and team_of(vic, r) != my_team[r]:
                 assists += 1
                 ka_round[r] = True
@@ -659,6 +688,10 @@ def analyze_demo(path: Path, me: str) -> dict | None:
                 deaths_me += 1
                 died_round[r] = True
                 side[my_team[r]]["deaths"] += 1
+                if valid_kill:
+                    b = duel_bucket(d)
+                    if b is not None:
+                        duels[b][1] += 1
                 # Trade: Mörder stirbt innerhalb des Fensters durch einen Teamkollegen
                 t0 = int(d["tick"])
                 for d2 in deaths[i + 1:]:
@@ -747,6 +780,8 @@ def analyze_demo(path: Path, me: str) -> dict | None:
 
         # ---------------- Runden, KAST, Clutches
         won = [winners[r] == my_team[r] and my_team[r] != 0 for r in range(n_rounds)]
+        entry_k_won = sum(won[r] for r in range(n_rounds) if entry_round[r] == 1)
+        entry_d_won = sum(won[r] for r in range(n_rounds) if entry_round[r] == -1)
         kast = sum(ka_round[r] or not died_round[r] or traded_round[r] for r in range(n_rounds))
         for r in range(n_rounds):
             side[my_team[r]]["rounds"] += 1
@@ -836,6 +871,11 @@ def analyze_demo(path: Path, me: str) -> dict | None:
             "kast_rounds": kast,
             "entry_kills": entry_k,
             "entry_deaths": entry_d,
+            "entry_k_won": entry_k_won,      # Runden gewonnen nach eigenem Opening-Kill
+            "entry_d_won": entry_d_won,      # Runden gewonnen nach eigenem Opening-Tod
+            "traded_deaths": sum(traded_round),
+            "trade_kills": trade_kills,
+            "duels": duels,                  # [[gewonnen, verloren], ...] je DUEL_BUCKETS-Klasse
             "k2": mk[2], "k3": mk[3], "k4": mk[4], "k5": mk[5],
             "clutch_attempts": clutch_att,
             "clutch_won": clutch_won,

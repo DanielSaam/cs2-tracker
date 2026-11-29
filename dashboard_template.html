@@ -149,11 +149,29 @@ function agg(ms) {
     kast: r ? s("kast_rounds") / r : NaN, rating: ms.length ? s("rating") / ms.length : NaN,
     kpr: r ? k / r : NaN, udr: r ? s("util_damage") / r : NaN,
     entryK: s("entry_kills"), entryD: s("entry_deaths"),
+    duel: duelAgg(ms),
     clA: s("clutch_attempts"), clW: s("clutch_won"),
     fa: s("flash_assists"), k3: s("k3"), k4: s("k4"), k5: s("k5"),
     t: { r: s("t_rounds"), w: s("t_won"), k: s("t_kills"), d: s("t_deaths") },
     ct: { r: s("ct_rounds"), w: s("ct_won"), k: s("ct_kills"), d: s("ct_deaths") },
     aim: aimAgg(ms),
+  };
+}
+
+// Opening-Folgen, Trades und Distanz-Duelle gibt es erst ab Datenversion 8.
+// Ältere Matches (ohne Demo) werden für diese Werte ausgelassen, damit die Quoten stimmen.
+const DUEL_LABELS = ["unter 10 m", "10–20 m", "20–30 m", "ab 30 m"];
+function duelAgg(ms) {
+  const nm = ms.filter(m => m.duels);
+  const s = k => nm.reduce((a, m) => a + (m[k] || 0), 0);
+  const dist = DUEL_LABELS.map((_, i) => nm.reduce((a, m) => {
+    const b = m.duels[i] || [0, 0];
+    return [a[0] + b[0], a[1] + b[1]];
+  }, [0, 0]));
+  return {
+    n: nm.length, entryK: s("entry_kills"), entryD: s("entry_deaths"),
+    entryKW: s("entry_k_won"), entryDW: s("entry_d_won"),
+    deaths: s("deaths"), traded: s("traded_deaths"), tradeK: s("trade_kills"), dist,
   };
 }
 
@@ -287,6 +305,7 @@ function render() {
         <div>Flash-Assists</div><div>${a.fa}</div>
         <div>3K / 4K / Ace</div><div>${a.k3} / ${a.k4} / ${a.k5}</div>
       </div>
+      ${duelBlock(a.duel)}
     </div>
     <div class="card">
       <h2>Top-Waffen (Kills)</h2>
@@ -413,6 +432,8 @@ function openMatch(file) {
       ${tile("Rating", fmt(m.rating), null)}${tile("K / D / A", `${m.kills} / ${m.deaths} / ${m.assists}`, null)}
       ${tile("ADR", fmt(m.damage / m.rounds, 0), null)}${tile("HS %", pct(m.kills ? m.hs / m.kills : NaN), null)}
       ${tile("KAST", pct(m.kast_rounds / m.rounds), null)}
+      ${tile("Opening K / T", `${m.entry_kills || 0} / ${m.entry_deaths || 0}`, null)}
+      ${m.duels ? tile("Tode getradet", `${m.traded_deaths} / ${m.deaths}`, null) : ""}
       ${m.aim && m.aim.shots ? tile("Genauigkeit", pct(m.aim.hits / m.aim.shots), null) + tile("In Bewegung", pct(m.aim.moving_shots / m.aim.speed_known), null) : ""}
     </div>`;
   let body;
@@ -934,6 +955,24 @@ function toast(msg) {
   clearTimeout(t._h); t._h = setTimeout(() => t.style.display = "none", 2500);
 }
 
+function duelBlock(x) {
+  if (!x.n) return `<div class="sub" style="margin-top:14px">Opening-Folgen, Trades und Duelle nach Distanz erscheinen, sobald Matches mit der neuen Version eingelesen sind.</div>`;
+  const rows = x.dist.map(([w, l], i) => {
+    const n = w + l, r = n ? w / n : NaN;
+    const bar = n ? `<div class="bar" style="background:linear-gradient(90deg,var(--good) ${r * 100}%,var(--bad) ${r * 100}%)"></div>`
+      : `<div class="bar" style="background:var(--line)"></div>`;
+    return `<div class="barrow" title="${DUEL_LABELS[i]}: ${w} gewonnen, ${l} verloren"><div>${DUEL_LABELS[i]}</div><div>${bar}</div><div class="n">${pct(r)}</div></div>`;
+  }).join("");
+  return `<h3 class="sub" style="margin:14px 0 6px">Opening und Trades${x.n < DATA.matches.length ? ` <span title="Nur Matches, die mit der aktuellen Version ausgewertet wurden">(${x.n} Matches)</span>` : ""}</h3>
+    <div class="kv">
+      <div>Rundensieg nach Opening-Kill</div><div>${x.entryKW} / ${x.entryK} (${pct(x.entryKW / x.entryK)})</div>
+      <div>Rundensieg nach Opening-Tod</div><div>${x.entryDW} / ${x.entryD} (${pct(x.entryDW / x.entryD)})</div>
+      <div title="Dein Mörder wurde innerhalb von 5 s von einem Teamkollegen getötet">Deine Tode getradet</div><div>${x.traded} / ${x.deaths} (${pct(x.traded / x.deaths)})</div>
+      <div title="Du hast den Mörder eines Teamkollegen innerhalb von 5 s getötet">Trade-Kills</div><div>${x.tradeK}</div>
+    </div>
+    <h3 class="sub" style="margin:14px 0 6px">Duelle nach Distanz <span>(gewonnen)</span></h3>${rows}`;
+}
+
 function sideBox(name, s, color) {
   return `<div class="side"><h3 style="color:${color}">${name}</h3><div class="kv">
     <div>Runden gewonnen</div><div>${pct(s.w / s.r)}</div>
@@ -961,6 +1000,11 @@ function tips(a, recent, before, hasCmp) {
   if (a.kast < 0.7) t.push(`KAST ${pct(a.kast)}: In vielen Runden trägst du nichts bei. Spiel öfter mit dem Team zusammen, damit du getradet wirst und selbst traden kannst.`);
   if (a.adr < 75) t.push(`ADR ${fmt(a.adr, 0)}: Versuch mehr Schaden zu machen, auch mit Granaten. Dein Utility-Schaden liegt bei ${fmt(a.udr, 1)} pro Runde.`);
   if (a.entryK + a.entryD >= 10 && entryRate < 0.45) t.push(`Du verlierst ${pct(1 - entryRate)} deiner Opening-Duelle. Peeke seltener ohne Flash oder überlass das erste Duell einem Teamkollegen und trade.`);
+  const du = a.duel;
+  if (du.deaths >= 20 && du.traded / du.deaths < 0.2) t.push(`Nur ${pct(du.traded / du.deaths)} deiner Tode werden getradet. Du stirbst oft allein: Bleib näher am Team, damit ein Kollege den Gegner direkt nach deinem Tod erwischen kann.`);
+  const far = du.dist[3], near = du.dist[0], rate = b => b[0] / (b[0] + b[1]);
+  if (far[0] + far[1] >= 15 && near[0] + near[1] >= 15 && rate(far) < rate(near) - 0.15)
+    t.push(`Auf große Distanz (ab 30 m) gewinnst du nur ${pct(rate(far))} der Duelle, auf kurze Distanz ${pct(rate(near))}. Auf Distanz eher tappen statt sprayen, oder solche Winkel mit AWP/Scout bzw. Utility nehmen.`);
   if (a.t.r && a.ct.r) {
     const tw = a.t.w / a.t.r, cw = a.ct.w / a.ct.r;
     if (Math.abs(tw - cw) > 0.1) t.push(`Auf ${tw < cw ? "T" : "CT"} gewinnst du deutlich weniger Runden (${pct(Math.min(tw, cw))} gegenüber ${pct(Math.max(tw, cw))}). Da lohnt es sich, Setups und Executes anzuschauen.`);

@@ -53,12 +53,12 @@ Granaten mit `x/y/z`/`entityid`, Bomben-Events mit Position), Tick-Props `yaw`, 
 
 Eigenheiten echter Demos:
 - `round_officially_ended` kommt pro Runde doppelt mit gleichem Tick → Grenzen immer deduplizieren.
-- `player_death` liefert zusätzlich `distance`, `attacker_name`, `user_name`, `assister_X/Y/Z`.
+- `player_death` liefert zusätzlich `distance` (Meter, deckt sich mit `duel_bucket()`), `attacker_name`, `user_name`, `assister_X/Y/Z`.
 - `player_blind` (mit `blind_duration`) ist vorhanden. Für spätere Features sind auch die Tick-Props `pitch`,
   `balance`, `current_equip_value`, `armor_value`, `is_alive` und `active_weapon_name` vorhanden.
   Die Tick-Prop `velocity_X` ist unbrauchbar (riesige Werte, oft leer).
 
 ## Ideen für später
 
-Crosshair Placement, Reaktionszeit, Duelle nach Distanz/Waffe, Granaten-Karte mit Flugbahnen,
+Crosshair Placement, Reaktionszeit, Duelle nach Waffe (`active_weapon_name`), Granaten-Karte mit Flugbahnen,
 Wirtschaft, Tilt-Erkennung, Ziele, KI-Coach über lokales Ollama, Hintergrunddienst (FastAPI) mit Zugriff vom Handy.
