@@ -170,8 +170,9 @@ def open_demo(path: Path) -> tuple[Path, Path | None]:
     if name.endswith(".dem"):
         return path, None
     opener = gzip.open if name.endswith(".gz") else bz2.open
-    tmp = Path(tempfile.mkstemp(suffix=".dem")[1])
-    with opener(path, "rb") as src, open(tmp, "wb") as dst:
+    fd, name = tempfile.mkstemp(suffix=".dem")
+    tmp = Path(name)
+    with opener(path, "rb") as src, os.fdopen(fd, "wb") as dst:   # fd schließen, sonst bleibt die Datei unter Windows gesperrt
         shutil.copyfileobj(src, dst)
     return tmp, tmp
 
@@ -214,7 +215,7 @@ def ev(parser, name, **kw):
 LEVELS = {"de_nuke": -495, "de_vertigo": 11700}   # Z-Grenze: darunter = untere Ebene
 WALK_CELL = 24            # Rastergröße (Units) für den Map-Grundriss
 WALK_EVERY = 64           # jede wievielte Tick-Position (1 s) für den Grundriss gesammelt wird
-DATA_VERSION = 8        # erhöhen, wenn neue Stats dazukommen -> alte Einträge werden neu ausgewertet
+DATA_VERSION = 9       # erhöhen, wenn neue Stats dazukommen -> alte Einträge werden neu ausgewertet
 MOVING_SPEED = 100        # ab dieser Geschwindigkeit (Units/s) gilt ein Schuss als "in Bewegung"
 FIRST_SHOT_GAP = 32       # Ticks Pause (0,5 s), nach denen ein Schuss als "erster Schuss" zählt
 HIT_WINDOW = 2            # Ticks zwischen Schuss und Treffer-Event
@@ -537,6 +538,61 @@ def shot_speeds(parser, fires: list[dict], me: str) -> list[float | None]:
     return out
 
 
+FLASH_MIN_S = 1.0   # ab dieser Blenddauer zählt eine Blendung als wirksam (kürzere sind kaum spürbar)
+
+
+def flash_stats(parser, me: str, deaths: list[dict], round_of, team_of) -> dict:
+    """Wirkung der eigenen Flashbangs.
+    player_blind hat denselben Tick und dieselbe entityid wie flashbang_detonate. entityids werden
+    über Runden wiederverwendet, deshalb wird über (Tick, entityid) zugeordnet. Tote Spieler
+    (Zuschauer) werden in echten Demos auch „geblendet“ und deshalb über health herausgefiltert."""
+    mine = {(int(e["tick"]), e.get("entityid")) for e in ev(parser, "flashbang_detonate")
+            if sid(e.get("user_steamid")) == me and round_of(int(e["tick"])) >= 0}
+    res = {"thrown": len(mine), "effective": 0, "enemies": 0, "enemy_time": 0.0,
+           "team": 0, "self": 0, "kills": 0}
+    if not mine:
+        return res
+    blinds = [b for b in ev(parser, "player_blind") if (int(b["tick"]), b.get("entityid")) in mine]
+    alive = None
+    try:
+        df = parser.parse_ticks(["health"], ticks=sorted({int(b["tick"]) for b in blinds}))
+        alive = {(int(r["tick"]), sid(r.get("steamid"))) for r in df.to_dict("records") if (num(r.get("health")) or 0) > 0}
+    except Exception:
+        pass
+    hit_flashes = set()
+    windows = []   # (Gegner, von, bis) für Kills an geblendeten Gegnern
+    for b in blinds:
+        t, vic = int(b["tick"]), sid(b.get("user_steamid"))
+        dur = num(b.get("blind_duration")) or 0
+        if alive is not None and (t, vic) not in alive:
+            continue
+        r = round_of(t)
+        vt = team_of(vic, r)
+        strong = dur >= FLASH_MIN_S
+        if vic == me:
+            res["self"] += strong
+        elif vt not in (2, 3):
+            continue
+        elif vt == team_of(me, r):
+            res["team"] += strong
+        else:
+            # Kills zählen während der ganzen Blenddauer, auch bei kurzen Blendungen
+            windows.append((vic, t, t + dur * TICKRATE))
+            if strong:
+                res["enemies"] += 1
+                res["enemy_time"] += dur
+                hit_flashes.add((t, b.get("entityid")))
+    res["effective"] = len(hit_flashes)
+    res["enemy_time"] = round(res["enemy_time"], 1)
+    # Kills des eigenen Teams (inkl. mir) an Gegnern, solange sie von meiner Flash geblendet sind
+    for d in deaths:
+        t, r = int(d["tick"]), d["_r"]
+        if d["_att"] and team_of(d["_att"], r) == team_of(me, r) and team_of(d["_vic"], r) not in (0, team_of(me, r)):
+            if any(v == d["_vic"] and a <= t <= z for v, a, z in windows):
+                res["kills"] += 1
+    return res
+
+
 def analyze_demo(path: Path, me: str) -> dict | None:
     from demoparser2 import DemoParser
 
@@ -778,6 +834,8 @@ def analyze_demo(path: Path, me: str) -> dict | None:
                 aim["moving_hits"] += moving and hit is not None
                 aim["standing_hits"] += (not moving) and hit is not None
 
+        flash = flash_stats(parser, me, deaths, round_of, team_of)
+
         # ---------------- Runden, KAST, Clutches
         won = [winners[r] == my_team[r] and my_team[r] != 0 for r in range(n_rounds)]
         entry_k_won = sum(won[r] for r in range(n_rounds) if entry_round[r] == 1)
@@ -876,6 +934,7 @@ def analyze_demo(path: Path, me: str) -> dict | None:
             "traded_deaths": sum(traded_round),
             "trade_kills": trade_kills,
             "duels": duels,                  # [[gewonnen, verloren], ...] je DUEL_BUCKETS-Klasse
+            "flash": flash,
             "k2": mk[2], "k3": mk[3], "k4": mk[4], "k5": mk[5],
             "clutch_attempts": clutch_att,
             "clutch_won": clutch_won,

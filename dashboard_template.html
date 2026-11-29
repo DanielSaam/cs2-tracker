@@ -149,7 +149,7 @@ function agg(ms) {
     kast: r ? s("kast_rounds") / r : NaN, rating: ms.length ? s("rating") / ms.length : NaN,
     kpr: r ? k / r : NaN, udr: r ? s("util_damage") / r : NaN,
     entryK: s("entry_kills"), entryD: s("entry_deaths"),
-    duel: duelAgg(ms),
+    duel: duelAgg(ms), flash: flashAgg(ms),
     clA: s("clutch_attempts"), clW: s("clutch_won"),
     fa: s("flash_assists"), k3: s("k3"), k4: s("k4"), k5: s("k5"),
     t: { r: s("t_rounds"), w: s("t_won"), k: s("t_kills"), d: s("t_deaths") },
@@ -172,6 +172,18 @@ function duelAgg(ms) {
     n: nm.length, entryK: s("entry_kills"), entryD: s("entry_deaths"),
     entryKW: s("entry_k_won"), entryDW: s("entry_d_won"),
     deaths: s("deaths"), traded: s("traded_deaths"), tradeK: s("trade_kills"), dist,
+  };
+}
+
+// Flash-Wirkung gibt es erst ab Datenversion 9 (Feld "flash"), ältere Matches werden ausgelassen.
+const FLASH_MIN_S = 1;   // wie FLASH_MIN_S in cs2tracker.py
+function flashAgg(ms) {
+  const nm = ms.filter(m => m.flash);
+  const s = k => nm.reduce((a, m) => a + (m.flash[k] || 0), 0);
+  return {
+    n: nm.length, rounds: nm.reduce((a, m) => a + m.rounds, 0), fa: nm.reduce((a, m) => a + (m.flash_assists || 0), 0),
+    thrown: s("thrown"), effective: s("effective"), enemies: s("enemies"), time: s("enemy_time"),
+    team: s("team"), self: s("self"), kills: s("kills"),
   };
 }
 
@@ -294,6 +306,7 @@ function render() {
         ${sideBox("T", a.t, "var(--t)")}
         ${sideBox("CT", a.ct, "var(--ct)")}
       </div>
+      ${flashBlock(a.flash)}
     </div>
     <div class="card">
       <h2>Duelle und Impact</h2>
@@ -434,6 +447,7 @@ function openMatch(file) {
       ${tile("KAST", pct(m.kast_rounds / m.rounds), null)}
       ${tile("Opening K / T", `${m.entry_kills || 0} / ${m.entry_deaths || 0}`, null)}
       ${m.duels ? tile("Tode getradet", `${m.traded_deaths} / ${m.deaths}`, null) : ""}
+      ${m.flash && m.flash.thrown ? tile("Flashes wirksam", `${m.flash.effective} / ${m.flash.thrown}`, null) : ""}
       ${m.aim && m.aim.shots ? tile("Genauigkeit", pct(m.aim.hits / m.aim.shots), null) + tile("In Bewegung", pct(m.aim.moving_shots / m.aim.speed_known), null) : ""}
     </div>`;
   let body;
@@ -973,6 +987,22 @@ function duelBlock(x) {
     <h3 class="sub" style="margin:14px 0 6px">Duelle nach Distanz <span>(gewonnen)</span></h3>${rows}`;
 }
 
+function flashBlock(f) {
+  const head = `<h2 style="margin-top:20px">Flashbangs${f.n && f.n < DATA.matches.length ? ` <span class="sub" title="Nur Matches, die mit der aktuellen Version ausgewertet wurden">${f.n} Matches</span>` : ""}</h2>`;
+  if (!f.n) return head + `<div class="sub">Erscheint, sobald Matches mit der neuen Version eingelesen sind.</div>`;
+  if (!f.thrown) return head + `<div class="sub">In diesen Matches hast du keine Flashbang geworfen.</div>`;
+  return head + `<div class="kv">
+      <div>Geworfen</div><div>${f.thrown} (${fmt(f.thrown / f.rounds, 2)} pro Runde)</div>
+      <div title="Mindestens ein Gegner für ${FLASH_MIN_S} s oder länger geblendet">Wirksame Flashes</div><div>${f.effective} (${pct(f.effective / f.thrown)})</div>
+      <div>Geblendete Gegner pro Flash</div><div>${fmt(f.enemies / f.thrown, 2)}</div>
+      <div>Ø Blenddauer pro Gegner</div><div>${f.enemies ? fmt(f.time / f.enemies, 1) + " s" : "–"}</div>
+      <div title="Kills von dir oder deinem Team an Gegnern, solange sie laut Demo noch von deiner Flash geblendet waren">Kills an Geblendeten</div><div>${f.kills}</div>
+      <div title="Wertung des Spiels: ein Teamkollege tötet einen Gegner, den du geblendet hast (etwas großzügiger als die Blenddauer)">Flash-Assists (Spiel)</div><div>${f.fa}</div>
+      <div>Teamkollegen geblendet</div><div>${f.team}</div>
+      <div>Dich selbst geblendet</div><div>${f.self}</div>
+    </div>`;
+}
+
 function sideBox(name, s, color) {
   return `<div class="side"><h3 style="color:${color}">${name}</h3><div class="kv">
     <div>Runden gewonnen</div><div>${pct(s.w / s.r)}</div>
@@ -1013,6 +1043,10 @@ function tips(a, recent, before, hasCmp) {
   if (x.n && x.moving > 0.25) t.push(`${pct(x.moving)} deiner Schüsse feuerst du in Bewegung. Im Stehen triffst du ${pct(x.standingAcc)}, in Bewegung nur ${pct(x.movingAcc)}. Counter-Strafing üben: vor dem Schuss kurz die Gegenrichtung tippen.`);
   if (x.n && x.shots >= 200 && x.first < 0.25) t.push(`Dein erster Schuss trifft nur in ${pct(x.first)} der Fälle. Das spricht für ungenaues Crosshair Placement. Halte das Fadenkreuz schon vor dem Peek auf Kopfhöhe dort, wo der Gegner auftaucht.`);
   if (x.n && x.shots >= 200 && x.spray < x.first * 0.6) t.push(`Nach dem ersten Schuss sinkt deine Genauigkeit stark (${pct(x.first)} auf ${pct(x.spray)}). Spray-Kontrolle üben oder öfter tappen und bursten.`);
+  const f = a.flash;
+  if (f.n >= 3 && f.thrown / f.rounds < 0.3) t.push(`Du wirfst nur ${fmt(f.thrown / f.rounds, 2)} Flashes pro Runde. Mehr Flashes vor Peeks und Executes geben deinem Team leichtere Duelle.`);
+  else if (f.thrown >= 15 && f.effective / f.thrown < 0.4) t.push(`Nur ${pct(f.effective / f.thrown)} deiner Flashes blenden einen Gegner spürbar. Lerne ein paar Popflashes für deine Standard-Positionen, die über Kopfhöhe oder hinter Ecken platzen.`);
+  if (f.thrown >= 15 && f.team > f.enemies * 0.5) t.push(`Deine Flashes blenden fast so oft dein Team (${f.team}×) wie die Gegner (${f.enemies}×). Sag Flashes an und wirf sie so, dass sie hinter deinen Mitspielern platzen.`);
   if (a.fa < a.n * 0.5) t.push(`Nur ${a.fa} Flash-Assists in ${a.n} Matches. Ein paar Popflashes für Teamkollegen lernen bringt viel.`);
   if (hasCmp) {
     const d = recent.rating - before.rating;

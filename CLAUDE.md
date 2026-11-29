@@ -54,7 +54,12 @@ Granaten mit `x/y/z`/`entityid`, Bomben-Events mit Position), Tick-Props `yaw`, 
 Eigenheiten echter Demos:
 - `round_officially_ended` kommt pro Runde doppelt mit gleichem Tick → Grenzen immer deduplizieren.
 - `player_death` liefert zusätzlich `distance` (Meter, deckt sich mit `duel_bucket()`), `attacker_name`, `user_name`, `assister_X/Y/Z`.
-- `player_blind` (mit `blind_duration`) ist vorhanden. Für spätere Features sind auch die Tick-Props `pitch`,
+- `player_blind` hat denselben Tick und dieselbe `entityid` wie `flashbang_detonate`. `entityid` wird über Runden
+  wiederverwendet, deshalb über (Tick, entityid) zuordnen. Tote Spieler (Zuschauer) werden auch „geblendet“,
+  deshalb über `health` filtern. Die Dauer ist zweigeteilt (unter 0,8 s / 2–5 s), wirksam = ab 1 s (`FLASH_MIN_S`).
+  Der Flash-Assist des Spiels (`assistedflash`) zählt auch Kills kurz nach Ablauf von `blind_duration`.
+- `.dem.gz`/`.bz2`: Temp-Datei aus `mkstemp()` muss geschlossen werden, sonst bleibt sie unter Windows gesperrt.
+- Für spätere Features sind auch die Tick-Props `pitch`,
   `balance`, `current_equip_value`, `armor_value`, `is_alive` und `active_weapon_name` vorhanden.
   Die Tick-Prop `velocity_X` ist unbrauchbar (riesige Werte, oft leer).
 

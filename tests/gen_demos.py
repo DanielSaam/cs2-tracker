@@ -26,6 +26,16 @@ def make(seed, skill):
             eid += 1; gx, gy = point(rnd)
             ev[kind].append({"tick": tick + off, "x": gx, "y": gy, "z": 0, "entityid": eid, "user_steamid": rnd.choice(list(players))})
             if end_kind: ev[end_kind].append({"tick": tick + off + dur, "entityid": eid})
+            if kind == "flashbang_detonate":
+                # Blendungen wie in echten Demos: gleicher Tick und entityid wie die Flash, kurz oder lang.
+                # Eigener Zufallsgenerator, damit sich die übrigen simulierten Daten nicht verändern.
+                rb = random.Random(seed * 1000 + r)
+                thrower = ev[kind][-1]["user_steamid"]
+                for s in players:
+                    if rb.random() < 0.45:
+                        ev.setdefault("player_blind", []).append({
+                            "tick": tick + off, "entityid": eid, "attacker_steamid": thrower, "user_steamid": s,
+                            "blind_duration": rb.choice([rb.uniform(0.1, 0.8), rb.uniform(1.5, 4.5)])})
         while len({team(s) for s in alive}) == 2 and rnd.random() > 0.08:
             a = rnd.choice(list(alive))
             enemies = [s for s in alive if team(s) != team(a)]
