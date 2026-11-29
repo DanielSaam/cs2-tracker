@@ -103,6 +103,10 @@ Dazu kommen:
   des Gegners, auf den du sprayst (er bewegt sich mit, Mitziehen ist kein Fehler), mit Kopf und Körper in der Größe
   auf deiner typischen Distanz, einzelne Kugeln zuschaltbar. Die Länge richtet sich nach deinen üblichen Salven.
   Darunter Treffer pro Salven-Abschnitt und Hinweise wie „Kugel 7–9 wandern nach links, du müsstest dort nach rechts ziehen“.
+  In der Liste „Deine Salven“ steht jede Salve einzeln mit Runde, Gegner, Treffern und Ergebnis (Kill, gestorben).
+  Ein Klick zeigt ihren Mausweg und wo die Kugeln gelandet sind, „Im 2D-Replay ansehen“ springt 3 Sekunden davor ins
+  Replay. Dort sind alle Schüsse als kurze Linien zu sehen, dein Ziel ist markiert, und neben der Karte baut sich dein
+  Spray Kugel für Kugel mit auf.
 - **Wie du stirbst:** Wie oft du mehr als 15 m vom nächsten lebenden Mitspieler entfernt stirbst (und wie oft du dann
   getradet wirst), wie oft als Letzter deines Teams und wie oft bis 3 s nach deinem eigenen Kill (nachgesetzt statt
   zurückgezogen).

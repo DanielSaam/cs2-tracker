@@ -117,6 +117,12 @@ Eigenheiten echter Demos:
   nächsten liegt (≤ 8°), Ende bei Tod oder > 15°. Treffer = `bullet_damage` mit gleichem Tick ±1 und `recoil_index`.
   Echte Werte (10 Matches, AK): 94 Salven, Rückstoß nach oben 97 % ausgeglichen, zur Seite 40 % (Kugel 7–9 links).
   Die Attrappe rechnet `fire_bullets` aus Blick + `punch()`; mein Blick zielt dort auf das Ziel mit `SPRAY_COMP` = 0,6.
+  Ab Datenversion 18 (`spray_context()`): Salve = [Waffe, Distanz, Kugeln [dx, dy, Treffer, Ticks seit erster],
+  Runde, Start-Tick, Ziel-ID, Ziel-Name, Ergebnis "k"/"d"/"kd"/""] (bis `SPRAY_RESULT_S` nach der letzten Kugel).
+  Replay-Runden haben `shots` = [Tick, Spieler, Yaw] aus `fire_bullets` (alle Spieler) für die Schusslinien.
+  Geprüft mit echten Demos: 158 Salven, Ergebnis und Runde gegen `player_death` nachgerechnet, 0 Abweichungen;
+  Richtung der Schusslinien zum Ziel (aus Replay-Positionen) = seitlicher Fehler der Salve auf ~0,5°.
+  Dashboard: Liste `renderSprayList`, Einzelansicht `drawSprayOne`, im Replay Panel `#rpSpray` und Zielmarkierung.
 - Kontext der Tode (`death_context()`, Feld `death_ctx`, ab Datenversion 16): pro eigenem Tod Runde, Sekunden seit
   eigenem Kill (≤ `OVERPEEK_S`, gleicher Tick zählt nicht), Abstand zum nächsten lebenden Mitspieler (−1 = keiner mehr
   am Leben), getradet. Mit 4 echten Demos unabhängig nachgerechnet (`is_alive` statt `health`): 61 von 61 Toden gleich.
@@ -137,6 +143,8 @@ Eigenheiten echter Demos:
   Der Stand (Feld 12) ist pro Team, nicht aus eigener Sicht. Die Map steht nicht in der Antwort.
   Die Steam-Bibliothek schreibt Debug-Zeilen auf stderr. `tasklist` antwortet in der Konsolen-Codepage → Bytes prüfen.
   Test: Steam-Attrappe plus lokaler Server über `http_proxy`, damit die echten Valve-Links erhalten bleiben.
+- Attrappe und Generator: nie über Sets von Strings iterieren, wenn davon Zufall abhängt (`sorted()` davor), sonst
+  ändern sich die Testdaten pro Prozess (hat einmal die Abdeckungsprüfung von `death_ctx` wackeln lassen).
 - Attrappe: Zufall nur mit int-Seeds (`hash()` von Strings ändert sich pro Prozess, Nachrechnungen weichen sonst ab).
 
 ## Ideen für später

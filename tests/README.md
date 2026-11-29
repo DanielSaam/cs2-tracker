@@ -23,7 +23,8 @@ darüber laufen und prüft u. a.:
   Umrechnung, Ebenengrenze, sichtbarer Ausschnitt, Farben im PNG
 - den Kontext deiner Tode gegen die Rohdaten: Nachsetzen nach eigenem Kill, keiner mehr am Leben, Trades
 - das Spray: Originalmuster gegen den Rückstoß der Attrappe (inklusive Salven nach einer Pause, die nicht zählen),
-  jede eigene Kugel gegen den erwarteten Abstand zum Kopf des Ziels und die Treffer
+  jede eigene Kugel gegen den erwarteten Abstand zum Kopf des Ziels und die Treffer, Runde, Ziel und Kugel-Zeiten der
+  Salven, das Ergebnis (Kill/gestorben) und die Schusslinien im Replay (jede Kugel genau einmal)
 
 Projektdateien (`config.json`, `cs2stats.db`, `dashboard.html`, `replays/`) werden nicht angefasst.
 Mit `run_tests.py 30` laufen mehr Demos durch (dauert entsprechend länger).

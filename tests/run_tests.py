@@ -66,6 +66,15 @@ def unit_tests() -> None:
     check(t.demo_base("a.dem.bz2") == t.demo_base("a.dem.gz") == t.demo_base("a.dem") == "a.dem", "demo_base()")
     check(t.pb_decode(t.pb_field_varint(1, 300) + t.pb_field_bytes(2, t.pb_field_varint(3, 5)) + t.pb_field_bytes(4, b"hi"))
           == {1: [300], 2: [{3: [5]}], 4: ["hi"]}, "pb_decode()")
+    # Ergebnis einer Salve: Kill am Ziel und/oder eigener Tod bis SPRAY_RESULT_S nach der letzten Kugel
+    sp = ["AK-47", 20.0, [[0, 0, 1, 0], [0.5, 0.2, 0, 6]], 5000, "T1"]
+    dd = lambda tick, a, v: {"tick": tick, "_att": a, "_vic": v}
+    late = 5006 + int(t.SPRAY_RESULT_S * t.TICKRATE)
+    res = [t.spray_context(sp, deaths, {"T1": "Kiwi"}, ME, lambda x: 3)[7] for deaths in (
+        [dd(5010, ME, "T1")], [dd(5020, "T1", ME)], [dd(5010, ME, "T1"), dd(5030, "X", ME)], [dd(late + 1, ME, "T1")],
+        [dd(5010, ME, "T2")], [dd(4990, "T1", ME)])]
+    check(res == ["k", "d", "kd", "", "", ""], f"spray_context(): Ergebnis {res}")
+    check(t.spray_context(sp, [], {"T1": "Kiwi"}, ME, lambda x: 3)[3:7] == [4, 5000, "T1", "Kiwi"], "spray_context(): Felder")
     kv = t.parse_kv('"m" { "a" "1" // Kommentar\n "Sub" { "B" "x y" } bare 2 }')
     check(kv == {"m": {"a": "1", "sub": {"b": "x y"}, "bare": "2"}}, f"parse_kv(): {kv}")
     check(t.lz4_block(bytes([0x32]) + b"abc" + bytes([3, 0]) + bytes([0x10]) + b"!", 100) == b"abcabcabc!",
@@ -385,6 +394,23 @@ def spray_checks(p: str, m: dict, demo: dict) -> None:
         abs(a[0] - b[0]) <= 0.02 and abs(a[1] - b[1]) <= 0.02 and a[2] == b[2] for a, b in zip(g[2], e[1]))
         for g, e in zip(got, expected))
     check(ok, p + "eigene Salven: Abstand zum Kopf oder Treffer falsch")
+    # Kontext für Liste und Replay: Runde, Start-Tick, Ziel, Zeit jeder Kugel seit der ersten
+    ends = sorted({e["tick"] for e in demo["events"]["round_officially_ended"]})
+    mine = [r for r in runs if r[0].get("_target")]
+    ctx_ok = all(len(g) == 8 and g[3] == sum(b < r[0]["tick"] for b in ends) + 1 and g[4] == r[0]["tick"]
+                 and g[5] == str(r[0]["_target"]) and g[6] == demo["players"][str(r[0]["_target"])]["name"]
+                 and [b[3] for b in g[2]] == [e["tick"] - r[0]["tick"] for e in r] for g, r in zip(got, mine))
+    check(ctx_ok, p + "Salven: Runde, Tick, Ziel oder Kugel-Zeiten falsch")
+    # Schusslinien im Replay: jede Kugel aller Spieler genau einmal, mit Richtung
+    rp = t.REPLAY_DIR.parent / m["replay"] if m.get("replay") else None
+    if rp and rp.is_file():
+        txt = rp.read_text(encoding="utf-8")
+        data = json.loads(txt[txt.index("=", txt.index("]")) + 1:].rstrip(";").replace("<\\/", "</"))
+        shots = [s for r in data["rounds"] for s in r.get("shots", [])]
+        check(len(shots) == len(fb) and all(0 <= s[1] < len(data["players"]) and s[2] is not None for s in shots),
+              p + f"Replay: {len(shots)} Schüsse statt {len(fb)}")
+    else:
+        check(False, p + "Replay-Datei fehlt")
 
 
 def match_checks(name: str, m: dict, demo: dict) -> None:

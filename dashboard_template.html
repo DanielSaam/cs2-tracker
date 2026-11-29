@@ -97,6 +97,14 @@
   .sp-verdict>span{background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:6px 10px;font-size:13px}
   .sp-verdict b.ok{color:var(--good)} .sp-verdict b.bad{color:var(--bad)} .sp-verdict b.meh{color:var(--accent)}
   .sp-bottom{margin-top:16px}
+  .sp-list{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:20px;align-items:start}
+  @media(max-width:1100px){.sp-list{grid-template-columns:1fr}}
+  #spList tbody tr{cursor:pointer} #spList tbody tr.sel{background:var(--panel2);box-shadow:inset 3px 0 0 var(--accent)}
+  .sp-one-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+  .sp-one-grid canvas{width:100%;aspect-ratio:1;border-radius:8px;display:block}
+  .sp-one-grid h3{margin:0 0 6px;font-size:12px;color:var(--muted);font-weight:600}
+  .sp-acts{display:flex;flex-wrap:wrap;gap:6px;margin-top:12px}
+  .rp-spray{margin-top:14px} .rp-spray canvas{width:100%;aspect-ratio:1;border-radius:8px;display:block;margin-top:6px}
   .scale{height:8px;border-radius:4px;background:linear-gradient(90deg,#1e3a8a,#0ea5e9,#22c55e,#facc15,#ef4444)}
   .rp-top{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:8px}
   .rp-top select{padding:5px 8px}
@@ -816,6 +824,19 @@ function render() {
       <div class="kv" id="spInfo"></div>
     </div>
   </section>
+  <section class="card">
+    <h2>Deine Salven
+      <span class="hm-controls">
+        <select id="spListScope"><option value="w">nur diese Waffe</option><option value="all">alle Waffen</option></select>
+        <select id="spListRes"><option value="">alle Ergebnisse</option><option value="k">mit Kill</option><option value="d">selbst gestorben</option><option value="-">ohne Kill</option></select>
+      </span>
+    </h2>
+    <div class="sp-list">
+      <div class="scroll"><table id="spList"><thead><tr><th>Match</th><th>Runde</th><th>Gegner</th><th>Waffe</th><th>Kugeln</th>
+        <th>Treffer</th><th>Ergebnis</th><th>Distanz</th><th title="Durchschnittlicher Abstand der Kugeln zum Kopf">Ø Abstand</th></tr></thead><tbody></tbody></table></div>
+      <div id="spOne"></div>
+    </div>
+  </section>
   </div>
 
   <div class="tab ${curTab === "matches" ? "on" : ""}" data-tab="matches">
@@ -1049,6 +1070,7 @@ function setupSpray(ms) {
     $("#spInfo").innerHTML = `<div>Noch keine Salven.</div><div></div>`;
     $("#spTips").innerHTML = `<li class="sub">Salven gibt es für Demos, die ab dieser Version eingelesen wurden.</li>`;
     ["#spWall", "#spPull"].forEach(id => { const c = $(id); c.width = c.height = 10; });
+    renderSprayList(ms);
     return;
   }
   if (!count[spState.w]) spState.w = ws[0];
@@ -1125,23 +1147,11 @@ function drawSpray(ms) {
   const q = (arr, p) => arr.length ? arr.slice().sort((a, b) => a - b)[Math.floor((arr.length - 1) * p)] : 0;
   const box = dots.length ? [[q(dots.map(d => d[0]), 0.05), q(dots.map(d => d[1]), 0.05)], [q(dots.map(d => d[0]), 0.95), q(dots.map(d => d[1]), 0.95)]] : [];
   const C2 = sprayCanvas("#spWall", [...R.mean.filter(Boolean), ...box], 4);
-  const { g, sx, sy, pxDeg, dpr } = C2;
-  const du = R.dist / 0.0254, deg = u => Math.atan(u / du) * 180 / Math.PI;
-  g.fillStyle = "rgba(255,255,255,.06)"; g.strokeStyle = "rgba(255,255,255,.35)"; g.lineWidth = dpr;
-  g.beginPath(); g.arc(sx(0), sy(0), deg(HIT_HEAD_R) * pxDeg, 0, 7); g.fill(); g.stroke();
-  const top = -deg(HIT_HEAD_R + HIT_NECK), w = deg(HIT_BODY_W / 2);
-  g.beginPath(); g.rect(sx(-w), sy(top), 2 * w * pxDeg, deg(HIT_BODY_H) * pxDeg); g.fill(); g.stroke();
+  const { g, sx, sy, dpr } = C2;
+  drawSilhouette(C2, R.dist);
   dots.forEach(d => { g.globalAlpha = 0.35; g.fillStyle = sprayColor(d[2], range); g.beginPath(); g.arc(sx(d[0]), sy(d[1]), 2 * dpr, 0, 7); g.fill(); });
   g.globalAlpha = 1;
-  const mp = R.mean.map((m, i) => m && [m, i]).filter(Boolean);
-  g.strokeStyle = "rgba(255,255,255,.35)"; g.lineWidth = 1.2 * dpr;
-  g.beginPath(); mp.forEach(([m], j) => j ? g.lineTo(sx(m[0]), sy(m[1])) : g.moveTo(sx(m[0]), sy(m[1]))); g.stroke();
-  g.font = `600 ${Math.round(11 * dpr)}px system-ui`;
-  mp.forEach(([m, i]) => {
-    g.fillStyle = sprayColor(i, range); g.beginPath(); g.arc(sx(m[0]), sy(m[1]), 5 * dpr, 0, 7); g.fill();
-    g.strokeStyle = "#000"; g.lineWidth = dpr; g.stroke();
-    g.fillStyle = "#fff"; g.fillText(i + 1, sx(m[0]) + 7 * dpr, sy(m[1]) - 5 * dpr);
-  });
+  drawBulletPath(C2, R.mean, range);
 
   const v = R.vert, h = R.horiz, ph = R.phases;
   $("#spVerdict").innerHTML = A.sprays.length < 5 ? `<span class="sub">Erst ab 5 Salven gibt es eine Bewertung (bisher ${A.sprays.length}).</span>`
@@ -1152,6 +1162,123 @@ function drawSpray(ms) {
     <div>Typische Distanz</div><div>${fmt(R.dist, 0)} m</div>
     ${ph.map(p => `<div>Treffer ${p.label}</div><div>${p.n ? `${pct(p.hits / p.n)} (${p.n} Kugeln)` : "–"}</div>`).join("")}`;
   $("#spTips").innerHTML = sprayTips(A, R).map(x => `<li>${x}</li>`).join("");
+  renderSprayList(ms);
+}
+
+// Kopf und Körper eines Gegners auf der Distanz dist (m), Kopf im Ursprung
+function drawSilhouette(C, dist) {
+  const { g, sx, sy, pxDeg, dpr } = C;
+  const du = dist / 0.0254, deg = u => Math.atan(u / du) * 180 / Math.PI;
+  g.fillStyle = "rgba(255,255,255,.06)"; g.strokeStyle = "rgba(255,255,255,.35)"; g.lineWidth = dpr;
+  g.beginPath(); g.arc(sx(0), sy(0), deg(HIT_HEAD_R) * pxDeg, 0, 7); g.fill(); g.stroke();
+  const top = -deg(HIT_HEAD_R + HIT_NECK), w = deg(HIT_BODY_W / 2);
+  g.beginPath(); g.rect(sx(-w), sy(top), 2 * w * pxDeg, deg(HIT_BODY_H) * pxDeg); g.fill(); g.stroke();
+}
+
+// Kugeln (Liste von [x, y] oder null) als nummerierte, eingefärbte Punkte mit Verbindungslinie
+function drawBulletPath(C, pts, n, hits) {
+  const { g, sx, sy, dpr } = C;
+  const mp = pts.map((m, i) => m && [m, i]).filter(Boolean);
+  g.strokeStyle = "rgba(255,255,255,.35)"; g.lineWidth = 1.2 * dpr;
+  g.beginPath(); mp.forEach(([m], j) => j ? g.lineTo(sx(m[0]), sy(m[1])) : g.moveTo(sx(m[0]), sy(m[1]))); g.stroke();
+  g.font = `600 ${Math.round(11 * dpr)}px system-ui`;
+  mp.forEach(([m, i]) => {
+    g.fillStyle = sprayColor(i, n); g.beginPath(); g.arc(sx(m[0]), sy(m[1]), 5 * dpr, 0, 7); g.fill();
+    g.strokeStyle = hits && hits[i] ? "#fff" : "#000"; g.lineWidth = (hits && hits[i] ? 2 : 1) * dpr; g.stroke();
+    g.fillStyle = "#fff"; g.fillText(i + 1, sx(m[0]) + 7 * dpr, sy(m[1]) - 5 * dpr);
+  });
+}
+
+// ---------------- Einzelne Salven: Liste, Wand einer Salve, Sprung ins 2D-Replay (ab Datenversion 18).
+// Salve: [Waffe, Distanz, Kugeln [[dx, dy, Treffer, Ticks seit erster Kugel]], Runde, Start-Tick, Ziel-ID, Ziel-Name, Ergebnis]
+let spList = { scope: "w", res: "", sel: null };
+const SP_RESULT = { k: ["Kill ✓", "up"], d: ["gestorben ✗", "down"], kd: ["Kill, dann gestorben", "flat"], "": ["–", "flat"] };
+const SP_BEFORE_S = 3;   // so viele Sekunden vor der Salve startet das Replay
+const SP_PANEL_BEFORE_S = 0.5, SP_PANEL_AFTER_S = 1.5;   // so lange um die Salve herum zeigt das Replay das Spray
+const SHOT_SHOW_S = 0.25, SHOT_LEN = 900;                 // Schusslinien: Sichtbarkeit (s) und Länge (Units)
+const sprayRefCache = {};
+const sprayRef = w => sprayRefCache[w] ||= sprayAgg(DATA.matches, w).ref;   // Originalmuster über alle Matches
+const sprayKey = (m, s) => `${m.file}|${s[4]}`;
+const sprayAvgDist = s => s[2].reduce((a, b) => a + Math.hypot(b[0], b[1]), 0) / s[2].length;
+
+// Mausweg einer Salve: Blick relativ zum Ziel seit der ersten Kugel = Abweichung − Rückstoß (wie sprayAnalysis)
+function sprayPull(s, ref) {
+  const b0 = s[2][0];
+  return s[2].map((b, i) => ref[i] ? [b[0] - b0[0] - ref[i][0], b[1] - b0[1] - ref[i][1]] : null);
+}
+
+// Mausweg einer Salve gegen den richtigen, optional nur bis Kugel "upto" (Replay)
+function drawSprayPull(id, s, upto) {
+  const ref = sprayRef(s[0]), len = s[2].length;
+  const ideal = ref.slice(0, len).map(([x, y]) => [-x, -y]);
+  const pull = sprayPull(s, ref).slice(0, upto ?? len);
+  const C = sprayCanvas(id, [...ideal, ...sprayPull(s, ref).filter(Boolean)], 3);
+  pull.forEach((p, i) => {
+    if (!p || !ideal[i]) return;
+    C.g.strokeStyle = "rgba(239,68,68,.75)"; C.g.lineWidth = 1.5 * C.dpr;
+    C.g.beginPath(); C.g.moveTo(C.sx(p[0]), C.sy(p[1])); C.g.lineTo(C.sx(ideal[i][0]), C.sy(ideal[i][1])); C.g.stroke();
+  });
+  sprayLine(C, ideal, "#7dd3fc", [6, 5], 5);
+  sprayLine(C, pull, "#ffffff", [], 5);
+  if (pull.length === 1 && pull[0]) { C.g.fillStyle = "#fff"; C.g.beginPath(); C.g.arc(C.sx(0), C.sy(0), 4 * C.dpr, 0, 7); C.g.fill(); }
+  return C;
+}
+
+function sprayRows(ms) {
+  const rows = [];
+  ms.forEach(m => (m.spray || []).forEach(s => { if (s.length >= 8) rows.push({ m, s }); }));
+  return rows.filter(({ s }) => (spList.scope === "all" || s[0] === spState.w)
+      && (!spList.res || (spList.res === "-" ? !s[7].includes("k") : s[7].includes(spList.res))))
+    .sort((a, b) => a.m.date === b.m.date ? a.s[4] - b.s[4] : a.m.date < b.m.date ? 1 : -1);
+}
+
+function renderSprayList(ms) {
+  const rows = sprayRows(ms), shown = rows.slice(0, 200);
+  $("#spListScope").value = spList.scope; $("#spListRes").value = spList.res;
+  const upd = () => { spList.scope = $("#spListScope").value; spList.res = $("#spListRes").value; renderSprayList(ms); };
+  $("#spListScope").onchange = upd; $("#spListRes").onchange = upd;
+  if (!shown.length) {
+    $("#spList tbody").innerHTML = `<tr><td colspan="9" class="sub">${ms.some(m => (m.spray || []).some(s => s.length >= 8)) ? "Keine Salven für diese Auswahl." : "Einzelne Salven gibt es für Demos, die ab dieser Version eingelesen wurden."}</td></tr>`;
+    $("#spOne").innerHTML = "";
+    return;
+  }
+  if (!shown.some(r => sprayKey(r.m, r.s) === spList.sel)) spList.sel = sprayKey(shown[0].m, shown[0].s);
+  $("#spList tbody").innerHTML = shown.map(({ m, s }) => {
+    const [txt, cls] = SP_RESULT[s[7]] || SP_RESULT[""], hits = s[2].filter(b => b[2]).length;
+    return `<tr data-key="${esc(sprayKey(m, s))}" class="${sprayKey(m, s) === spList.sel ? "sel" : ""}">
+      <td>${dDate(new Date(m.date).getTime())} · ${mapName(m.map)}</td><td>${s[3]}</td><td>${esc(s[6])}</td><td>${esc(s[0])}</td>
+      <td>${s[2].length}</td><td>${hits}</td><td class="${cls}">${txt}</td><td>${fmt(s[1], 0)} m</td><td>${fmt(sprayAvgDist(s), 1)}°</td></tr>`;
+  }).join("") + (rows.length > shown.length ? `<tr><td colspan="9" class="sub">Die neuesten 200 von ${rows.length} Salven.</td></tr>` : "");
+  $("#spList tbody").querySelectorAll("tr[data-key]").forEach(tr => tr.onclick = () => {
+    spList.sel = tr.dataset.key;
+    $("#spList tbody").querySelectorAll("tr").forEach(x => x.classList.toggle("sel", x === tr));
+    drawSprayOne(rows.find(r => sprayKey(r.m, r.s) === spList.sel));
+  });
+  drawSprayOne(rows.find(r => sprayKey(r.m, r.s) === spList.sel));
+}
+
+function drawSprayOne(row) {
+  if (!row) { $("#spOne").innerHTML = ""; return; }
+  const { m, s } = row, [txt, cls] = SP_RESULT[s[7]] || SP_RESULT[""], hits = s[2].filter(b => b[2]).length;
+  const t = Math.max(0, s[4] - SP_BEFORE_S * 64);
+  $("#spOne").innerHTML = `<h3 style="margin:0 0 4px;font-size:14px">${esc(s[0])} gegen ${esc(s[6])} · <span class="${cls}">${txt}</span></h3>
+    <div class="sub" style="margin-bottom:10px">${mapName(m.map)} · ${showDate(m)} · Runde ${s[3]} · ${s[2].length} Kugeln, ${hits} Treffer · ${fmt(s[1], 0)} m</div>
+    <div class="sp-one-grid">
+      <div><h3>So hast du die Maus gezogen</h3><canvas id="spOnePull"></canvas></div>
+      <div><h3>Wo die Kugeln gelandet sind</h3><canvas id="spOneWall"></canvas></div>
+    </div>
+    <div class="sp-acts">
+      ${m.replay ? `<button class="mini" data-act="replay" data-file="${esc(m.file)}" data-r="${s[3] - 1}" data-t="${t}">▶ Im 2D-Replay ansehen</button>` : ""}
+      ${m.playdemo ? `<button class="mini" data-act="copy" data-cmd="${esc(m.playdemo)}" title="${esc(m.playdemo)}">1. Demo laden</button>
+        <button class="mini" data-act="copy" data-cmd="demo_gototick ${t}" title="demo_gototick ${t}">2. Zur Stelle</button>` : ""}
+    </div>
+    <p class="sub" style="margin-top:8px">Das Replay startet ${SP_BEFORE_S} Sekunden vor der ersten Kugel. Während der Salve siehst du dort die Schüsse und dieses Spray Kugel für Kugel.</p>`;
+  bindHighlightButtons($("#spOne"));
+  drawSprayPull("#spOnePull", s);
+  const pts = s[2].map(b => [b[0], b[1]]);
+  const C = sprayCanvas("#spOneWall", pts, 3);
+  drawSilhouette(C, s[1]);
+  drawBulletPath(C, pts, s[2].length, s[2].map(b => b[2]));
 }
 
 let hmState = { map: "", kind: "d", side: "0", level: "0", mode: "heat" };
@@ -1346,6 +1473,7 @@ function startReplay(m, data, roundIdx, startTick) {
       <canvas id="rpCanvas"></canvas>
       <div class="rp-side">
         <div id="rpTeams"></div>
+        <div id="rpSpray" class="rp-spray"></div>
         <h3 class="sub" style="margin:14px 0 6px">Killfeed</h3>
         <div id="rpFeed"></div>
         <p class="sub" style="margin-top:14px">Leertaste: Play/Pause · ← →: 5 Sekunden · ↑ ↓: Runde wechseln</p>
@@ -1558,6 +1686,24 @@ function drawReplay() {
     g.setLineDash([5 * dpr, 4 * dpr]); g.beginPath(); g.moveTo(V.sx(pa[0]), V.sy(pa[1])); g.lineTo(V.sx(pv[0]), V.sy(pv[1])); g.stroke(); g.setLineDash([]);
   });
 
+  // Position eines Spielers zu einem beliebigen Tick (zwischen zwei Bildern interpoliert)
+  const posTick = (p, tick) => {
+    const f = (tick - R.s) / data.step, i = Math.floor(f), k = f - i;
+    const A = posAt(p, i), B = posAt(p, i + 1) || A;
+    return A ? [A[0] + (B[0] - A[0]) * k, A[1] + (B[1] - A[1]) * k] : null;
+  };
+  // Schusslinien: jede Kugel kurz als Linie in Schussrichtung (inklusive Rückstoß), eigene weiß
+  (R.shots || []).forEach(([t0, p, yaw]) => {
+    if (t0 > t || t - t0 > SHOT_SHOW_S * tr) return;
+    const pos = posTick(p, t0);
+    if (!pos) return;
+    const k = 1 - (t - t0) / (SHOT_SHOW_S * tr), rad = yaw * Math.PI / 180, len = SHOT_LEN * V.unit;
+    const mine = data.players[p] && data.players[p].me, x0 = V.sx(pos[0]), y0 = V.sy(pos[1]);
+    g.strokeStyle = mine ? `rgba(255,255,255,${0.9 * k})` : R.teams[p] === 2 ? `rgba(240,190,90,${0.65 * k})` : `rgba(120,180,240,${0.65 * k})`;
+    g.lineWidth = (mine ? 1.8 : 1.1) * dpr;
+    g.beginPath(); g.moveTo(x0, y0); g.lineTo(x0 + Math.cos(rad) * len, y0 - Math.sin(rad) * len); g.stroke();
+  });
+
   // Spieler
   const rr = 7 * dpr, hpNow = [];
   data.players.forEach((pl, p) => {
@@ -1593,6 +1739,33 @@ function drawReplay() {
     g.globalAlpha = 1;
   });
   g.textAlign = "start";
+
+  // Eigene Salve: Ziel markieren und daneben das Spray Kugel für Kugel zeigen
+  const mySprays = (RP.m.spray || []).filter(s => s.length >= 8 && s[3] - 1 === RP.r);
+  const act = mySprays.find(s => t >= s[4] - SP_PANEL_BEFORE_S * tr && t <= s[4] + s[2][s[2].length - 1][3] + SP_PANEL_AFTER_S * tr);
+  if (act) {
+    const tp = data.players.findIndex(pl => pl.id === act[5]), pos = tp >= 0 && !dead.has(tp) ? posTick(tp, t) : null;
+    if (pos) {
+      g.strokeStyle = "rgba(239,68,68,.9)"; g.lineWidth = 2 * dpr; g.setLineDash([4 * dpr, 3 * dpr]);
+      g.beginPath(); g.arc(V.sx(pos[0]), V.sy(pos[1]), rr * 2, 0, 7); g.stroke(); g.setLineDash([]);
+    }
+  }
+  const box = $("#rpSpray");
+  if (box) {
+    const key = act ? `s${act[4]}` : `r${RP.r}`;
+    if (RP.spKey !== key) {
+      RP.spKey = key;
+      box.innerHTML = act
+        ? `<h3 class="sub" style="margin:0;color:var(--text)">Deine Salve: ${esc(act[0])} gegen ${esc(act[6])}</h3><div class="sub" id="rpSprayTxt"></div>
+           <canvas id="rpSprayCv"></canvas><div class="sub" style="margin-top:4px">gestrichelt: so wäre es richtig · weiß: dein Mausweg</div>`
+        : mySprays.length ? `<div class="sub">${mySprays.length === 1 ? "Eine Salve" : `${mySprays.length} Salven`} von dir in dieser Runde. Während einer Salve erscheint hier dein Spray.</div>` : "";
+    }
+    if (act) {
+      const n = act[2].filter(b => act[4] + b[3] <= t).length;
+      $("#rpSprayTxt").textContent = `Kugel ${n} von ${act[2].length} · ${act[2].slice(0, n).filter(b => b[2]).length} Treffer`;
+      drawSprayPull("#rpSprayCv", act, Math.max(1, n));
+    }
+  }
 
   // Panel: Uhr, Bombe, Slider, Teams, Killfeed
   const sec = (t - R.s) / tr;

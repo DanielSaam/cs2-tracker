@@ -38,8 +38,8 @@ def make(seed, skill):
                             "tick": tick + off, "entityid": eid, "attacker_steamid": thrower, "user_steamid": s,
                             "blind_duration": rb.choice([rb.uniform(0.1, 0.8), rb.uniform(1.5, 4.5)])})
         while len({team(s) for s in alive}) == 2 and rnd.random() > 0.08:
-            a = rnd.choice(list(alive))
-            enemies = [s for s in alive if team(s) != team(a)]
+            a = rnd.choice(sorted(alive))   # sortiert: Set-Reihenfolge von Strings ändert sich pro Prozess
+            enemies = [s for s in sorted(alive) if team(s) != team(a)]
             if not enemies: break
             v = rnd.choice(enemies)
             if ME in (a, v) and rnd.random() < skill: a, v = (ME, v) if a == ME else (v, a) if team(v)!=team(a) else (a,v)
@@ -56,7 +56,7 @@ def make(seed, skill):
                     for miss in range(rnd.randint(0, 4)):
                         ev["weapon_fire"].append({"tick": ht - 6 - miss * 6, "user_steamid": a, "weapon": "weapon_" + w,
                                                   "user_velocity_X": rnd.choice([0, 30, 180]), "user_velocity_Y": 0})
-            mates = [s for s in alive if team(s) == team(a) and s != a]
+            mates = [s for s in sorted(alive) if team(s) == team(a) and s != a]
             ast = rnd.choice(mates) if mates and rnd.random() < 0.3 else None
             vx, vy = point(rnd, HOT if v == ME and rnd.random() < 0.5 else None)
             ax, ay = point(rnd)

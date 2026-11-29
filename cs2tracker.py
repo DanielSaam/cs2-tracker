@@ -894,7 +894,7 @@ def ensure_levels(map_name: str) -> None:
 LEVELS = {"de_nuke": -495, "de_vertigo": 11700, "de_train": -50}
 WALK_CELL = 24            # Rastergröße (Units) für den Map-Grundriss
 WALK_EVERY = 64           # jede wievielte Tick-Position (1 s) für den Grundriss gesammelt wird
-DATA_VERSION = 17  # erhöhen, wenn neue Stats dazukommen -> alte Einträge werden neu ausgewertet
+DATA_VERSION = 18  # erhöhen, wenn neue Stats dazukommen -> alte Einträge werden neu ausgewertet
 MOVING_SPEED = 100        # ab dieser Geschwindigkeit (Units/s) gilt ein Schuss als "in Bewegung"
 FIRST_SHOT_GAP = 32       # Ticks Pause (0,5 s), nach denen ein Schuss als "erster Schuss" zählt
 HIT_WINDOW = 2            # Ticks zwischen Schuss und Treffer-Event
@@ -1113,6 +1113,14 @@ def build_replay(parser, map_name, me, start_tick, end_ticks, boundaries, round_
                              "y": round(y) if y is not None else None,
                              "l": level_of(map_name, e.get("user_Z")), "p": idx.get(sid(e.get("user_steamid")), -1)})
 
+    # Schüsse: Richtung jeder Kugel inklusive Rückstoß (fire_bullets) für die Schusslinien, [Tick, Spieler, Yaw]
+    shots: dict[int, list] = defaultdict(list)
+    for e in ev(parser, "fire_bullets"):
+        t, p, yaw = int(e["tick"]), idx.get(sid(e.get("user_steamid"))), num(e.get("angles_y"))
+        r = round_of(t)
+        if r >= 0 and p is not None and yaw is not None:
+            shots[r].append([t, p, round(yaw, 1)])
+
     rounds = []
     for r, (s, e, ts) in enumerate(windows):
         frames = []
@@ -1130,6 +1138,7 @@ def build_replay(parser, map_name, me, start_tick, end_ticks, boundaries, round_
             "win": winners[r], "frames": frames, "kills": kills,
             "nades": [{k: v for k, v in n.items() if k != "r"} for n in nades if n["r"] == r],
             "bomb": [{k: v for k, v in b.items() if k != "r"} for b in bomb if b["r"] == r],
+            "shots": sorted(shots[r]),
         })
     return {
         "v": 1, "map": map_name, "tickrate": TICKRATE, "step": REPLAY_STEP, "stride": stride,
@@ -1381,8 +1390,8 @@ def _wrap(a: float) -> float:
 
 
 def spray_stats(parser, me: str, round_of) -> tuple[list, dict]:
-    """Eigene Salven: [Waffe, Distanz m, [[dx, dy, Treffer 0/1], ...]], dx/dy = Abstand der Kugel zum Kopf des Ziels
-    in Grad aus meiner Sicht (rechts/oben positiv). Das Ziel bewegt sich mit, Mitziehen zählt also nicht als Fehler.
+    """Eigene Salven: [Waffe, Distanz m, [[dx, dy, Treffer 0/1, Ticks seit erster Kugel], ...], Start-Tick, Ziel],
+    dx/dy = Abstand der Kugel zum Kopf des Ziels in Grad aus meiner Sicht (rechts/oben positiv). Das Ziel bewegt sich mit, Mitziehen zählt also nicht als Fehler.
     Rückstoß-Referenz aus den durchgehenden Salven aller Spieler: {Waffe: [[Anzahl, Σx, Σy], ...]} pro Kugel-Nummer,
     Rückstoß = Schussrichtung − Blickwinkel (rechts/oben positiv) = wohin die Kugeln ohne Gegenziehen fliegen."""
     bullets = []
@@ -1440,6 +1449,19 @@ def spray_stats(parser, me: str, round_of) -> tuple[list, dict]:
     return sprays, {w: [[n, round(sx, 3), round(sy, 3)] for n, sx, sy in acc] for w, acc in ref.items()}
 
 
+SPRAY_RESULT_S = 1.5     # Kill oder Tod bis so lange nach der letzten Kugel zählt als Ergebnis der Salve
+
+
+def spray_context(spray: list, deaths: list, names: dict, me: str, round_of) -> list:
+    """Salve für Liste und Replay: [Waffe, Distanz m, Kugeln, Runde (ab 1), Start-Tick, Ziel-SteamID, Ziel-Name,
+    Ergebnis] mit Ergebnis "k" = Ziel getötet, "d" = selbst gestorben, "kd" = beides, "" = nichts davon."""
+    w, dist, bullets, t0, target = spray
+    end = t0 + bullets[-1][3] + int(SPRAY_RESULT_S * TICKRATE)
+    window = [d for d in deaths if t0 <= int(d["tick"]) <= end]
+    res = ("k" if any(d["_att"] == me and d["_vic"] == target for d in window) else "") +           ("d" if any(d["_vic"] == me for d in window) else "")
+    return [w, dist, bullets, round_of(t0) + 1, t0, target, names.get(target, target), res]
+
+
 def _my_spray(run: list, state: dict, me: str, my_hits: dict) -> list | None:
     """Eine eigene Salve relativ zum Kopf des Ziels (siehe spray_stats)."""
     def offsets(t, e, target):
@@ -1480,8 +1502,8 @@ def _my_spray(run: list, state: dict, me: str, my_hits: dict) -> list | None:
             break
         ri = num(e.get("recoil_index")) or 0
         hit = any(abs(r - ri) < 0.01 for tt in (t - 1, t, t + 1) for r in my_hits.get(tt, ()))
-        out.append([round(o[0], 2), round(o[1], 2), int(hit)])
-    return [w, round(dist, 1), out]
+        out.append([round(o[0], 2), round(o[1], 2), int(hit), t - t0])
+    return [w, round(dist, 1), out, t0, target]
 
 
 def crosshair_stats(parser, me: str, end_ticks: list[int], round_of) -> list[list]:
@@ -1947,6 +1969,7 @@ def analyze_demo(path: Path, me: str) -> dict | None:
         wduels, oduels = weapon_duels(parser, me, duel_events)
         crosshair = crosshair_stats(parser, me, end_ticks, round_of)
         sprays, recoil_ref = spray_stats(parser, me, round_of)
+        sprays = [spray_context(sp, deaths, names, me, round_of) for sp in sprays]
 
         # ---------------- Runden, KAST, Clutches
         won = [winners[r] == my_team[r] and my_team[r] != 0 for r in range(n_rounds)]
@@ -2068,7 +2091,7 @@ def analyze_demo(path: Path, me: str) -> dict | None:
             "cs": my_rank,                   # Rang/CS Rating: {type, old, new, change, wins} oder None
             "mode": mode,                    # premier, competitive, wingman, faceit, valve, community
             "server": server,
-            "spray": sprays,                # Salven: [Waffe, Distanz m, [[dx °, dy °, Treffer], ...]]
+            "spray": sprays,                # Salven, siehe spray_context()
             "recoil_ref": recoil_ref,       # Rückstoß aller Spieler pro Waffe und Kugel: [Anzahl, Σx °, Σy °]
             "cp": crosshair,                # Begegnungen: [horizontal °, vertikal °, Distanz m, Zeit bis Treffer s|None]
             "k2": mk[2], "k3": mk[3], "k4": mk[4], "k5": mk[5],
