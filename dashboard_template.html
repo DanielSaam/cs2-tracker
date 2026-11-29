@@ -48,6 +48,15 @@
   .side{border-radius:10px;padding:12px;background:var(--panel2)}
   .side h3{margin:0 0 8px;font-size:13px}
   .tips li{margin:6px 0}
+  .week h2{flex-wrap:wrap}
+  .week h3{margin:0 0 6px;font-size:13px;color:var(--muted);font-weight:600}
+  .week ul{margin:0;padding-left:18px} .week li{margin:4px 0} .week p{margin:0}
+  .wsum{margin:-4px 0 14px;font-variant-numeric:tabular-nums}
+  .wcols{margin-bottom:12px}
+  .wnav{display:flex;align-items:center;gap:8px;font-weight:500;color:var(--muted)}
+  .wbtn{background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:2px 10px;cursor:pointer;font:inherit}
+  .wbtn:disabled{opacity:.35;cursor:default}
+  .week details summary{cursor:pointer;color:var(--muted);font-size:12px;margin-bottom:8px}
   .empty{padding:60px;text-align:center;color:var(--muted)}
   tbody tr.click{cursor:pointer}
   .me td{color:var(--accent);font-weight:600}
@@ -496,16 +505,112 @@ let curTab = TABS.some(([k]) => k === location.hash.slice(1)) ? location.hash.sl
 let chartMetric = "rating";
 let sortKey = "date", sortDir = -1;
 
-function filtered() {
+function filtered(withLast = true) {
   let ms = DATA.matches.slice();
   const mode = $("#fMode").value;
   if (mode) ms = ms.filter(m => (modeOf(m) || "?") === mode);
   const map = $("#fMap").value;
   if (map) ms = ms.filter(m => m.map === map);
   const last = +$("#fLast").value;
-  if (last) ms = ms.slice(-last);
+  if (last && withLast) ms = ms.slice(-last);
   return ms;
 }
+
+// ---------------- Wochen-Rückblick: Kalenderwoche (Mo–So) im Vergleich zu den Wochen davor.
+// Nutzt Modus- und Map-Filter, aber nicht "letzte N Matches" (sonst fehlt die Vergleichsbasis).
+const WEEK_BASE_WEEKS = 4;   // Vergleich mit den Matches der 4 Wochen davor
+const WEEK_MIN = 3;          // Veränderungen werden erst ab so vielen Matches in der Woche hervorgehoben
+// [Bezeichnung, Wert aus agg(), Art ("pct" oder Nachkommastellen), höher = besser, Mindestabstand für "deutlich",
+//  Schwerpunkt-Text, wenn sich der Wert verschlechtert]
+const WEEK_METRICS = [
+  ["Rating", a => a.rating, 2, true, 0.08, null],
+  ["Winrate", a => a.winrate, "pct", true, 0.15, null],
+  ["K/D", a => a.kd, 2, true, 0.15, null],
+  ["ADR", a => a.adr, 0, true, 6, "Mehr Schaden machen: Duelle zu Ende spielen und Granaten gezielt auf Gegner werfen."],
+  ["HS %", a => a.hs, "pct", true, 0.05, "Kopfhöhe halten: vor dem Spielen 10 Minuten Deathmatch nur mit Headshots."],
+  ["KAST", a => a.kast, "pct", true, 0.05, "In jeder Runde etwas beitragen: traden, Assists holen oder überleben, statt früh allein zu sterben."],
+  ["Erster Schuss trifft", a => a.aim.n ? a.aim.first : NaN, "pct", true, 0.04, "Crosshair Placement: Fadenkreuz vor jedem Peek auf Kopfhöhe an die Kante legen, hinter der der Gegner stehen kann."],
+  ["Opening-Duelle gewonnen", a => a.entryK + a.entryD >= 5 ? a.entryK / (a.entryK + a.entryD) : NaN, "pct", true, 0.1, "Opening-Duelle nur mit Flash oder als Zweiter hinter einem Mitspieler nehmen."],
+  ["Allein gestorben", a => a.dctx.known ? a.dctx.alone / a.dctx.known : NaN, "pct", false, 0.07, "Näher am Team spielen, damit dich ein Mitspieler traden kann."],
+  [`Gestorben bis ${OVERPEEK_S} s nach eigenem Kill`, a => a.dctx.deaths ? a.dctx.over / a.dctx.deaths : NaN, "pct", false, 0.05, "Nach einem Kill zurück in Deckung, nachladen oder Position wechseln, statt direkt nachzusetzen."],
+  ["Flashes wirksam", a => a.flash.thrown >= 5 ? a.flash.effective / a.flash.thrown : NaN, "pct", true, 0.1, "Ein paar Popflashes für deine Standard-Positionen lernen."],
+];
+let weekSel = null, weekAll = [];   // gewählte Woche (Montag 0 Uhr als Zeitstempel), Matches für den Rückblick
+const dayMs = (ts, days) => { const d = new Date(ts); d.setDate(d.getDate() + days); return d.getTime(); };
+function weekStart(date) { const d = new Date(date); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - (d.getDay() + 6) % 7); return d.getTime(); }
+function isoWeek(monday) {   // ISO-Kalenderwoche: Woche, in der der Donnerstag liegt
+  const th = new Date(dayMs(monday, 3)), jan1 = new Date(th.getFullYear(), 0, 1);
+  return Math.floor(Math.round((th - jan1) / 864e5) / 7) + 1;
+}
+const dDate = (ts, year) => new Date(ts).toLocaleDateString("de-DE", year ? { day: "2-digit", month: "2-digit", year: "numeric" } : { day: "2-digit", month: "2-digit" });
+const wVal = (kind, v) => !isFinite(v) ? "–" : kind === "pct" ? pct(v) : fmt(v, kind);
+const wDelta = (kind, d) => (d > 0 ? "▲ " : d < 0 ? "▼ " : "± ") + (kind === "pct" ? `${Math.abs(d * 100).toFixed(0)} %-Pkt.` : Math.abs(d).toFixed(kind));
+
+function weekReview(all, sel) {
+  const ms = all.filter(m => m.date);
+  const weeks = [...new Set(ms.map(m => weekStart(m.date)))].sort((x, y) => y - x);
+  if (!weeks.length) return null;
+  const ws = weeks.includes(sel) ? sel : weeks[0], we = dayMs(ws, 7), bs = dayMs(ws, -7 * WEEK_BASE_WEEKS);
+  const ts = m => new Date(m.date).getTime();
+  const inWeek = ms.filter(m => ts(m) >= ws && ts(m) < we);
+  let base = ms.filter(m => ts(m) >= bs && ts(m) < ws), baseLbl = `den ${WEEK_BASE_WEEKS} Wochen davor`;
+  if (base.length < WEEK_MIN) {   // zu wenig in den Wochen davor -> die letzten bis zu 20 Matches davor
+    base = ms.filter(m => ts(m) < ws).slice(-20);
+    baseLbl = base.length === 1 ? "deinem Match davor" : base.length ? `deinen ${base.length} Matches davor` : "";
+  }
+  const a = agg(inWeek), b = base.length ? agg(base) : null;
+  const enough = inWeek.length >= WEEK_MIN && base.length >= WEEK_MIN;   // sonst ist jede Veränderung Zufall
+  const rows = WEEK_METRICS.map(([label, get, kind, higher, minD, focus]) => {
+    const v = get(a), bv = b ? get(b) : NaN, d = v - bv;
+    const notable = enough && isFinite(d) && Math.abs(d) >= minD;
+    return { label, kind, v, bv, d, focus, notable, good: higher ? d > 0 : d < 0, score: Math.abs(d) / minD };
+  });
+  const better = rows.filter(r => r.notable && r.good).sort((x, y) => y.score - x.score).slice(0, 2);
+  const worse = rows.filter(r => r.notable && !r.good).sort((x, y) => y.score - x.score);
+  const focus = worse.find(r => r.focus) || null;
+  const pm = inWeek.filter(m => isPremier(m.cs) && m.cs.new);
+  const cs = pm.length ? { from: pm[0].cs.old || null, to: pm[pm.length - 1].cs.new, change: pm.reduce((s, m) => s + (m.cs.change || 0), 0) } : null;
+  const best = inWeek.reduce((x, m) => !x || (m.rating || 0) > (x.rating || 0) ? m : x, null);
+  return { weeks, ws, we, inWeek, base, baseLbl, a, rows, better, worse: worse.slice(0, 2), focus, cs, best };
+}
+
+function weekBlock() {
+  const R = weekReview(weekAll, weekSel);
+  if (!R) return "";
+  weekSel = R.ws;
+  const i = R.weeks.indexOf(R.ws), n = R.inWeek.length;
+  const w = R.inWeek.filter(m => m.result === "W").length, l = R.inWeek.filter(m => m.result === "L").length;
+  const nav = (to, txt, title) => `<button class="wbtn" ${to == null ? "disabled" : `onclick="weekGo(${to})"`} title="${title}">${txt}</button>`;
+  const item = r => `<li><b>${r.label}</b>: ${wVal(r.kind, r.v)} <span class="${r.good ? "up" : "down"}">${wDelta(r.kind, r.d)}</span></li>`;
+  const none = txt => `<li class="sub">${txt}</li>`;
+  const few = n < WEEK_MIN ? `Erst ab ${WEEK_MIN} Matches in der Woche werden Veränderungen hervorgehoben.`
+    : R.base.length < WEEK_MIN ? `Zum Vergleichen braucht es mindestens ${WEEK_MIN} Matches vor dieser Woche (bisher ${R.base.length}).` : "";
+  const csTxt = R.cs ? ` · CS Rating ${R.cs.from ? R.cs.from.toLocaleString("de-DE") + " → " : ""}${R.cs.to.toLocaleString("de-DE")} <span class="${R.cs.change >= 0 ? "up" : "down"}">(${R.cs.change >= 0 ? "+" : ""}${R.cs.change.toLocaleString("de-DE")})</span>` : "";
+  const focusTxt = R.focus
+    ? `<b>${R.focus.label}</b> hat sich verschlechtert (${wVal(R.focus.kind, R.focus.bv)} → ${wVal(R.focus.kind, R.focus.v)}). ${R.focus.focus}`
+    : few ? few
+    : R.better.length ? `Keine deutliche Verschlechterung. Bleib bei dem, was diese Woche funktioniert hat, vor allem bei <b>${R.better[0].label}</b>.`
+    : "Keine deutlichen Veränderungen. Nimm dir einen Tipp aus „Woran du arbeiten kannst“ vor.";
+  return `<section class="card week" id="weekBox">
+    <h2>Wochen-Rückblick
+      <span class="wnav">${nav(i + 1 < R.weeks.length ? R.weeks[i + 1] : null, "‹", "ältere Woche")}
+        <span>KW ${isoWeek(R.ws)} · ${dDate(R.ws)}–${dDate(dayMs(R.we, -1), true)}</span>
+        ${nav(i > 0 ? R.weeks[i - 1] : null, "›", "neuere Woche")}</span>
+    </h2>
+    <div class="wsum">${n} ${n === 1 ? "Match" : "Matches"} · ${w} S / ${l} N${n - w - l ? ` / ${n - w - l} U` : ""} · Rating ${fmt(R.a.rating)}${csTxt}${R.best ? ` · Bestes Match: ${mapName(R.best.map)} ${R.best.rounds_won}:${R.best.rounds_lost} (Rating ${fmt(R.best.rating)})` : ""}</div>
+    ${few ? `<p class="sub wcols">${few}</p>` : `<div class="grid3 wcols">
+      <div><h3>Besser geworden</h3><ul>${R.better.map(item).join("") || none("Nichts deutlich besser als davor.")}</ul></div>
+      <div><h3>Schlechter geworden</h3><ul>${R.worse.map(item).join("") || none("Nichts deutlich schlechter als davor.")}</ul></div>
+      <div><h3>Schwerpunkt für nächste Woche</h3><p>${focusTxt}</p></div>
+    </div>`}
+    <details><summary>Alle Werte${R.baseLbl ? ` im Vergleich zu ${R.baseLbl}` : ""}</summary>
+      <table><thead><tr><th>Wert</th><th>Diese Woche</th><th>Davor</th><th>Veränderung</th></tr></thead><tbody>
+      ${R.rows.map(r => `<tr><td>${r.label}</td><td>${wVal(r.kind, r.v)}</td><td>${wVal(r.kind, r.bv)}</td>
+        <td class="${r.notable ? (r.good ? "up" : "down") : "flat"}">${isFinite(r.d) ? wDelta(r.kind, r.d) : "–"}</td></tr>`).join("")}
+      </tbody></table></details>
+  </section>`;
+}
+function weekGo(ws) { weekSel = ws; const box = $("#weekBox"); if (box) box.outerHTML = weekBlock(); }
 
 function tile(label, val, delta, d, unit = "") {
   let cls = "flat", txt = "± 0";
@@ -523,6 +628,7 @@ function render() {
   const app = $("#app");
   if (!ms.length) { app.innerHTML = `<div class="empty">Keine Matches für diesen Filter.</div>`; return; }
   const a = agg(ms);
+  weekAll = filtered(false);
   const recent = agg(ms.slice(-10)), before = agg(ms.slice(-20, -10));
   const hasCmp = ms.length >= 20;
   const dlt = k => hasCmp ? recent[k] - before[k] : null;
@@ -553,6 +659,7 @@ function render() {
   <nav class="tabs">${TABS.map(([k, l]) => `<button data-tab="${k}" class="${k === curTab ? "on" : ""}">${l}</button>`).join("")}</nav>
 
   <div class="tab ${curTab === "overview" ? "on" : ""}" data-tab="overview">
+  ${weekBlock()}
   <section class="grid2">
     <div class="card">
       <h2>Verlauf

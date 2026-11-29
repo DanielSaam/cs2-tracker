@@ -92,6 +92,10 @@ Dazu kommen:
   Sichtkontakt heißt: Das Spiel selbst markiert den Gegner als für dich sichtbar.
 - **Bewegung:** Anteil der Schüsse, die du mit mehr als 100 Units/s abfeuerst (fehlendes Counter-Strafing)
 - **Duelle:** Siegquote nach Distanz, nach deiner Waffe (auch je Distanz) und nach der Waffe des Gegners.
+- **Wochen-Rückblick** (oben in der Übersicht): eine Kalenderwoche im Vergleich zu den 4 Wochen davor, mit Bilanz,
+  CS-Rating-Verlauf, bestem Match, was besser und was schlechter geworden ist, und einem Schwerpunkt für die nächste
+  Woche. Mit den Pfeilen blätterst du durch frühere Wochen. Veränderungen werden erst hervorgehoben, wenn die Woche
+  und die Zeit davor je mindestens 3 Matches haben. Modus- und Map-Filter gelten, „letzte N Matches“ nicht.
 - **Wie du stirbst:** Wie oft du mehr als 15 m vom nächsten lebenden Mitspieler entfernt stirbst (und wie oft du dann
   getradet wirst), wie oft als Letzter deines Teams und wie oft bis 3 s nach deinem eigenen Kill (nachgesetzt statt
   zurückgezogen).

@@ -112,6 +112,10 @@ Eigenheiten echter Demos:
   Echte Werte (10 Matches): 50 % allein (> 15 m), davon 6 % getradet, nah am Team 28 %; 13 % bis 3 s nach eigenem Kill.
   Die Attrappe setzt `health` toter Spieler bis Rundenende auf 0.
   „Form am Abend“ rechnet nur das Dashboard (`sessionAgg`, Abstand < 3 h = gleicher Abend).
+- Wochen-Rückblick nur im Dashboard (`weekReview`/`weekBlock`, Kennzahlen in `WEEK_METRICS` mit Mindestabstand und
+  Schwerpunkt-Text): ISO-Woche, Vergleich mit 4 Wochen davor (sonst bis zu 20 Matches davor), hervorgehoben erst ab je
+  `WEEK_MIN` = 3 Matches. Geprüft: Werte von KW 48 mit Python nachgerechnet, Auswahl von besser/schlechter/Schwerpunkt
+  mit künstlicher Vergleichsbasis im Browser. Ein Funktionstest in `run_tests.py` fehlt (dort nur Syntaxprüfung mit node).
 - Radar-Karten (geprüft 29.11.2026 mit 10 echten Demos): Positionen landen auf deckenden Radar-Pixeln, Mirage, Dust2,
   Inferno, Anubis, Cache 100 %, Ancient 99 %, Cobblestone 86 % (Rest in Bereichen, die das Radar-Bild nicht zeigt).
   Prüfung im Browser über einen lokalen Server (`python -m http.server`), `file://` lässt der Browser-Bereich nicht zu.
