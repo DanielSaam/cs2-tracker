@@ -20,11 +20,14 @@ import os
 import re
 import shutil
 import sqlite3
+import subprocess
 import sys
 import tempfile
+import time
 import traceback
 import webbrowser
 from collections import Counter, defaultdict
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
@@ -47,6 +50,8 @@ DEFAULT_CONFIG = {
     "auto_detect_cs2_replays": True,
     "demo_folders": [],
     "open_dashboard": True,
+    "auto_download": None,     # None = beim nächsten Start einmal fragen
+    "download_folder": "",     # leer = CS2-replays-Ordner (sonst demos/ im Tracker)
 }
 
 
@@ -104,6 +109,10 @@ def collect_demos(cfg: dict) -> list[Path]:
     folders = [Path(f) for f in cfg.get("demo_folders", [])]
     if cfg.get("auto_detect_cs2_replays", True):
         folders += find_cs2_replay_folders()
+    if cfg.get("auto_download"):
+        dl = download_folder(cfg)
+        if dl.is_dir():
+            folders.append(dl)
     demos = []
     for folder in dict.fromkeys(folders):
         if not folder.is_dir():
@@ -182,6 +191,390 @@ def open_demo(path: Path) -> tuple[Path, Path | None]:
     with opener(path, "rb") as src, os.fdopen(fd, "wb") as dst:   # fd schließen, sonst bleibt die Datei unter Windows gesperrt
         shutil.copyfileobj(src, dst)
     return tmp, tmp
+
+
+# --------------------------------------------------------------------------- Demo-Download über Steam
+# Der laufende Steam-Client wird über die steam_api-Bibliothek aus dem CS2-Ordner angesprochen: Der Tracker meldet
+# sich als CS2 an und fragt beim Game Coordinator (GC) die letzten eigenen Matches samt Download-Link ab.
+# Kein Passwort, kein API-Key. CS2 darf dabei nicht laufen (Steam erlaubt nur eine Sitzung als CS2).
+STEAMID_BASE = 76561197960265728   # SteamID64 = Basis + Account-ID
+GC_PROTO_FLAG = 0x80000000
+GC_MSG_CLIENT_HELLO = 4006         # gcsystemmsgs.proto
+GC_MSG_MATCH_LIST = 9139           # cstrike15_gcmessages.proto: CMsgGCCStrike15_v2_MatchList
+GC_MSG_REQUEST_RECENT = 9141       # CMsgGCCStrike15_v2_MatchListRequestRecentUserGames
+GC_TIMEOUT_S = 30
+DOWNLOAD_CHUNK = 1 << 20
+
+
+class SteamError(RuntimeError):
+    pass
+
+
+def pb_varint(v: int) -> bytes:
+    b = bytearray()
+    while True:
+        x, v = v & 0x7F, v >> 7
+        b.append(x | 0x80 if v else x)
+        if not v:
+            return bytes(b)
+
+
+def pb_field_varint(field: int, v: int) -> bytes:
+    return pb_varint(field << 3) + pb_varint(v)
+
+
+def pb_field_bytes(field: int, data: bytes) -> bytes:
+    return pb_varint(field << 3 | 2) + pb_varint(len(data)) + data
+
+
+def pb_split(buf: bytes) -> list[tuple[int, int | bytes]] | None:
+    """Oberste Ebene einer Protobuf-Nachricht ohne Schema: [(Feldnummer, Zahl oder Rohbytes)], None wenn ungültig."""
+    scan = _pb_scan(buf)
+    return None if scan is None else [(f, v) for f, v, _ in scan]
+
+
+def _pb_scan(buf: bytes) -> list[tuple[int, int | bytes, bytes]] | None:
+    """Wie pb_split, zusätzlich mit den Originalbytes jedes Eintrags (Kopf + Wert) zum unveränderten Kopieren."""
+    res = []
+    i = 0
+    try:
+        while i < len(buf):
+            start = i
+            key, i = _read_varint(buf, i)
+            field, wt = key >> 3, key & 7
+            if field == 0:
+                return None
+            if wt == 0:
+                v, i = _read_varint(buf, i)
+            elif wt in (1, 5):
+                n = 8 if wt == 1 else 4
+                if i + n > len(buf):
+                    return None
+                v, i = int.from_bytes(buf[i:i + n], "little"), i + n
+            elif wt == 2:
+                n, i = _read_varint(buf, i)
+                if i + n > len(buf):
+                    return None
+                v, i = buf[i:i + n], i + n
+            else:
+                return None
+            res.append((field, v, buf[start:i]))
+    except IndexError:
+        return None
+    return res
+
+
+def dem_info(match_info: bytes) -> bytes:
+    """Inhalt der .dem.info, wie CS2 sie schreibt: die MatchInfo des GC ohne Download-Link
+    (Feld 3 = map in den Rundenständen 4/5). Alles andere bleibt Byte für Byte erhalten."""
+    out = bytearray()
+    for field, v, raw in _pb_scan(match_info) or []:
+        inner = _pb_scan(v) if field in (4, 5) and isinstance(v, bytes) else None
+        if inner is None:
+            out += raw
+        else:
+            kept = b"".join(r for f, _, r in inner if f != 3)
+            out += pb_field_bytes(field, kept)
+    return bytes(out)
+
+
+def pb_decode(buf: bytes) -> dict[int, list] | None:
+    """Ganze Nachricht als Baum {Feldnummer: [Werte]}. Längenfelder: lesbarer Text -> str,
+    sonst Unter-Nachricht, wenn sie sauber aufgeht, sonst Rohbytes."""
+    parts = pb_split(buf)
+    if parts is None:
+        return None
+    res: dict[int, list] = {}
+    for field, v in parts:
+        if isinstance(v, bytes):
+            try:
+                text = v.decode("utf-8")
+                v = text if text.isprintable() else (pb_decode(v) or v)
+            except UnicodeDecodeError:
+                v = pb_decode(v) or v
+        res.setdefault(field, []).append(v)
+    return res
+
+
+def _pb_first(msg, field: int, default=None):
+    vals = msg.get(field) if isinstance(msg, dict) else None
+    return vals[0] if vals else default
+
+
+def cs2_demo_name(url: str) -> str | None:
+    """Dateiname, den CS2 beim Download vergibt:
+    http://replay273.valve.net/730/0038..._0700354145.dem.bz2 -> match730_0038..._0700354145_273.dem"""
+    m = re.match(r"https?://replay(\d+)\.valve\.net/730/(\w+)\.dem", url)
+    return f"match730_{m.group(2)}_{m.group(1)}.dem" if m else None
+
+
+def parse_match_list(body: bytes) -> list[dict]:
+    """GC-Antwort CMsgGCCStrike15_v2_MatchList -> Matches mit Link. 'info' sind die Rohbytes der
+    CDataGCCStrike15_v2_MatchInfo, genau das, was CS2 als .dem.info neben die Demo legt."""
+    parts = pb_split(body)
+    if parts is None:
+        raise SteamError(f"Antwort des Game Coordinators ist unlesbar ({len(body)} Bytes)")
+    res = []
+    for field, raw in parts:
+        if field != 4 or not isinstance(raw, bytes):    # Feld 4 = matches
+            continue
+        m = pb_decode(raw) or {}
+        stats = (m.get(5) or m.get(4) or [None])[-1]    # roundstatsall (letzter Stand), sonst roundstats_legacy
+        url = _pb_first(stats, 3, "")
+        scores = [s for s in (stats.get(12, []) if isinstance(stats, dict) else []) if isinstance(s, int)]
+        res.append({"matchid": _pb_first(m, 1), "time": _pb_first(m, 2), "info": raw,
+                    "url": url if isinstance(url, str) and url.startswith("http") else "",
+                    "name": cs2_demo_name(url) if isinstance(url, str) else None,
+                    # Stand pro Team (nicht aus eigener Sicht) -> neutral als höher:niedriger
+                    "score": ":".join(map(str, sorted(scores, reverse=True))) if len(scores) == 2 else ""})
+    return res
+
+
+def find_steam_api() -> Path | None:
+    sub, name = ("win64", "steam_api64.dll") if sys.platform == "win32" else ("linuxsteamrt64", "libsteam_api.so")
+    for replays in find_cs2_replay_folders():
+        p = replays.parent.parent / "bin" / sub / name   # .../game/csgo/replays -> .../game/bin/...
+        if p.exists():
+            return p
+    return None
+
+
+def cs2_running() -> bool:
+    try:
+        if sys.platform == "win32":
+            # Rohbytes prüfen: tasklist antwortet in der Konsolen-Codepage (Umlaute in "keine Aufgaben")
+            r = subprocess.run(["tasklist", "/FI", "IMAGENAME eq cs2.exe", "/NH"], capture_output=True)
+            return b"cs2.exe" in r.stdout.lower()
+        return subprocess.run(["pgrep", "-x", "cs2"], capture_output=True).returncode == 0
+    except OSError:
+        return False
+
+
+@contextmanager
+def native_output_muted():
+    """Die Steam-Bibliothek schreibt Debug-Zeilen direkt auf stderr -> währenddessen ins Leere umleiten."""
+    try:
+        sys.stderr.flush()
+        fd = sys.stderr.fileno()
+    except (AttributeError, OSError, ValueError):
+        yield
+        return
+    saved, null = os.dup(fd), os.open(os.devnull, os.O_WRONLY)
+    os.dup2(null, fd)
+    try:
+        yield
+    finally:
+        os.dup2(saved, fd)
+        os.close(saved)
+        os.close(null)
+
+
+class GameCoordinator:
+    """Dünne Hülle um ISteamGameCoordinator (virtuelle Methoden über die vtable aufgerufen)."""
+
+    def __init__(self, lib_path: Path):
+        import ctypes
+        self.ct = ct = ctypes
+        os.environ["SteamAppId"] = os.environ["SteamGameId"] = "730"
+        if sys.platform == "win32":
+            os.add_dll_directory(str(lib_path.parent))
+        try:
+            self.lib = lib = ct.CDLL(str(lib_path))
+            lib.SteamAPI_InitFlat.restype = ct.c_int
+            lib.SteamAPI_InitFlat.argtypes = [ct.c_char_p]
+            lib.SteamAPI_GetHSteamUser.restype = ct.c_int32
+            lib.SteamInternal_FindOrCreateUserInterface.restype = ct.c_void_p
+            lib.SteamInternal_FindOrCreateUserInterface.argtypes = [ct.c_int32, ct.c_char_p]
+            lib.SteamAPI_SteamUser_v023.restype = ct.c_void_p
+            lib.SteamAPI_ISteamUser_GetSteamID.restype = ct.c_uint64
+            lib.SteamAPI_ISteamUser_GetSteamID.argtypes = [ct.c_void_p]
+        except (OSError, AttributeError) as e:
+            raise SteamError(f"Steam-Bibliothek nicht nutzbar ({e})") from e
+
+        err = ct.create_string_buffer(1024)
+        with native_output_muted():
+            res = lib.SteamAPI_InitFlat(err)
+            user = lib.SteamAPI_SteamUser_v023() if res == 0 else None
+            self.steamid = str(lib.SteamAPI_ISteamUser_GetSteamID(user)) if user else ""
+        if res != 0:
+            reasons = {2: "Steam läuft nicht oder ist nicht angemeldet", 3: "Steam-Version passt nicht zur Bibliothek"}
+            raise SteamError(reasons.get(res, f"Steam-Verbindung fehlgeschlagen ({res}: "
+                                              f"{err.value.decode(errors='replace')})"))
+
+        gc = lib.SteamInternal_FindOrCreateUserInterface(lib.SteamAPI_GetHSteamUser(), b"SteamGameCoordinator001")
+        if not gc:
+            self.close()
+            raise SteamError("Steam stellt die Game-Coordinator-Schnittstelle nicht bereit")
+        self.gc = ct.c_void_p(gc)
+        vt = ct.cast(gc, ct.POINTER(ct.POINTER(ct.c_void_p)))[0]
+        u32p = ct.POINTER(ct.c_uint32)
+        # Reihenfolge laut isteamgamecoordinator.h: SendMessage, IsMessageAvailable, RetrieveMessage
+        self._send = ct.CFUNCTYPE(ct.c_int, ct.c_void_p, ct.c_uint32, ct.c_void_p, ct.c_uint32)(vt[0])
+        self._available = ct.CFUNCTYPE(ct.c_bool, ct.c_void_p, u32p)(vt[1])
+        self._retrieve = ct.CFUNCTYPE(ct.c_int, ct.c_void_p, u32p, ct.c_void_p, ct.c_uint32, u32p)(vt[2])
+
+    def send(self, msg_type: int, body: bytes) -> None:
+        # Protobuf-Nachricht: [Typ | Flag][Länge Kopf = 0][Inhalt]
+        data = (msg_type | GC_PROTO_FLAG).to_bytes(4, "little") + bytes(4) + body
+        self._send(self.gc, msg_type | GC_PROTO_FLAG, self.ct.create_string_buffer(data, len(data)), len(data))
+
+    def receive(self) -> tuple[int, bytes] | None:
+        ct = self.ct
+        size = ct.c_uint32(0)
+        if not self._available(self.gc, ct.byref(size)):
+            return None
+        buf = ct.create_string_buffer(max(size.value, 1))
+        typ, got = ct.c_uint32(0), ct.c_uint32(0)
+        if self._retrieve(self.gc, ct.byref(typ), buf, size.value, ct.byref(got)) != 0:
+            return None
+        raw = buf.raw[:got.value]
+        if typ.value & GC_PROTO_FLAG and len(raw) >= 8:
+            raw = raw[8 + int.from_bytes(raw[4:8], "little"):]   # Kopf überspringen
+        return typ.value & ~GC_PROTO_FLAG, raw
+
+    def request(self, msg_type: int, body: bytes, answer: int, timeout: float, every: float = 5.0) -> bytes | None:
+        """Schickt eine Anfrage (alle `every` Sekunden erneut) und wartet auf die Antwort mit Typ `answer`."""
+        end, last = time.time() + timeout, 0.0
+        while time.time() < end:
+            if time.time() - last >= every:
+                self.send(msg_type, body)
+                last = time.time()
+            self.lib.SteamAPI_RunCallbacks()
+            while (msg := self.receive()) is not None:
+                if os.environ.get("CS2_DEBUG"):
+                    print(f"    GC-Nachricht {msg[0]} ({len(msg[1])} Bytes)")
+                if msg[0] == answer:
+                    return msg[1]
+            time.sleep(0.1)
+        return None
+
+    def close(self) -> None:
+        with native_output_muted():
+            self.lib.SteamAPI_Shutdown()
+
+
+def recent_steam_matches() -> tuple[str, bytes]:
+    """(SteamID des in Steam angemeldeten Accounts, GC-Antwort mit dessen letzten Matches). Wirft SteamError."""
+    lib_path = find_steam_api()
+    if not lib_path:
+        raise SteamError("steam_api-Bibliothek im CS2-Ordner nicht gefunden")
+    if cs2_running():
+        raise SteamError("CS2 läuft gerade (Steam erlaubt nur eine Sitzung als CS2)")
+    gc = GameCoordinator(lib_path)
+    try:
+        if not gc.steamid:
+            raise SteamError("angemeldeter Steam-Account nicht ermittelbar")
+        # CS2 antwortet auf das Hello ohne Begrüßung (4004), die Abfrage klappt trotzdem
+        gc.send(GC_MSG_CLIENT_HELLO, b"")
+        body = gc.request(GC_MSG_REQUEST_RECENT, pb_field_varint(1, int(gc.steamid) - STEAMID_BASE),
+                          GC_MSG_MATCH_LIST, GC_TIMEOUT_S)
+    finally:
+        gc.close()
+    if body is None:
+        raise SteamError(f"keine Antwort vom CS2 Game Coordinator ({GC_TIMEOUT_S} s)")
+    return gc.steamid, body
+
+
+def download_folder(cfg: dict) -> Path:
+    """Standard: der CS2-replays-Ordner (wie ein Download im Spiel), sonst demos/ im Tracker."""
+    if cfg.get("download_folder"):
+        p = Path(cfg["download_folder"])
+        return p if p.is_absolute() else BASE / p
+    found = find_cs2_replay_folders() if cfg.get("auto_detect_cs2_replays", True) else []
+    return found[0] if found else BASE / "demos"
+
+
+def demo_base(name: str) -> str:
+    """Dateiname ohne Packendung: x.dem.bz2 / x.dem.gz / x.dem -> x.dem"""
+    return name.split(".dem")[0] + ".dem"
+
+
+def download_demo(url: str, target: Path, info: bytes) -> int:
+    """Lädt eine Demo herunter und entpackt sie dabei. Erst als .part, dann umbenennen. Gibt die Größe zurück."""
+    import urllib.request
+    part = target.with_name(target.name + ".part")
+    dec = bz2.BZ2Decompressor() if url.endswith(".bz2") else None
+    req = urllib.request.Request(url, headers={"User-Agent": "cs2-tracker"})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r, open(part, "wb") as f:
+            total = int(r.headers.get("Content-Length") or 0)
+            got, shown = 0, -1
+            while chunk := r.read(DOWNLOAD_CHUNK):
+                got += len(chunk)
+                f.write(dec.decompress(chunk) if dec else chunk)
+                pct = got * 100 // total if total else -1
+                if pct // 10 != shown // 10:
+                    shown = pct
+                    print(f"{pct}% " if pct >= 0 else ".", end="", flush=True)
+            if total and got < total or dec and not dec.eof:
+                raise OSError("Download unvollständig")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        part.replace(target)
+    except BaseException:
+        part.unlink(missing_ok=True)
+        raise
+    target.with_name(target.name + ".info").write_bytes(dem_info(info))   # Spieldatum für match_date(), wie bei CS2
+    return target.stat().st_size
+
+
+def want_download(cfg: dict) -> bool:
+    """auto_download aus der Config. Noch nie gefragt -> einmal fragen und merken (ohne Konsole: nein)."""
+    val = cfg.get("auto_download")
+    if val is None:
+        if not (sys.stdin and sys.stdin.isatty()):
+            return False
+        try:
+            ans = input("Neue Matches automatisch von Steam herunterladen? "
+                        "(Steam muss laufen, CS2 geschlossen sein) [J/n] ")
+        except EOFError:
+            return False
+        val = ans.strip().lower() not in ("n", "nein", "no")
+        cfg["auto_download"] = val
+        save_config(cfg)
+        print("  -> Gespeichert in config.json (auto_download). Einmalig überspringen: --no-download\n")
+    return bool(val)
+
+
+def download_new_matches(cfg: dict) -> int:
+    """Holt die letzten Matches von Steam und lädt fehlende Demos herunter. Fehler brechen den Lauf nie ab."""
+    print("Suche neue Matches bei Steam ...")
+    try:
+        steamid, body = recent_steam_matches()
+        matches = parse_match_list(body)
+    except SteamError as e:
+        print(f"  ! {e}. Es geht mit den vorhandenen Demos weiter.")
+        return 0
+    me = str(cfg.get("steamid64") or "").strip()
+    if me and me != steamid:
+        print(f"  ! In Steam ist ein anderer Account angemeldet ({steamid}) als in config.json ({me}). "
+              "Kein Download.")
+        return 0
+
+    target = download_folder(cfg)
+    present = {demo_base(d.name) for d in collect_demos(cfg)}
+    if target.is_dir():
+        present |= {demo_base(f.name) for f in target.iterdir() if f.name.lower().endswith(DEMO_SUFFIXES)}
+    todo = [m for m in matches if m["name"] and m["name"] not in present]
+    no_link = sum(1 for m in matches if not m["name"])
+    print(f"  {len(matches)} Matches bei Steam, {len(todo)} noch nicht vorhanden"
+          + (f", {no_link} ohne Download-Link" if no_link else "") + ".")
+
+    loaded = 0
+    for i, m in enumerate(sorted(todo, key=lambda m: m["time"] or 0), 1):
+        when = datetime.fromtimestamp(m["time"]).strftime("%d.%m.%Y %H:%M") if m["time"] else "?"
+        print(f"  [{i}/{len(todo)}] {when}" + (f"  ({m['score']})" if m["score"] else "") + " ... ",
+              end="", flush=True)
+        try:
+            size = download_demo(m["url"], target / m["name"], m["info"])
+        except Exception as e:
+            code = getattr(e, "code", None)
+            print("nicht mehr verfügbar (älter als ~4 Wochen)" if code in (403, 404, 410) else f"Fehler: {e}")
+            continue
+        loaded += 1
+        print(f"{size / 1e6:.0f} MB")
+    if todo:
+        print(f"  {loaded} Demos gespeichert in {target}")
+    return loaded
 
 
 # --------------------------------------------------------------------------- helpers
@@ -1414,6 +1807,7 @@ def main() -> None:
                     help="Datenbank komplett leeren und alle vorhandenen Demos neu einlesen")
     ap.add_argument("--choose-player", action="store_true", help="Spieler (SteamID) neu auswählen")
     ap.add_argument("--no-open", action="store_true", help="Dashboard nicht im Browser öffnen")
+    ap.add_argument("--no-download", action="store_true", help="diesmal keine neuen Matches von Steam laden")
     args = ap.parse_args()
 
     cfg = load_config()
@@ -1425,6 +1819,8 @@ def main() -> None:
         except ImportError:
             sys.exit(f"demoparser2 fehlt. Bitte den Tracker über {START_CMD} starten.")
 
+        if not args.no_download and want_download(cfg):
+            download_new_matches(cfg)
         demos = collect_demos(cfg)
         print(f"{len(demos)} Demo-Dateien gefunden.")
         if not demos:

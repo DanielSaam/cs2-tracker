@@ -60,6 +60,15 @@ def unit_tests() -> None:
     near = {"attacker_X": 0, "attacker_Y": 0, "attacker_Z": 0, "user_X": 5 * m, "user_Y": 0, "user_Z": 0}
     far = dict(near, user_X=35 * m)
     check(t.duel_bucket(near) == 0 and t.duel_bucket(far) == 3 and t.duel_bucket({}) is None, "duel_bucket()")
+    url = "http://replay273.valve.net/730/003856832573271441731_0700354145.dem.bz2"
+    check(t.cs2_demo_name(url) == "match730_003856832573271441731_0700354145_273.dem"
+          and t.cs2_demo_name("http://example.com/x.dem") is None, "cs2_demo_name()")
+    check(t.demo_base("a.dem.bz2") == t.demo_base("a.dem.gz") == t.demo_base("a.dem") == "a.dem", "demo_base()")
+    check(t.pb_decode(t.pb_field_varint(1, 300) + t.pb_field_bytes(2, t.pb_field_varint(3, 5)) + t.pb_field_bytes(4, b"hi"))
+          == {1: [300], 2: [{3: [5]}], 4: ["hi"]}, "pb_decode()")
+    ms = t.parse_match_list(t.pb_field_bytes(4, fake_match(42, 1795975566, url, (6, 13))))
+    check(len(ms) == 1 and (ms[0]["matchid"], ms[0]["score"], ms[0]["name"]) == (42, "13:6", t.cs2_demo_name(url)),
+          "parse_match_list()")
 
 
 def run_tracker(work: Path) -> str:
@@ -67,7 +76,8 @@ def run_tracker(work: Path) -> str:
     t.CONFIG_PATH, t.DB_PATH = work / "config.json", work / "cs2stats.db"
     t.DASHBOARD_PATH, t.REPLAY_DIR = work / "dashboard.html", work / "replays"
     t.CONFIG_PATH.write_text(json.dumps({"auto_detect_cs2_replays": False, "demo_folders": [str(work / "demos")],
-                                         "steamid64": ME, "open_dashboard": False}), encoding="utf-8")
+                                         "steamid64": ME, "open_dashboard": False, "auto_download": False}),
+                            encoding="utf-8")
     sys.argv = ["cs2tracker.py", "--no-open"]
     buf = io.StringIO()
     with redirect_stdout(buf):
@@ -80,6 +90,109 @@ def raw(path: Path) -> dict:
     opener = gzip.open if path.name.endswith(".gz") else open
     with opener(path, "rb") as f:
         return json.loads(f.read())
+
+
+def fake_match(match_id: int, when: int, url: str, score=(13, 9)) -> bytes:
+    """MatchInfo wie vom Game Coordinator: Rundenstände in Feld 5, der letzte mit Link (Feld 3) und Stand (Feld 12)."""
+    first = t.pb_field_varint(1, 111) + t.pb_field_varint(4, 1)
+    last = t.pb_field_varint(1, 111) + t.pb_field_bytes(3, url.encode()) + t.pb_field_varint(4, 22)
+    last += t.pb_field_varint(12, score[0]) + t.pb_field_varint(12, score[1])
+    return (t.pb_field_varint(1, match_id) + t.pb_field_varint(2, when) + t.pb_field_bytes(3, t.pb_field_varint(1, 7))
+            + t.pb_field_bytes(5, first) + t.pb_field_bytes(5, last))
+
+
+def download_tests(work: Path) -> None:
+    """Download über eine Steam-Attrappe und einen lokalen Server, der über http_proxy die Valve-Server spielt."""
+    import bz2
+    import os
+    import random
+    import threading
+    import urllib.request
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    payload = random.Random(1).randbytes(3_000_000)         # kaum packbar -> mehrere Blöcke beim Download
+    packed = bz2.compress(payload)
+    hits: list[str] = []
+
+    class Valve(BaseHTTPRequestHandler):
+        def do_GET(self):
+            hits.append(self.path)
+            if "_0000000001." in self.path:                 # neu
+                body, length = packed, len(packed)
+            elif "_0000000004." in self.path:               # bricht mitten im Download ab
+                body, length = packed[:len(packed) // 2], len(packed)
+            else:                                           # abgelaufen
+                self.send_response(404)
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Length", str(length))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), Valve)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    old_env = {k: os.environ.get(k) for k in ("http_proxy", "HTTP_PROXY", "no_proxy", "NO_PROXY")}
+    os.environ["http_proxy"] = os.environ["HTTP_PROXY"] = f"http://127.0.0.1:{srv.server_address[1]}"
+    os.environ.pop("no_proxy", None)
+    os.environ.pop("NO_PROXY", None)
+    urllib.request.install_opener(urllib.request.build_opener())   # Proxy aus der Umgebung übernehmen
+    orig = t.recent_steam_matches
+    when = 1795975566
+    urls = [f"http://replay{100 + i}.valve.net/730/0038568{i}_000000000{i}.dem.bz2" for i in range(1, 5)]
+    body = t.pb_field_varint(1, 9141) + b"".join(t.pb_field_bytes(4, fake_match(1000 + i, when + i, u))
+                                                  for i, u in enumerate(urls))
+    dl = work / "dl"
+    dl.mkdir()
+    (dl / (t.cs2_demo_name(urls[1]) + ".bz2")).write_bytes(b"x")   # Match 2 liegt schon (gepackt) da
+    cfg = {"steamid64": ME, "auto_detect_cs2_replays": False, "demo_folders": [], "download_folder": str(dl),
+           "auto_download": True}
+    try:
+        t.recent_steam_matches = lambda: (ME, body)
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            n = t.download_new_matches(cfg)
+        out = buf.getvalue()
+        new = dl / t.cs2_demo_name(urls[0])
+        check(n == 1 and new.is_file() and new.read_bytes() == payload, "Download: Demo fehlt oder falsch entpackt")
+        info = new.with_name(new.name + ".info")
+        check(info.is_file() and info.read_bytes() == t.dem_info(fake_match(1000, when, urls[0])),
+              "Download: .dem.info fehlt oder falsch")
+        check(urls[0].encode() not in info.read_bytes() and t.info_matchtime(new) == when,
+              ".dem.info: Link nicht entfernt oder Spieldatum unlesbar")
+        check(not any("_0000000002." in h for h in hits), "Download: vorhandenes Match wurde erneut geladen")
+        check("nicht mehr verfügbar" in out and not (dl / t.cs2_demo_name(urls[2])).exists(),
+              "Download: abgelaufener Link nicht erkannt")
+        check(not list(dl.glob("*.part")) and not (dl / t.cs2_demo_name(urls[3])).exists(),
+              "Download: abgebrochener Download hat Dateien hinterlassen")
+        check("4 Matches bei Steam, 3 noch nicht vorhanden" in out, "Download: Zählung falsch\n" + out)
+        check(new in t.collect_demos(cfg), "Download-Ordner wird nicht nach Demos durchsucht")
+
+        hits.clear()
+        with redirect_stdout(io.StringIO()):
+            check(t.download_new_matches(dict(cfg, steamid64="76561198000000099")) == 0 and not hits,
+                  "Download trotz anderem Steam-Account")
+            check(t.download_new_matches(cfg) == 0 and not any("_0000000001." in h for h in hits),
+                  "Download: bereits geladenes Match erneut geladen")
+
+        def no_steam():
+            raise t.SteamError("Steam läuft nicht")
+        t.recent_steam_matches = no_steam
+        with redirect_stdout(io.StringIO()):
+            check(t.download_new_matches(cfg) == 0, "Download: Steam-Fehler nicht abgefangen")
+        check(t.want_download({"auto_download": False}) is False, "want_download(): auto_download aus")
+    finally:
+        t.recent_steam_matches = orig
+        srv.shutdown()
+        for k, v in old_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        urllib.request.install_opener(None)
 
 
 def match_checks(name: str, m: dict, demo: dict) -> None:
@@ -172,6 +285,7 @@ def main() -> int:
         check(any((m.get("cs") or {}).get("type") == 12 for m in rows.values()) or COUNT < 4, "Competitive-Match fehlt im Test")
         check(any(m.get("mode") == "faceit" for m in rows.values()) or COUNT < 6, "FACEIT-Match fehlt im Test")
         dashboard_checks(t.DASHBOARD_PATH.read_text(encoding="utf-8"))
+        download_tests(work)
     finally:
         shutil.rmtree(work, ignore_errors=True)
     print(f"\n{checks} Prüfungen in {time.time() - t0:.0f} s")

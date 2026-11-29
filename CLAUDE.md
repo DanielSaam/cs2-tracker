@@ -20,6 +20,11 @@ Der Tracker soll auch unter Linux laufen: keine Windows-only-APIs ohne `sys.plat
   - Spieldatum aus `.dem.info` (Protobuf, Feld 2 = matchtime), sonst Dateidatum (`date_src`).
   - Heatmap-Grundriss: Raster der Laufwege aller Spieler (Tabelle `walk`), keine Radar-Bilder.
   - 2D-Replay: `replays/<sha1>.js` (JSONP, lädt auch über `file://`), 4 Bilder/s.
+  - Demo-Download (`download_new_matches()`, vor `collect_demos()`): lädt `steam_api64.dll` / `libsteam_api.so` aus
+    `game/bin/...` des CS2-Ordners per `ctypes`, `SteamAPI_InitFlat` mit `SteamAppId=730`, ISteamGameCoordinator über
+    `SteamInternal_FindOrCreateUserInterface` und die vtable. GC-Anfrage 9141 (RecentUserGames, Account-ID) → Antwort
+    9139 (MatchList, Feld 4 = MatchInfo). Protobuf von Hand (`pb_*`), kein Paket. `auto_download` in `config.json`
+    (None = einmal fragen, ohne Konsole nie), `--no-download`. Fehler (Steam aus, CS2 läuft) brechen den Lauf nie ab.
 - `dashboard_template.html` – komplettes Dashboard (HTML/CSS/Vanilla-JS, Canvas, keine Libraries).
   Python ersetzt `/*__DATA__*/null` durch die Daten → `dashboard.html`.
   Reiter (`TABS`, `curTab`, Hash in der URL): Alle Reiter werden gerendert, inaktive per CSS versteckt, damit die
@@ -49,6 +54,8 @@ Optionen: `--rebuild`, `--reset`, `--only-dashboard`, `--choose-player`, `--no-o
 `diagnose.py` / `diagnose.bat [demo]` prüft an einer echten Demo, ob alle erwarteten Event-Felder und
 Tick-Props vorhanden und gefüllt sind, zeigt die Z-Verteilung für `LEVELS` und gibt einen
 `demo_gototick`-Befehl zum manuellen Prüfen aus. Ausgabe auch in `diagnose.txt` (nicht committen).
+`diagnose_download.py` / `.bat` / `.sh [--raw]` fragt die letzten Matches bei Steam ab und prüft die Links ohne
+Download. `--raw` zeigt die GC-Antwort als Feldbaum. Ausgabe auch in `diagnose_download.txt` (nicht committen).
 
 ## Offene Punkte (mit echten Demos noch nicht geprüft)
 
@@ -90,6 +97,13 @@ Eigenheiten echter Demos:
   `rank_type_id` 11 = Premier, 12 = Competitive, 7 = Wingman, `num_wins`). 0 = kein sichtbares Rating (Platzierung);
   nach der Platzierung ist nur `rank_old` 0. Bei Premier schließt `rank_new` an `rank_old` des nächsten Matches an
   (gute Kontrolle, Lücken = fehlende Demos). Farbstufen in `CS_TIERS` im Dashboard.
+- Demo-Download (geprüft 29.11.2026 mit echtem Steam): Auf das GC-Hello (4006) kommt bei CS2 keine Begrüßung (4004),
+  die Abfrage klappt trotzdem (Antwort nach ~5 s). Link im letzten Rundenstand (MatchInfo Feld 5, darin Feld 3):
+  `http://replay<N>.valve.net/730/<id>_<reservation>.dem.bz2`. CS2 speichert das als `match730_<id>_<reservation>_<N>.dem`.
+  `.dem.info` = MatchInfo ohne diesen Link (`dem_info()`, Byte für Byte mit CS2 verglichen).
+  Der Stand (Feld 12) ist pro Team, nicht aus eigener Sicht. Die Map steht nicht in der Antwort.
+  Die Steam-Bibliothek schreibt Debug-Zeilen auf stderr. `tasklist` antwortet in der Konsolen-Codepage → Bytes prüfen.
+  Test: Steam-Attrappe plus lokaler Server über `http_proxy`, damit die echten Valve-Links erhalten bleiben.
 - Attrappe: Zufall nur mit int-Seeds (`hash()` von Strings ändert sich pro Prozess, Nachrechnungen weichen sonst ab).
 
 ## Ideen für später

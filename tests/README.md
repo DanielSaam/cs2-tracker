@@ -17,6 +17,8 @@ darüber laufen und prüft u. a.:
   T + CT = alle Runden
 - einige Hilfsfunktionen direkt (`sid`, `weapon_group`, `buy_kind`, `duel_bucket`)
 - die JavaScript-Syntax des erzeugten Dashboards (wenn `node` installiert ist)
+- den Demo-Download mit einer Steam-Attrappe und einem lokalen Server: Entpacken, `.dem.info`, keine Doppelten,
+  abgelaufene und abgebrochene Downloads, anderer Steam-Account
 
 Projektdateien (`config.json`, `cs2stats.db`, `dashboard.html`, `replays/`) werden nicht angefasst.
 Mit `run_tests.py 30` laufen mehr Demos durch (dauert entsprechend länger).

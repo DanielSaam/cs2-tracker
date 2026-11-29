@@ -3,8 +3,10 @@ config.json
 cs2stats.db
 dashboard.html
 replays/
+demos/
 tests/demos/
 diagnose.txt
+diagnose_download.txt
 
 # Python
 .venv/

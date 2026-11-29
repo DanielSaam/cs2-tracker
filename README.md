@@ -25,11 +25,26 @@ Liegt der Ordner bei Dual-Boot auf einer gemeinsamen Partition, legt Linux eine 
 
 ## Benutzung
 
-1. In CS2 oben auf das TV-Symbol klicken, dann **Deine Matches** öffnen und bei den Matches **Demo herunterladen** wählen.
-   Valve hält Demos nur einige Wochen bereit, also am besten regelmäßig herunterladen.
-2. `start.bat` starten. Neue Demos werden eingelesen, und das Dashboard öffnet sich im Browser.
+1. Steam starten (CS2 geschlossen lassen).
+2. `start.bat` starten. Der Tracker lädt deine neuen Matches von Steam herunter, liest sie ein und öffnet das Dashboard im Browser.
 
 Die Stats landen in `cs2stats.db`. Du kannst Demos danach löschen, die Werte bleiben gespeichert.
+
+### Automatischer Download
+
+Beim ersten Start fragt der Tracker einmal, ob er neue Matches automatisch von Steam laden soll. Die Antwort steht danach
+in `config.json` (`auto_download`). Der Tracker nutzt dafür deinen laufenden Steam-Client: kein Passwort, kein API-Key,
+keine zusätzliche Software. Er meldet sich kurz als CS2 an (Steam zeigt dich ein paar Sekunden als „spielt CS2“)
+und fragt deine letzten 8 Matches ab (Premier, Competitive, Wingman). Fehlende Demos landen wie ein Download im
+Spiel im CS2-Ordner `replays`, inklusive `.dem.info`. CS2 zeigt sie also auch unter **Deine Matches** als heruntergeladen.
+
+- Während CS2 läuft, geht der Download nicht (Steam erlaubt nur eine Sitzung als CS2). Der Tracker meldet das
+  und arbeitet mit den vorhandenen Demos weiter.
+- Valve löscht Demos nach etwa 4 Wochen, und Steam liefert nur die letzten 8 Matches. Wer mehr spielt, sollte den
+  Tracker zwischendurch starten.
+- Von Hand geht es weiterhin: In CS2 oben auf das TV-Symbol, **Deine Matches**, **Demo herunterladen**.
+  Doppelt geladen wird nichts.
+- FACEIT-Demos werden nicht automatisch geladen.
 
 ## config.json
 
@@ -39,6 +54,8 @@ Die Stats landen in `cs2stats.db`. Du kannst Demos danach löschen, die Werte bl
 | `auto_detect_cs2_replays` | Sucht den CS2-Replay-Ordner automatisch in deinen Steam-Bibliotheken. |
 | `demo_folders` | Weitere Ordner mit Demos, z. B. FACEIT-Downloads (`.dem.gz` geht auch). Unter Windows mit doppeltem Backslash schreiben: `"D:\\Demos"` |
 | `open_dashboard` | Dashboard nach dem Lauf automatisch öffnen. |
+| `auto_download` | Neue Matches beim Start von Steam laden (`true`/`false`). `null` = beim nächsten Start einmal fragen. |
+| `download_folder` | Ziel für Downloads. Leer = CS2-Ordner `replays`. |
 
 ## Befehle
 
@@ -48,6 +65,9 @@ Unter Linux jeweils das `.sh`-Skript statt der `.bat`-Datei verwenden.
 - `start.bat --rebuild` wertet alle noch vorhandenen Demos neu aus (z. B. nach einem Update des Trackers). Matches, deren Demo du gelöscht hast, bleiben dabei unverändert gespeichert.
 - `start.bat --only-dashboard` baut nur das Dashboard neu.
 - `start.bat --choose-player` wählt neu aus, welcher Spieler du bist.
+- `start.bat --no-download` lädt diesmal keine neuen Matches von Steam.
+- `diagnose_download.bat` zeigt, welche Matches Steam gerade anbietet und ob die Links noch gehen, ohne etwas herunterzuladen.
+  Das Ergebnis steht auch in `diagnose_download.txt`.
 - `reset.bat` (oder `start.bat --reset`) leert die Datenbank komplett und liest alle vorhandenen Demos neu ein.
   Vorher kommt eine Rückfrage. Matches, deren Demo du gelöscht hast, sind danach endgültig weg.
 - `diagnose.bat` prüft an deiner neuesten Demo, ob alle Daten, die der Tracker braucht, darin vorhanden sind.
