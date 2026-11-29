@@ -8,5 +8,6 @@ diagnose.txt
 
 # Python
 .venv/
+.venv-linux/
 __pycache__/
 *.pyc

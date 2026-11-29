@@ -5,9 +5,9 @@ Prüft, ob die Felder, mit denen cs2tracker.py rechnet, in einer echten Demo wir
 und gefüllt sind (siehe „Offene Punkte“ in CLAUDE.md). Fehlt ein Feld, zeigt das Dashboard an
 der Stelle sonst stillschweigend Nullen.
 
-Aufruf:
-    python diagnose.py                 # neueste Demo aus den konfigurierten Ordnern
-    python diagnose.py pfad\\zur.dem    # bestimmte Demo
+Aufruf (Windows: diagnose.bat, Linux: ./diagnose.sh – beide nutzen die .venv):
+    python diagnose.py                     # neueste Demo aus den konfigurierten Ordnern
+    python diagnose.py <Pfad zur Demo>     # bestimmte Demo
 
 Die Ausgabe landet zusätzlich in diagnose.txt (SteamIDs sind darin gekürzt).
 """
@@ -261,7 +261,7 @@ def pick_demo() -> Path:
         return p
     demos = t.collect_demos(t.load_config())
     if not demos:
-        sys.exit("Keine Demos gefunden. Pfad angeben:  python diagnose.py pfad\\zur.dem")
+        sys.exit("Keine Demos gefunden. Pfad zur Demo als Argument angeben.")
     return demos[-1]
 
 

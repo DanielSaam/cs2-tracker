@@ -3,6 +3,9 @@
 Lokales Tool, das CS2-Demos des Nutzers auswertet und ein statisches Dashboard erzeugt.
 Sprache für Code-Kommentare, UI-Texte, Konsolenausgaben und Commits: **Deutsch**.
 Plattform des Nutzers: Windows (Python von python.org über `py`, kein MSYS2-Python verwenden).
+Der Tracker soll auch unter Linux laufen: keine Windows-only-APIs ohne `sys.platform`-Weiche, Hinweistexte über
+`START_CMD`, jedes `.bat` hat ein `.sh`-Gegenstück. Linux-Test über WSL (Ubuntu): Projekt nach `~` kopieren
+(nicht in `/mnt/d` arbeiten, sonst kollidiert `.venv`), `./test.sh` und echte Demos über einen Link-Ordner.
 
 ## Aufbau
 
@@ -23,6 +26,8 @@ Plattform des Nutzers: Windows (Python von python.org über `py`, kein MSYS2-Pyt
   Event-Handler bestehen bleiben. Reiterwechsel ruft `render()` neu auf, weil Canvas-Grafiken ihre Breite nur sichtbar messen.
   Neue Karten in den passenden `<div class="tab" data-tab="…">` einhängen.
 - `start.bat` – legt `.venv` über den `py`-Starter an, installiert `demoparser2`, startet den Tracker.
+  `start.sh` macht dasselbe unter Linux (`.venv-linux`, falls schon eine Windows-`.venv` im Ordner liegt).
+  `.gitattributes` erzwingt LF für `.sh` und CRLF für `.bat`; `.sh` sind in Git ausführbar (`git update-index --chmod=+x`).
 - `reset.bat` → `start.bat --reset` (Rückfrage, leert DB und `replays/`).
 - `tests/` – Attrappe von `demoparser2`, Generator für simulierte Demos und Regressionstest `run_tests.py`
   (`test.bat`, ~30 s, siehe `tests/README.md`).

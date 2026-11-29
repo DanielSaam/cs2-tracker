@@ -5,7 +5,7 @@ Erzeugt simulierte Demos, lässt den kompletten Tracker darüber laufen und prü
 die Rohdaten und gegen Summen, die immer aufgehen müssen (z. B. Duelle = Kills + Tode, Kaufarten = alle Runden).
 Projektdateien (config.json, cs2stats.db, dashboard.html, replays/) werden nicht angefasst.
 
-Aufruf:  test.bat    oder    .venv\\Scripts\\python.exe tests\\run_tests.py [Anzahl Demos, Standard 8]
+Aufruf:  test.bat (Windows) / ./test.sh (Linux)   oder   python tests/run_tests.py [Anzahl Demos, Standard 8]
 """
 from __future__ import annotations
 

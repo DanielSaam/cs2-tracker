@@ -35,6 +35,8 @@ TEMPLATE_PATH = BASE / "dashboard_template.html"
 DASHBOARD_PATH = BASE / "dashboard.html"
 REPLAY_DIR = BASE / "replays"
 
+START_CMD = "start.bat" if sys.platform == "win32" else "./start.sh"   # für Hinweistexte
+
 TICKRATE = 64
 TRADE_WINDOW_S = 5
 UTILITY_WEAPONS = {"hegrenade", "inferno", "molotov", "incgrenade"}
@@ -75,7 +77,10 @@ def find_cs2_replay_folders() -> list[Path]:
             pass
         steam_roots += [Path(r"C:\Program Files (x86)\Steam"), Path(r"C:\Program Files\Steam")]
     else:
-        steam_roots += [Path.home() / ".steam/steam", Path.home() / ".local/share/Steam"]
+        home = Path.home()
+        steam_roots += [home / ".steam/steam", home / ".steam/root", home / ".local/share/Steam",
+                        home / ".var/app/com.valvesoftware.Steam/.local/share/Steam",   # Flatpak
+                        home / "snap/steam/common/.local/share/Steam"]                  # Snap
 
     libraries: list[Path] = []
     for root in steam_roots:
@@ -87,7 +92,8 @@ def find_cs2_replay_folders() -> list[Path]:
                 libraries.append(Path(m.group(1).replace("\\\\", "\\")))
 
     found = []
-    for lib in dict.fromkeys(libraries):
+    # resolve(): ~/.steam/steam ist unter Linux oft ein Link auf ~/.local/share/Steam -> nicht doppelt zählen
+    for lib in dict.fromkeys(p.resolve() for p in libraries):
         p = lib / "steamapps" / "common" / "Counter-Strike Global Offensive" / "game" / "csgo" / "replays"
         if p.is_dir() and p not in found:
             found.append(p)
@@ -1363,7 +1369,7 @@ def main() -> None:
         try:
             import demoparser2  # noqa: F401
         except ImportError:
-            sys.exit("demoparser2 fehlt. Bitte den Tracker über start.bat starten.")
+            sys.exit(f"demoparser2 fehlt. Bitte den Tracker über {START_CMD} starten.")
 
         demos = collect_demos(cfg)
         print(f"{len(demos)} Demo-Dateien gefunden.")
@@ -1377,7 +1383,7 @@ def main() -> None:
             if me:
                 cfg["steamid64"] = me
                 save_config(cfg)
-                print(f"  -> Gespeichert in config.json. Ändern mit:  start.bat --choose-player\n")
+                print(f"  -> Gespeichert in config.json. Ändern mit:  {START_CMD} --choose-player\n")
         if not me:
             sys.exit("Keine SteamID64 gesetzt. Bitte in config.json eintragen.")
 

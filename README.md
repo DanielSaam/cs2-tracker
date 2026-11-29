@@ -1,15 +1,27 @@
 # CS2 Tracker
 
 Wertet deine CS2-Demos lokal aus und zeigt deine Entwicklung in einem Dashboard.
-Es braucht keinen Account und keine API. Alles bleibt auf deinem PC.
+Es braucht keinen Account und keine API. Alles bleibt auf deinem PC. Läuft unter Windows und Linux.
 
-## Einrichtung (einmalig)
+## Einrichtung unter Windows (einmalig)
 
 1. **Python von python.org** installieren (am besten 3.13). Beim Setup „Add python.exe to PATH“ und den „py launcher“ anhaken.
    Ein Python aus MSYS2, Cygwin oder ähnlichen Umgebungen funktioniert nicht. `start.bat` ignoriert es.
 2. Diesen Ordner irgendwo ablegen, z. B. `Dokumente\cs2-tracker`.
 3. `start.bat` doppelklicken. Beim ersten Start wird im Ordner eine eigene Python-Umgebung (`.venv`) angelegt
    und `demoparser2` dort installiert. An deinem System-Python ändert sich nichts.
+
+## Einrichtung unter Linux (einmalig)
+
+1. Python ab 3.10 mit venv-Modul. Unter Debian/Ubuntu: `sudo apt update && sudo apt install python3-venv`
+   (Fedora, Arch und openSUSE haben es meist schon dabei).
+2. Ordner ablegen, im Terminal hineinwechseln und `./start.sh` starten. Beim ersten Start wird `.venv` angelegt
+   und `demoparser2` installiert (ca. 150 MB).
+
+Für alle `.bat`-Befehle unten gibt es gleichnamige `.sh`-Skripte: `./start.sh`, `./reset.sh`, `./diagnose.sh`, `./test.sh`.
+Optionen funktionieren genauso, z. B. `./start.sh --rebuild`. Der CS2-Ordner wird in den üblichen Steam-Installationen
+gefunden (`~/.local/share/Steam`, `~/.steam/steam`, Flatpak und Snap) samt weiterer Steam-Bibliotheken.
+Liegt der Ordner bei Dual-Boot auf einer gemeinsamen Partition, legt Linux eine eigene Umgebung `.venv-linux` an.
 
 ## Benutzung
 
@@ -29,6 +41,8 @@ Die Stats landen in `cs2stats.db`. Du kannst Demos danach löschen, die Werte bl
 | `open_dashboard` | Dashboard nach dem Lauf automatisch öffnen. |
 
 ## Befehle
+
+Unter Linux jeweils das `.sh`-Skript statt der `.bat`-Datei verwenden.
 
 - `start.bat` liest neue Demos ein und baut das Dashboard.
 - `start.bat --rebuild` wertet alle noch vorhandenen Demos neu aus (z. B. nach einem Update des Trackers). Matches, deren Demo du gelöscht hast, bleiben dabei unverändert gespeichert.
@@ -82,4 +96,5 @@ Dazu kommen:
 Lass die Info-Datei also beim Verschieben von Demos dabei. Fehlt sie (z. B. bei FACEIT-Demos), nimmt der Tracker
 das Dateidatum. Solche Matches sind im Dashboard mit „≈“ markiert.
 
-Bei Fehlern hilft `set CS2_DEBUG=1` vor dem Start, dann wird der komplette Fehlertext angezeigt.
+Bei Fehlern hilft `set CS2_DEBUG=1` (Windows) bzw. `CS2_DEBUG=1 ./start.sh` (Linux), dann wird der komplette
+Fehlertext angezeigt.
