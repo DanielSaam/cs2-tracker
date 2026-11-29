@@ -894,7 +894,7 @@ def ensure_levels(map_name: str) -> None:
 LEVELS = {"de_nuke": -495, "de_vertigo": 11700, "de_train": -50}
 WALK_CELL = 24            # Rastergröße (Units) für den Map-Grundriss
 WALK_EVERY = 64           # jede wievielte Tick-Position (1 s) für den Grundriss gesammelt wird
-DATA_VERSION = 15  # erhöhen, wenn neue Stats dazukommen -> alte Einträge werden neu ausgewertet
+DATA_VERSION = 16  # erhöhen, wenn neue Stats dazukommen -> alte Einträge werden neu ausgewertet
 MOVING_SPEED = 100        # ab dieser Geschwindigkeit (Units/s) gilt ein Schuss als "in Bewegung"
 FIRST_SHOT_GAP = 32       # Ticks Pause (0,5 s), nach denen ein Schuss als "erster Schuss" zählt
 HIT_WINDOW = 2            # Ticks zwischen Schuss und Treffer-Event
@@ -949,6 +949,43 @@ def level_of(map_name: str, z) -> int:
         return 1 if lim is not None and float(z) < lim else 0
     except (TypeError, ValueError):
         return 0
+
+
+OVERPEEK_S = 3     # Tod so kurz nach dem eigenen Kill = nachgesetzt statt zurückgezogen
+ALONE_M = 15       # ab diesem Abstand zum nächsten lebenden Mitspieler gilt ein Tod als "allein"
+
+
+def death_context(parser, me: str, my_deaths: list, my_kills: list, my_team: list) -> list[list]:
+    """Pro eigenem Tod: [Runde (ab 1), Sekunden seit meinem letzten Kill in dieser Runde (None = keiner in den
+    letzten OVERPEEK_S), Abstand zum nächsten lebenden Mitspieler in m (-1 = keiner mehr am Leben,
+    None = unbekannt), getradet 0/1]. Positionen der Mitspieler am Todes-Tick, eigene aus dem Event."""
+    if not my_deaths:
+        return []
+    rows: dict[int, list] = defaultdict(list)
+    try:
+        df = parser.parse_ticks(["X", "Y", "Z", "health", "team_num"], ticks=sorted({t for t, *_ in my_deaths}))
+        for row in df.to_dict("records"):
+            rows[int(row["tick"])].append(row)
+    except Exception:
+        pass
+    out = []
+    for t, r, traded, d in my_deaths:
+        prev = [k for k, kr in my_kills if kr == r and k < t]    # gleicher Tick = gegenseitiger Kill, kein Nachsetzen
+        since = round((t - max(prev)) / TICKRATE, 1) if prev and t - max(prev) <= OVERPEEK_S * TICKRATE else None
+        mx, my, mz = (num(d.get(f"user_{c}")) for c in "XYZ")
+        dist = None
+        if rows.get(t) and mx is not None and my is not None:
+            ds = []
+            for row in rows[t]:
+                x, y = num(row.get("X")), num(row.get("Y"))
+                if (sid(row.get("steamid")) == me or norm_team(row.get("team_num")) != my_team[r]
+                        or (num(row.get("health")) or 0) <= 0 or x is None or y is None):
+                    continue
+                dz = (num(row.get("Z")) or 0) - (mz or 0)
+                ds.append(((x - mx) ** 2 + (y - my) ** 2 + dz ** 2) ** 0.5 * UNIT_M)
+            dist = round(min(ds), 1) if ds else -1
+        out.append([r + 1, since, dist, int(traded)])
+    return out
 
 
 def num(v):
@@ -1621,6 +1658,8 @@ def analyze_demo(path: Path, me: str) -> dict | None:
         side = defaultdict(Counter)
         first_seen = set()
         trade_ticks = TICKRATE * TRADE_WINDOW_S
+        my_kill_ticks: list[tuple[int, int]] = []          # (Tick, Runde) meiner Kills
+        my_deaths: list[tuple[int, int, bool, dict]] = []  # (Tick, Runde, getradet, Event) meiner Tode
         # Positionen für die Heatmap: [x, y, Ebene, Seite (2=T, 3=CT), Runde]
         positions: dict[str, list] = {"k": [], "v": [], "d": [], "a": []}
 
@@ -1659,6 +1698,7 @@ def analyze_demo(path: Path, me: str) -> dict | None:
                 add_pos("v", d, "user", r)       # wo das Opfer stand
                 kills += 1
                 kills_per_round[r] += 1
+                my_kill_ticks.append((int(d["tick"]), r))
                 ka_round[r] = True
                 hs += bool(d.get("headshot"))
                 weapons[wname(d.get("weapon")) or "?"] += 1
@@ -1694,12 +1734,16 @@ def analyze_demo(path: Path, me: str) -> dict | None:
                     duel_events.append((int(d["tick"]), att, False, b))
                 # Trade: Mörder stirbt innerhalb des Fensters durch einen Teamkollegen
                 t0 = int(d["tick"])
+                traded = False
                 for d2 in deaths[i + 1:]:
                     if int(d2["tick"]) - t0 > trade_ticks:
                         break
                     if d2["_vic"] == att and team_of(d2["_att"], r) == my_team[r]:
-                        traded_round[r] = True
+                        traded_round[r] = traded = True
                         break
+                my_deaths.append((t0, r, traded, d))
+
+        death_ctx = death_context(parser, me, my_deaths, my_kill_ticks, my_team)
 
         # ---------------- Schaden (ADR), pro Opfer und Runde auf 100 HP gedeckelt
         hurts = []
@@ -1892,6 +1936,7 @@ def analyze_demo(path: Path, me: str) -> dict | None:
             "entry_k_won": entry_k_won,      # Runden gewonnen nach eigenem Opening-Kill
             "entry_d_won": entry_d_won,      # Runden gewonnen nach eigenem Opening-Tod
             "traded_deaths": sum(traded_round),
+            "death_ctx": death_ctx,
             "trade_kills": trade_kills,
             "duels": duels,                  # [[gewonnen, verloren], ...] je DUEL_BUCKETS-Klasse
             "flash": flash,

@@ -181,7 +181,79 @@ function agg(ms) {
     t: { r: s("t_rounds"), w: s("t_won"), k: s("t_kills"), d: s("t_deaths") },
     ct: { r: s("ct_rounds"), w: s("ct_won"), k: s("ct_kills"), d: s("ct_deaths") },
     aim: aimAgg(ms),
+    dctx: deathCtxAgg(ms), sess: sessionAgg(ms),
   };
+}
+
+// Kontext der eigenen Tode (ab Datenversion 16, Feld death_ctx): pro Tod [Runde, Sekunden seit eigenem Kill
+// (null = keiner kurz davor), Abstand zum nächsten lebenden Mitspieler in m (-1 = keiner mehr am Leben), getradet]
+const OVERPEEK_S = 3, ALONE_M = 15;   // wie in cs2tracker.py
+function deathCtxAgg(ms) {
+  const nm = ms.filter(m => m.death_ctx);
+  const all = nm.flatMap(m => m.death_ctx);
+  const known = all.filter(x => x[2] != null && x[2] >= 0);
+  const alone = known.filter(x => x[2] > ALONE_M), close = known.filter(x => x[2] <= ALONE_M);
+  const over = all.filter(x => x[1] != null);
+  const tr = xs => xs.filter(x => x[3]).length;
+  return {
+    n: nm.length, deaths: all.length, kills: nm.reduce((a, m) => a + (m.kills || 0), 0),
+    known: known.length, alone: alone.length, aloneTr: tr(alone), close: close.length, closeTr: tr(close),
+    last: all.filter(x => x[2] === -1).length, over: over.length, overTr: tr(over),
+    medDist: median(known.map(x => x[2])),
+  };
+}
+
+// Form im Verlauf eines Abends: Matches mit weniger als SESSION_GAP_H Stunden Abstand gehören zusammen
+const SESSION_GAP_H = 3, LATE_FROM = 3;   // ab dem 3. Match einer Session gilt es als "spät"
+function sessionAgg(ms) {
+  const g = () => ({ n: 0, sum: 0, w: 0 });
+  const res = { sessions: 0, early: g(), late: g(), afterW: g(), afterL: g(), byIdx: [] };
+  const add = (b, m) => { b.n++; b.sum += m.rating || 0; b.w += m.result === "W" ? 1 : 0; };
+  let prev = null, idx = 0;
+  ms.filter(m => m.date).slice().sort((a, b) => a.date < b.date ? -1 : 1).forEach(m => {
+    const tm = new Date(m.date).getTime();
+    const same = prev && tm - new Date(prev.date).getTime() < SESSION_GAP_H * 3600e3;
+    idx = same ? idx + 1 : 1;
+    if (!same) res.sessions++;
+    add(idx >= LATE_FROM ? res.late : res.early, m);
+    const i = Math.min(idx, 4) - 1;
+    res.byIdx[i] = res.byIdx[i] || g();
+    add(res.byIdx[i], m);
+    if (same && prev.result === "W") add(res.afterW, m);
+    if (same && prev.result === "L") add(res.afterL, m);
+    prev = m;
+  });
+  for (const b of [res.early, res.late, res.afterW, res.afterL, ...res.byIdx]) if (b) b.r = b.n ? b.sum / b.n : NaN;
+  return res;
+}
+
+function deathCtxCard(c) {
+  if (!c.deaths) return `<div class="card"><h2>Wie du stirbst</h2><div class="sub">Diese Werte gibt es für Demos, die ab dieser Version eingelesen wurden.</div></div>`;
+  const q = (a, b) => b ? `${a} / ${b} (${pct(a / b)})` : "–";
+  return `<div class="card"><h2>Wie du stirbst</h2>
+    <div class="kv">
+      <div>Allein gestorben (über ${ALONE_M} m vom nächsten Mitspieler)</div><div>${q(c.alone, c.known)}</div>
+      <div>&nbsp;&nbsp;davon getradet</div><div>${q(c.aloneTr, c.alone)}</div>
+      <div>Nah am Team gestorben, davon getradet</div><div>${q(c.closeTr, c.close)}</div>
+      <div>Abstand zum nächsten Mitspieler (Median)</div><div>${isFinite(c.medDist) ? fmt(c.medDist, 0) + " m" : "–"}</div>
+      <div>Als Letzter deines Teams gestorben</div><div>${q(c.last, c.deaths)}</div>
+      <div>Bis ${OVERPEEK_S} s nach eigenem Kill gestorben</div><div>${q(c.over, c.deaths)}</div>
+    </div>
+    <p class="sub" style="margin-top:10px">Gezählt werden deine Tode in ${c.n} Matches. „Allein“ bezieht sich auf Mitspieler, die zu dem Zeitpunkt noch leben.</p></div>`;
+}
+
+function sessionCard(s) {
+  const row = (label, b) => `<div>${label}</div><div>${b && b.n ? `Rating ${fmt(b.r)} · ${b.n} ${b.n === 1 ? "Match" : "Matches"} · ${pct(b.w / b.n)} Siege` : "–"}</div>`;
+  return `<div class="card"><h2>Form am Abend</h2>
+    <div class="kv">
+      ${row("1. Match des Abends", s.byIdx[0])}
+      ${row("2. Match", s.byIdx[1])}
+      ${row("3. Match", s.byIdx[2])}
+      ${row("4. Match und später", s.byIdx[3])}
+      ${row("Nach einem Sieg", s.afterW)}
+      ${row("Nach einer Niederlage", s.afterL)}
+    </div>
+    <p class="sub" style="margin-top:10px">${s.sessions} Abende. Matches mit weniger als ${SESSION_GAP_H} Stunden Abstand zählen zum selben Abend.</p></div>`;
 }
 
 // Opening-Folgen, Trades und Distanz-Duelle gibt es erst ab Datenversion 8.
@@ -549,6 +621,7 @@ function render() {
     </div>
   </section>
   ${weaponDuelCard(a.wd)}
+  <section class="grid2">${deathCtxCard(a.dctx)}${sessionCard(a.sess)}</section>
   </div>
 
   <div class="tab ${curTab === "utility" ? "on" : ""}" data-tab="utility">
@@ -1311,8 +1384,16 @@ function tips(a, recent, before, hasCmp) {
   if (a.kast < 0.7) t.push(`KAST ${pct(a.kast)}: In vielen Runden trägst du nichts bei. Spiel öfter mit dem Team zusammen, damit du getradet wirst und selbst traden kannst.`);
   if (a.adr < 75) t.push(`ADR ${fmt(a.adr, 0)}: Versuch mehr Schaden zu machen, auch mit Granaten. Dein Utility-Schaden liegt bei ${fmt(a.udr, 1)} pro Runde.`);
   if (a.entryK + a.entryD >= 10 && entryRate < 0.45) t.push(`Du verlierst ${pct(1 - entryRate)} deiner Opening-Duelle. Peeke seltener ohne Flash oder überlass das erste Duell einem Teamkollegen und trade.`);
-  const du = a.duel;
-  if (du.deaths >= 20 && du.traded / du.deaths < 0.2) t.push(`Nur ${pct(du.traded / du.deaths)} deiner Tode werden getradet. Du stirbst oft allein: Bleib näher am Team, damit ein Kollege den Gegner direkt nach deinem Tod erwischen kann.`);
+  const du = a.duel, dc = a.dctx;
+  if (dc.known >= 20) {
+    // Genauer als die reine Trade-Quote: Abstand zum nächsten lebenden Mitspieler beim Tod
+    const ar = dc.alone / dc.known;
+    if (ar >= 0.35) t.push(`${pct(ar)} deiner Tode passieren mehr als ${ALONE_M} m vom nächsten Mitspieler entfernt. Davon wirst du nur in ${pct(dc.aloneTr / Math.max(1, dc.alone))} getradet, nah am Team in ${pct(dc.closeTr / Math.max(1, dc.close))}. Spiel näher an einem Mitspieler, damit er den Gegner direkt nach deinem Tod erwischen kann.`);
+  } else if (du.deaths >= 20 && du.traded / du.deaths < 0.2) t.push(`Nur ${pct(du.traded / du.deaths)} deiner Tode werden getradet. Du stirbst oft allein: Bleib näher am Team, damit ein Kollege den Gegner direkt nach deinem Tod erwischen kann.`);
+  if (dc.deaths >= 20 && dc.over / dc.deaths >= 0.15) t.push(`${pct(dc.over / dc.deaths)} deiner Tode (${dc.over}×) passieren bis ${OVERPEEK_S} s nach deinem eigenen Kill. Nach einem Kill nicht direkt nachsetzen: zurück in Deckung, nachladen oder die Position wechseln, der nächste Gegner kennt jetzt deine Position.`);
+  const ss = a.sess;
+  if (ss.early.n >= 5 && ss.late.n >= 5 && ss.early.r - ss.late.r >= 0.1) t.push(`Ab dem ${LATE_FROM}. Match am selben Abend fällt dein Rating von ${fmt(ss.early.r)} auf ${fmt(ss.late.r)} (${ss.late.n} späte Matches). Nach zwei Matches eine längere Pause machen oder für heute aufhören.`);
+  if (ss.afterW.n >= 5 && ss.afterL.n >= 5 && ss.afterW.r - ss.afterL.r >= 0.1) t.push(`Nach einer Niederlage spielst du am selben Abend schwächer (Rating ${fmt(ss.afterL.r)} statt ${fmt(ss.afterW.r)} nach einem Sieg). Nach einer Niederlage kurz Pause machen, bevor du das nächste Match startest.`);
   const far = du.dist[3], near = du.dist[0], rate = b => b[0] / (b[0] + b[1]);
   if (far[0] + far[1] >= 15 && near[0] + near[1] >= 15 && rate(far) < rate(near) - 0.15)
     t.push(`Auf große Distanz (ab 30 m) gewinnst du nur ${pct(rate(far))} der Duelle, auf kurze Distanz ${pct(rate(near))}. Auf Distanz eher tappen statt sprayen, oder solche Winkel mit AWP/Scout bzw. Utility nehmen.`);

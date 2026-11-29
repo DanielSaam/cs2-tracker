@@ -21,6 +21,7 @@ darüber laufen und prüft u. a.:
   abgelaufene und abgebrochene Downloads, anderer Steam-Account
 - die Radar-Karten mit einer künstlichen CS2-Installation (VPK, Übersichtsdatei, LZ4- und ungepacktes Bild):
   Umrechnung, Ebenengrenze, sichtbarer Ausschnitt, Farben im PNG
+- den Kontext deiner Tode gegen die Rohdaten: Nachsetzen nach eigenem Kill, keiner mehr am Leben, Trades
 
 Projektdateien (`config.json`, `cs2stats.db`, `dashboard.html`, `replays/`) werden nicht angefasst.
 Mit `run_tests.py 30` laufen mehr Demos durch (dauert entsprechend länger).

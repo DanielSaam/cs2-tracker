@@ -326,6 +326,31 @@ def download_tests(work: Path) -> None:
         urllib.request.install_opener(None)
 
 
+def death_ctx_checks(p: str, m: dict, demo: dict, start: int) -> None:
+    """Kontext meiner Tode unabhängig aus den Rohdaten: Nachsetzen nach eigenem Kill, keiner mehr am Leben, Trades."""
+    ev = demo["events"]
+    ends = sorted({e["tick"] for e in ev["round_officially_ended"]})
+    rnd = lambda tick: sum(b < tick for b in ends)
+    team = lambda s, tick: demo["players"][s]["team_first"] if tick < demo["half_tick"] else 5 - demo["players"][s]["team_first"]
+    deaths = [d for d in ev["player_death"] if d["tick"] >= start]
+    mine = [d for d in deaths if str(d["user_steamid"]) == ME]
+    kills = [d["tick"] for d in deaths if str(d["attacker_steamid"]) == ME and str(d["user_steamid"]) != ME]
+    ctx = m.get("death_ctx") or []
+    check(len(ctx) == len(mine), p + f"death_ctx hat {len(ctx)} statt {len(mine)} Einträge")
+    exp_over, exp_last = [], []
+    for d in mine:
+        t0, r = d["tick"], rnd(d["tick"])
+        exp_over.append(any(0 < t0 - k <= t.OVERPEEK_S * t.TICKRATE and rnd(k) == r for k in kills))
+        mates = [s for s in demo["players"] if s != ME and team(s, t0) == team(ME, t0)]
+        dead = {str(x["user_steamid"]) for x in deaths if rnd(x["tick"]) == r and x["tick"] <= t0}
+        exp_last.append(all(s in dead for s in mates))
+    check([c[1] is not None for c in ctx] == exp_over, p + "Nachsetzen nach eigenem Kill falsch erkannt")
+    check([c[2] == -1 for c in ctx] == exp_last, p + "'keiner mehr am Leben' falsch erkannt")
+    check(all(c[2] is not None and (c[2] == -1 or c[2] >= 0) for c in ctx), p + "Abstand zum Mitspieler fehlt")
+    check(sum(c[3] for c in ctx) == m["traded_deaths"], p + "getradete Tode in death_ctx passen nicht")
+    check(all(c[1] is None or 0 < c[1] <= t.OVERPEEK_S for c in ctx), p + "Sekunden seit eigenem Kill außerhalb")
+
+
 def match_checks(name: str, m: dict, demo: dict) -> None:
     ev = demo["events"]
     p = f"{name}: "
@@ -333,6 +358,7 @@ def match_checks(name: str, m: dict, demo: dict) -> None:
     start = max(e["tick"] for e in ev["round_announce_match_start"])
     raw_kills = sum(1 for d in ev["player_death"] if str(d["attacker_steamid"]) == ME and d["tick"] >= start)
     raw_deaths = sum(1 for d in ev["player_death"] if str(d["user_steamid"]) == ME and d["tick"] >= start)
+    death_ctx_checks(p, m, demo, start)
     check(m.get("v") == t.DATA_VERSION, p + "falsche Datenversion")
     check(n == len(ev["round_end"]), p + f"Runden {n} statt {len(ev['round_end'])}")
     check(m["kills"] == raw_kills, p + f"Kills {m['kills']} statt {raw_kills} (Warmup oder Rundengrenzen?)")
@@ -411,6 +437,9 @@ def main() -> int:
         for demo in sorted((work / "demos").iterdir()):
             if demo.name in rows:
                 match_checks(demo.name, rows[demo.name], raw(demo))
+        ctx = [c for m in rows.values() for c in m.get("death_ctx") or []]
+        check(any(c[1] is not None for c in ctx) and any(c[2] == -1 for c in ctx) and any(c[2] > 0 for c in ctx)
+              and any(c[3] for c in ctx), "Testdaten decken nicht alle Fälle von death_ctx ab")
         # CS Rating schließt über aufeinanderfolgende Premier-Matches lückenlos an (nachher = vorher im nächsten)
         chain = [m["cs"] for m in sorted(rows.values(), key=lambda m: m["date"]) if m.get("cs") and m["cs"]["type"] == t.RANK_PREMIER]
         check(len(chain) >= 2 and all(a["new"] == b["old"] for a, b in zip(chain, chain[1:])), "CS-Rating-Kette hat Lücken")

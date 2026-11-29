@@ -42,6 +42,16 @@ class DemoParser:
             self.d = json.load(f)
         self._k = None
         self._ids = [(s, int(s), info) for s, info in self.d["players"].items()]
+        # Wie in echten Demos: Wer in der laufenden Runde gestorben ist, hat bis zum Rundenende 0 HP
+        ends = sorted({e["tick"] for e in self.d["events"].get("round_officially_ended", [])})
+        self._dead: dict[str, list[tuple[int, int]]] = {}
+        for e in self.d["events"].get("player_death", []):
+            t = e["tick"]
+            end = next((b for b in ends if b > t), 10 ** 9)
+            self._dead.setdefault(str(e["user_steamid"]), []).append((t, end))
+
+    def _alive(self, s: str, t: int) -> bool:
+        return not any(d <= t < end for d, end in self._dead.get(s, ()))
 
     def _kills(self):
         if self._k is None:
@@ -85,7 +95,7 @@ class DemoParser:
                 cols["X"].append(x)
                 cols["Y"].append(y)
                 cols["Z"].append(rnd.choice([-300, -650]) if nuke else 0)
-                cols["health"].append(100)
+                cols["health"].append(100 if self._alive(s, t) else 0)
                 if "pitch" in want:
                     cols["pitch"].append(rnd.uniform(-4, 6))
                 if "duck_amount" in want:

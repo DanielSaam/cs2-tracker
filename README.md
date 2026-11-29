@@ -92,6 +92,11 @@ Dazu kommen:
   Sichtkontakt heißt: Das Spiel selbst markiert den Gegner als für dich sichtbar.
 - **Bewegung:** Anteil der Schüsse, die du mit mehr als 100 Units/s abfeuerst (fehlendes Counter-Strafing)
 - **Duelle:** Siegquote nach Distanz, nach deiner Waffe (auch je Distanz) und nach der Waffe des Gegners.
+- **Wie du stirbst:** Wie oft du mehr als 15 m vom nächsten lebenden Mitspieler entfernt stirbst (und wie oft du dann
+  getradet wirst), wie oft als Letzter deines Teams und wie oft bis 3 s nach deinem eigenen Kill (nachgesetzt statt
+  zurückgezogen).
+- **Form am Abend:** Rating nach Position des Matches am Abend (Matches mit weniger als 3 Stunden Abstand) und nach
+  einem Sieg oder einer Niederlage. Fällt die Form spät am Abend oder nach Niederlagen deutlich ab, kommt ein Tipp.
   Rundensiege nach eigenem Opening-Kill bzw. -Tod, wie oft deine Tode getradet werden und deine Trade-Kills.
 - **Flashbangs:** Geworfene und wirksame Flashes (Gegner mindestens 1 s geblendet), geblendete Gegner pro Flash,
   Blenddauer, Kills an Geblendeten und wie oft du Teamkollegen oder dich selbst blendest
