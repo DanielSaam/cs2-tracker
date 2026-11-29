@@ -1,0 +1,70 @@
+# CS2 Tracker
+
+Wertet deine CS2-Demos lokal aus und zeigt deine Entwicklung in einem Dashboard.
+Es braucht keinen Account und keine API. Alles bleibt auf deinem PC.
+
+## Einrichtung (einmalig)
+
+1. **Python von python.org** installieren (am besten 3.13). Beim Setup „Add python.exe to PATH“ und den „py launcher“ anhaken.
+   Ein Python aus MSYS2, Cygwin oder ähnlichen Umgebungen funktioniert nicht. `start.bat` ignoriert es.
+2. Diesen Ordner irgendwo ablegen, z. B. `Dokumente\cs2-tracker`.
+3. `start.bat` doppelklicken. Beim ersten Start wird im Ordner eine eigene Python-Umgebung (`.venv`) angelegt
+   und `demoparser2` dort installiert. An deinem System-Python ändert sich nichts.
+
+## Benutzung
+
+1. In CS2 oben auf das TV-Symbol klicken, dann **Deine Matches** öffnen und bei den Matches **Demo herunterladen** wählen.
+   Valve hält Demos nur einige Wochen bereit, also am besten regelmäßig herunterladen.
+2. `start.bat` starten. Neue Demos werden eingelesen, und das Dashboard öffnet sich im Browser.
+
+Die Stats landen in `cs2stats.db`. Du kannst Demos danach löschen, die Werte bleiben gespeichert.
+
+## config.json
+
+| Feld | Bedeutung |
+|---|---|
+| `steamid64` | Deine SteamID64. Beim ersten Lauf wählst du dich aus einer Liste der Spieler aus deinen Demos aus. Neu wählen mit `start.bat --choose-player`. |
+| `auto_detect_cs2_replays` | Sucht den CS2-Replay-Ordner automatisch in deinen Steam-Bibliotheken. |
+| `demo_folders` | Weitere Ordner mit Demos, z. B. FACEIT-Downloads (`.dem.gz` geht auch). Unter Windows mit doppeltem Backslash schreiben: `"D:\\Demos"` |
+| `open_dashboard` | Dashboard nach dem Lauf automatisch öffnen. |
+
+## Befehle
+
+- `start.bat` liest neue Demos ein und baut das Dashboard.
+- `start.bat --rebuild` wertet alle noch vorhandenen Demos neu aus (z. B. nach einem Update des Trackers). Matches, deren Demo du gelöscht hast, bleiben dabei unverändert gespeichert.
+- `start.bat --only-dashboard` baut nur das Dashboard neu.
+- `start.bat --choose-player` wählt neu aus, welcher Spieler du bist.
+- `reset.bat` (oder `start.bat --reset`) leert die Datenbank komplett und liest alle vorhandenen Demos neu ein.
+  Vorher kommt eine Rückfrage. Matches, deren Demo du gelöscht hast, sind danach endgültig weg.
+
+Nach einem Update des Trackers werden ältere Einträge automatisch neu ausgewertet, solange die Demo noch existiert.
+Dafür ist kein Reset nötig.
+
+## Was ausgewertet wird
+
+Kills, Tode und Assists, K/D, Headshot-Quote, ADR (Schaden pro Runde, pro Gegner auf 100 HP gedeckelt),
+KAST, Opening-Duelle, Clutches (1vX), Multikills, Utility-Schaden, Flash-Assists, T-/CT-Seite, Waffen,
+Winrate pro Map und ein Rating nach der HLTV-1.0-Formel (1,00 = Durchschnitt).
+
+Dazu kommen:
+- **Aim:** Treffergenauigkeit, erster Schuss gegen Spray, Kopftreffer, Genauigkeit pro Waffe
+- **Bewegung:** Anteil der Schüsse, die du mit mehr als 100 Units/s abfeuerst (fehlendes Counter-Strafing)
+- **Mitspieler:** Winrate und Rating mit und ohne die Leute, mit denen du oft spielst
+- **Match-Details:** Klick auf ein Match zeigt Rundenverlauf und das Scoreboard beider Teams
+- **Heatmap:** Wo du stirbst, wo deine Killer stehen, wo du Kills machst und wo deine Opfer stehen, getrennt nach Map,
+  Seite und bei Nuke und Vertigo nach Ebene. Den Grundriss der Map zeichnet der Tracker aus den Laufwegen aller Spieler
+  in deinen Demos, es werden also keine Map-Bilder gebraucht.
+- **2D-Replay:** Jede Runde als animierte Draufsicht mit allen Spielern, Blickrichtung, Leben, Kills, Granaten und Bombe.
+  Öffnen über ein Match in der Liste: „2D-Replay“ oder direkt auf eine Runde klicken. Steuerung: Leertaste, Pfeiltasten.
+  Die Replays liegen im Ordner `replays` (ca. 1 MB pro Match) und bleiben erhalten, auch wenn du die Demo löschst.
+  Den Ordner `replays` beim Verschieben des Trackers also mitnehmen.
+- **Highlights:** Deine besten Runden mit Punktzahl: 3K, 4K, Ace (Bonus, wenn schnell hintereinander), gewonnene Clutches
+  und besondere Kills (Noscope, Wallbang, durch Smoke, geblendet, im Sprung, Messer, Zeus). Pro Highlight:
+  „2D-Replay“ springt direkt an die Stelle. „1. Demo laden“ und „2. Zur Stelle“ kopieren die Konsolenbefehle für CS2
+  (`playdemo …` und `demo_gototick …`). Gepackte Demos (.gz/.bz2) kann CS2 nicht direkt abspielen.
+
+**Datum:** Das Spieldatum kommt aus der `.dem.info`-Datei, die CS2 neben jede heruntergeladene Demo legt.
+Lass die Info-Datei also beim Verschieben von Demos dabei. Fehlt sie (z. B. bei FACEIT-Demos), nimmt der Tracker
+das Dateidatum. Solche Matches sind im Dashboard mit „≈“ markiert.
+
+Bei Fehlern hilft `set CS2_DEBUG=1` vor dem Start, dann wird der komplette Fehlertext angezeigt.

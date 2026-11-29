@@ -1,0 +1,11 @@
+# Persönliche Daten und erzeugte Dateien
+config.json
+cs2stats.db
+dashboard.html
+replays/
+tests/demos/
+
+# Python
+.venv/
+__pycache__/
+*.pyc

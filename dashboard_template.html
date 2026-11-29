@@ -1,0 +1,1044 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CS2 Tracker</title>
+<style>
+  :root{
+    --bg:#0f1115; --panel:#171a21; --panel2:#1e222b; --line:#2a2f3a;
+    --text:#e7e9ee; --muted:#8d93a1; --accent:#f0a020; --good:#3fbf7f; --bad:#e5534b; --ct:#5b9bd5; --t:#d9a441;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+  header{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;padding:18px 24px;border-bottom:1px solid var(--line)}
+  h1{margin:0;font-size:20px;letter-spacing:.3px}
+  h1 span{color:var(--accent)}
+  .sub{color:var(--muted);font-size:12px}
+  .filters{display:flex;gap:8px;flex-wrap:wrap}
+  select{background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:7px 10px;font:inherit}
+  main{padding:20px 24px;max-width:1400px;margin:0 auto;display:grid;gap:16px}
+  .tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
+  .tile{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
+  .tile .lbl{color:var(--muted);font-size:12px;text-transform:uppercase;letter-spacing:.6px}
+  .tile .val{font-size:26px;font-weight:650;margin-top:2px;font-variant-numeric:tabular-nums}
+  .tile .delta{font-size:12px;margin-top:2px;font-variant-numeric:tabular-nums}
+  .up{color:var(--good)} .down{color:var(--bad)} .flat{color:var(--muted)}
+  .grid2{display:grid;grid-template-columns:2fr 1fr;gap:16px}
+  .grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}
+  @media(max-width:1000px){.grid2,.grid3{grid-template-columns:1fr}}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px}
+  .card h2{margin:0 0 12px;font-size:14px;font-weight:600;display:flex;justify-content:space-between;align-items:center;gap:8px}
+  .card h2 select{padding:4px 8px;font-size:12px}
+  canvas{width:100%;display:block}
+  table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+  th,td{padding:7px 8px;text-align:right;border-bottom:1px solid var(--line);white-space:nowrap}
+  th{color:var(--muted);font-weight:500;font-size:12px;cursor:pointer;user-select:none}
+  th:first-child,td:first-child,#mt th:nth-child(2),#mt td:nth-child(2){text-align:left}
+  tbody tr:hover{background:var(--panel2)}
+  .scroll{max-height:520px;overflow:auto}
+  .W{color:var(--good);font-weight:600}.L{color:var(--bad);font-weight:600}.D{color:var(--muted);font-weight:600}
+  .bar{height:8px;border-radius:4px;background:var(--accent)}
+  .barrow{display:grid;grid-template-columns:110px 1fr 40px;gap:8px;align-items:center;margin:6px 0}
+  .barrow .n{color:var(--muted);text-align:right;font-variant-numeric:tabular-nums}
+  .kv{display:grid;grid-template-columns:1fr auto;gap:6px 12px}
+  .kv div:nth-child(odd){color:var(--muted)}
+  .kv div:nth-child(even){text-align:right;font-variant-numeric:tabular-nums}
+  .sides{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+  .side{border-radius:10px;padding:12px;background:var(--panel2)}
+  .side h3{margin:0 0 8px;font-size:13px}
+  .tips li{margin:6px 0}
+  .empty{padding:60px;text-align:center;color:var(--muted)}
+  tbody tr.click{cursor:pointer}
+  .me td{color:var(--accent);font-weight:600}
+  .overlay{position:fixed;inset:0;background:rgba(0,0,0,.65);display:none;align-items:flex-start;justify-content:center;padding:40px 16px;overflow:auto;z-index:10}
+  .overlay.open{display:flex}
+  .modal{background:var(--panel);border:1px solid var(--line);border-radius:14px;max-width:1100px;width:100%;padding:20px;display:grid;gap:16px}
+  .modal .top{display:flex;justify-content:space-between;align-items:center;gap:12px}
+  .modal h2{margin:0;font-size:18px}
+  .close{background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:6px 12px;cursor:pointer;font:inherit}
+  .strip{display:flex;flex-wrap:wrap;gap:4px}
+  .rd{width:34px;border-radius:6px;padding:4px 0 3px;text-align:center;font-size:11px;line-height:1.25;background:var(--panel2);border-bottom:3px solid var(--bad)}
+  .rd.w{border-bottom-color:var(--good)}
+  .rd .no{color:var(--muted);font-size:10px}
+  .rd .kk{font-weight:700;font-size:13px}
+  .rd.half{margin-left:10px}
+  .tag{display:inline-block;font-size:10px;padding:0 4px;border-radius:4px;background:#2b3240;color:var(--muted)}
+  .split{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+  @media(max-width:900px){.split{grid-template-columns:1fr}}
+  .modal .tiles{grid-template-columns:repeat(auto-fit,minmax(120px,1fr))}
+  .modal .delta{display:none}
+  .modal .tile .val{font-size:22px}
+  .hm-controls{display:flex;flex-wrap:wrap;gap:8px}
+  .hm-controls select{padding:4px 8px;font-size:12px}
+  .hm-wrap{display:grid;grid-template-columns:minmax(0,1fr) 260px;gap:16px;align-items:start}
+  @media(max-width:900px){.hm-wrap{grid-template-columns:1fr}}
+  #heat{width:100%;max-width:760px;aspect-ratio:1;background:#0b0d11;border-radius:10px;display:block;margin:0 auto}
+  .scale{height:8px;border-radius:4px;background:linear-gradient(90deg,#1e3a8a,#0ea5e9,#22c55e,#facc15,#ef4444)}
+  .rp-top{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:8px}
+  .rp-top select{padding:5px 8px}
+  .rp-clock{font-size:18px;font-weight:650;font-variant-numeric:tabular-nums;margin-left:8px}
+  .rp-bomb{color:var(--bad);font-weight:600;font-variant-numeric:tabular-nums}
+  #rpSlider{width:100%;margin:4px 0 12px;accent-color:var(--accent)}
+  .rp-wrap{display:grid;grid-template-columns:minmax(0,1fr) 250px;gap:16px;align-items:start}
+  @media(max-width:900px){.rp-wrap{grid-template-columns:1fr}}
+  #rpCanvas{width:100%;max-width:820px;aspect-ratio:1;border-radius:10px;display:block;margin:0 auto}
+  .rp-pl{display:grid;grid-template-columns:1fr 70px;gap:8px;align-items:center;font-size:12px;margin:3px 0}
+  .rp-pl span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .rp-pl.me span:first-child{color:#fff;font-weight:700}
+  .rp-pl.dead{opacity:.4;text-decoration:line-through}
+  .hpbar{height:6px;background:#2a2f3a;border-radius:3px;overflow:hidden}
+  .hpbar i{display:block;height:100%}
+  .rp-kill{font-size:12px;margin:4px 0}
+  .rd.click{cursor:pointer}
+  .rd.click:hover{outline:1px solid var(--accent)}
+  .btn{background:var(--accent);color:#111;border:0;border-radius:8px;padding:7px 14px;font:inherit;font-weight:650;cursor:pointer}
+  .hl{display:grid;grid-template-columns:54px minmax(0,1fr) auto;gap:12px;align-items:center;padding:10px 0;border-bottom:1px solid var(--line)}
+  .hl:last-child{border-bottom:0}
+  .hl .pts{font-weight:750;font-size:18px;text-align:center;border-radius:10px;padding:6px 0;background:var(--panel2);font-variant-numeric:tabular-nums}
+  .hl .pts.gold{background:linear-gradient(135deg,#f0a020,#c2410c);color:#111}
+  .hl .pts.silver{background:#3a4150}
+  .hl .ttl{font-weight:650}
+  .hl .meta{color:var(--muted);font-size:12px;margin-top:2px}
+  .hl .acts{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+  .mini{background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:7px;padding:5px 9px;font:inherit;font-size:12px;cursor:pointer;white-space:nowrap}
+  .mini:hover{border-color:var(--accent)}
+  .mini.ok{border-color:var(--good);color:var(--good)}
+  .toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:10px 16px;z-index:20;font-size:13px;display:none}
+  .legend{display:flex;gap:14px;font-size:12px;color:var(--muted);margin-top:6px}
+  .legend i{display:inline-block;width:10px;height:3px;border-radius:2px;margin-right:5px;vertical-align:middle}
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>CS2 <span>Tracker</span> <span id="pname" style="color:var(--text);font-weight:400"></span></h1>
+    <div class="sub" id="meta"></div>
+  </div>
+  <div class="filters">
+    <select id="fMap"></select>
+    <select id="fLast">
+      <option value="0">Alle Matches</option>
+      <option value="50">Letzte 50</option>
+      <option value="20">Letzte 20</option>
+      <option value="10">Letzte 10</option>
+    </select>
+  </div>
+</header>
+<main id="app"></main>
+<div class="overlay" id="overlay"></div>
+
+<script>
+const DATA = /*__DATA__*/null;
+
+const $ = s => document.querySelector(s);
+const fmt = (v, d = 2) => (v == null || isNaN(v)) ? "–" : v.toFixed(d);
+const pct = v => (v == null || isNaN(v)) ? "–" : (v * 100).toFixed(0) + "%";
+const WEAPONS = {usp_silencer:"USP-S",m4a1:"M4A4",m4a1_silencer:"M4A1-S",ak47:"AK-47",awp:"AWP",deagle:"Desert Eagle",glock:"Glock-18",hkp2000:"P2000",p250:"P250",tec9:"Tec-9",fiveseven:"Five-SeveN",cz75a:"CZ75-Auto",elite:"Dual Berettas",revolver:"R8",galilar:"Galil AR",famas:"FAMAS",sg556:"SG 553",aug:"AUG",ssg08:"SSG 08",mac10:"MAC-10",mp9:"MP9",mp7:"MP7",mp5sd:"MP5-SD",ump45:"UMP-45",p90:"P90",bizon:"PP-Bizon",nova:"Nova",xm1014:"XM1014",mag7:"MAG-7",sawedoff:"Sawed-Off",m249:"M249",negev:"Negev",g3sg1:"G3SG1",scar20:"SCAR-20",hegrenade:"HE-Granate",inferno:"Molotov/Brand",knife:"Messer",taser:"Zeus"};
+const wName = w => WEAPONS[w.replace(/^weapon_/, "")] || w;
+const mapName = m => m.replace(/^(de|cs|ar)_/, "").replace(/^./, c => c.toUpperCase());
+
+function agg(ms) {
+  const s = k => ms.reduce((a, m) => a + (m[k] || 0), 0);
+  const r = s("rounds"), k = s("kills"), d = s("deaths");
+  const wins = ms.filter(m => m.result === "W").length;
+  return {
+    n: ms.length, rounds: r, kills: k, deaths: d, assists: s("assists"),
+    winrate: ms.length ? wins / ms.length : NaN,
+    kd: d ? k / d : k, adr: r ? s("damage") / r : NaN, hs: k ? s("hs") / k : NaN,
+    kast: r ? s("kast_rounds") / r : NaN, rating: ms.length ? s("rating") / ms.length : NaN,
+    kpr: r ? k / r : NaN, udr: r ? s("util_damage") / r : NaN,
+    entryK: s("entry_kills"), entryD: s("entry_deaths"),
+    clA: s("clutch_attempts"), clW: s("clutch_won"),
+    fa: s("flash_assists"), k3: s("k3"), k4: s("k4"), k5: s("k5"),
+    t: { r: s("t_rounds"), w: s("t_won"), k: s("t_kills"), d: s("t_deaths") },
+    ct: { r: s("ct_rounds"), w: s("ct_won"), k: s("ct_kills"), d: s("ct_deaths") },
+    aim: aimAgg(ms),
+  };
+}
+
+function aimAgg(ms) {
+  const a = {}, w = {};
+  let n = 0;
+  ms.forEach(m => {
+    if (!m.aim || !m.aim.shots) return;
+    n++;
+    Object.entries(m.aim).forEach(([k, v]) => a[k] = (a[k] || 0) + v);
+    Object.entries(m.aim_weapons || {}).forEach(([k, [sh, h]]) => { w[k] ||= [0, 0]; w[k][0] += sh; w[k][1] += h; });
+  });
+  const q = (x, y) => y ? x / y : NaN;
+  return {
+    n, shots: a.shots || 0,
+    acc: q(a.hits, a.shots), headAcc: q(a.head_hits, a.hits),
+    first: q(a.first_hits, a.first_shots), spray: q((a.hits || 0) - (a.first_hits || 0), (a.shots || 0) - (a.first_shots || 0)),
+    moving: q(a.moving_shots, a.speed_known),
+    movingAcc: q(a.moving_hits, a.moving_shots), standingAcc: q(a.standing_hits, (a.speed_known || 0) - (a.moving_shots || 0)),
+    weapons: Object.entries(w).filter(([, [sh]]) => sh >= 20).sort((x, y) => y[1][0] - x[1][0]).slice(0, 8),
+  };
+}
+
+const perMatch = {
+  rating: { label: "Rating", f: m => m.rating, d: 2 },
+  adr: { label: "ADR", f: m => m.damage / m.rounds, d: 0 },
+  kd: { label: "K/D", f: m => m.deaths ? m.kills / m.deaths : m.kills, d: 2 },
+  hs: { label: "HS %", f: m => m.kills ? m.hs / m.kills * 100 : 0, d: 0 },
+  kast: { label: "KAST %", f: m => m.kast_rounds / m.rounds * 100, d: 0 },
+  kills: { label: "Kills", f: m => m.kills, d: 0 },
+  acc: { label: "Genauigkeit %", f: m => m.aim && m.aim.shots ? m.aim.hits / m.aim.shots * 100 : NaN, d: 0 },
+  moving: { label: "Schüsse in Bewegung %", f: m => m.aim && m.aim.speed_known ? m.aim.moving_shots / m.aim.speed_known * 100 : NaN, d: 0 },
+  first: { label: "Erster Schuss %", f: m => m.aim && m.aim.first_shots ? m.aim.first_hits / m.aim.first_shots * 100 : NaN, d: 0 },
+};
+
+let chartMetric = "rating";
+let sortKey = "date", sortDir = -1;
+
+function filtered() {
+  let ms = DATA.matches.slice();
+  const map = $("#fMap").value;
+  if (map) ms = ms.filter(m => m.map === map);
+  const last = +$("#fLast").value;
+  if (last) ms = ms.slice(-last);
+  return ms;
+}
+
+function tile(label, val, delta, d, unit = "") {
+  let cls = "flat", txt = "± 0";
+  if (delta != null && !isNaN(delta) && +Math.abs(delta).toFixed(d) > 0) {
+    const good = delta > 0;
+    cls = good ? "up" : "down";
+    txt = (delta > 0 ? "▲ " : "▼ ") + Math.abs(delta).toFixed(d) + unit;
+  } else if (delta == null || isNaN(delta)) { txt = ""; }
+  return `<div class="tile"><div class="lbl">${label}</div><div class="val">${val}</div>
+    <div class="delta ${cls}" title="Letzte 10 Matches im Vergleich zu den 10 davor">${txt ? txt + " vs. davor" : "&nbsp;"}</div></div>`;
+}
+
+function render() {
+  const ms = filtered();
+  const app = $("#app");
+  if (!ms.length) { app.innerHTML = `<div class="empty">Keine Matches für diesen Filter.</div>`; return; }
+  const a = agg(ms);
+  const recent = agg(ms.slice(-10)), before = agg(ms.slice(-20, -10));
+  const hasCmp = ms.length >= 20;
+  const dlt = k => hasCmp ? recent[k] - before[k] : null;
+
+  // Map-Tabelle
+  const byMap = {};
+  ms.forEach(m => (byMap[m.map] ||= []).push(m));
+  const mapRows = Object.entries(byMap).map(([k, v]) => ({ map: k, ...agg(v) })).sort((x, y) => y.n - x.n);
+
+  // Waffen
+  const w = {};
+  ms.forEach(m => Object.entries(m.weapons || {}).forEach(([k, v]) => w[k] = (w[k] || 0) + v));
+  const weapons = Object.entries(w).sort((x, y) => y[1] - x[1]).slice(0, 10);
+  const wMax = weapons.length ? weapons[0][1] : 1;
+
+  app.innerHTML = `
+  <section class="tiles">
+    ${tile("Matches", a.n, null)}
+    ${tile("Winrate", pct(a.winrate), hasCmp ? dlt("winrate") * 100 : null, 0, " %-Pkt.")}
+    ${tile("Rating", fmt(a.rating), dlt("rating"), 2)}
+    ${tile("K/D", fmt(a.kd), dlt("kd"), 2)}
+    ${tile("ADR", fmt(a.adr, 0), dlt("adr"), 1)}
+    ${tile("HS %", pct(a.hs), hasCmp ? dlt("hs") * 100 : null, 0, " %-Pkt.")}
+    ${tile("KAST", pct(a.kast), hasCmp ? dlt("kast") * 100 : null, 0, " %-Pkt.")}
+  </section>
+
+  <section class="grid2">
+    <div class="card">
+      <h2>Verlauf
+        <select id="metric">${Object.entries(perMatch).map(([k, v]) =>
+          `<option value="${k}" ${k === chartMetric ? "selected" : ""}>${v.label}</option>`).join("")}</select>
+      </h2>
+      <canvas id="trend" height="260"></canvas>
+      <div class="legend"><span><i style="background:#5d6475"></i>pro Match</span>
+        <span><i style="background:var(--accent)"></i>Schnitt der letzten 10</span></div>
+    </div>
+    <div class="card">
+      <h2>Woran du arbeiten kannst</h2>
+      <ul class="tips">${tips(a, recent, before, hasCmp)}</ul>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Highlights
+      <select id="hlFilter">
+        <option value="all">Alle</option><option value="multi">Multikills</option>
+        <option value="clutch">Clutches</option><option value="special">Besondere Kills</option>
+      </select>
+    </h2>
+    <div id="hlList"></div>
+  </section>
+
+  <section class="grid3">
+    <div class="card">
+      <h2>T- und CT-Seite</h2>
+      <div class="sides">
+        ${sideBox("T", a.t, "var(--t)")}
+        ${sideBox("CT", a.ct, "var(--ct)")}
+      </div>
+    </div>
+    <div class="card">
+      <h2>Duelle und Impact</h2>
+      <div class="kv">
+        <div>Opening-Duelle gewonnen</div><div>${a.entryK} / ${a.entryK + a.entryD} (${pct(a.entryK / (a.entryK + a.entryD))})</div>
+        <div>Clutches gewonnen</div><div>${a.clW} / ${a.clA} (${pct(a.clW / a.clA)})</div>
+        <div>Kills pro Runde</div><div>${fmt(a.kpr)}</div>
+        <div>Utility-Schaden pro Runde</div><div>${fmt(a.udr, 1)}</div>
+        <div>Flash-Assists</div><div>${a.fa}</div>
+        <div>3K / 4K / Ace</div><div>${a.k3} / ${a.k4} / ${a.k5}</div>
+      </div>
+    </div>
+    <div class="card">
+      <h2>Top-Waffen (Kills)</h2>
+      ${weapons.map(([k, v]) => `<div class="barrow"><div>${wName(k)}</div>
+        <div><div class="bar" style="width:${v / wMax * 100}%"></div></div><div class="n">${v}</div></div>`).join("") || "<div class='sub'>Keine Daten</div>"}
+    </div>
+  </section>
+
+  <section class="grid2">
+    <div class="card">
+      <h2>Aim und Technik</h2>
+      ${aimCard(a.aim)}
+    </div>
+    <div class="card">
+      <h2>Mitspieler <span class="sub">ab 2 gemeinsamen Matches</span></h2>
+      ${duoCard(ms)}
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Heatmap
+      <span class="hm-controls">
+        <select id="hmMap"></select>
+        <select id="hmKind">
+          <option value="d">Wo ich sterbe</option>
+          <option value="a">Wo meine Killer stehen</option>
+          <option value="k">Wo ich Kills mache</option>
+          <option value="v">Wo meine Opfer stehen</option>
+        </select>
+        <select id="hmSide"><option value="0">T und CT</option><option value="2">nur T</option><option value="3">nur CT</option></select>
+        <select id="hmLevel"><option value="0">obere Ebene</option><option value="1">untere Ebene</option></select>
+        <select id="hmMode"><option value="heat">Heatmap</option><option value="dots">Punkte</option></select>
+      </span>
+    </h2>
+    <div class="hm-wrap">
+      <canvas id="heat"></canvas>
+      <div>
+        <div class="kv" id="hmInfo"></div>
+        <div id="hmScale"><div style="margin-top:14px" class="sub">Dichte</div>
+        <div class="scale"></div>
+        <div class="legend" style="justify-content:space-between"><span>wenig</span><span>viel</span></div></div>
+        <p class="sub" style="margin-top:14px">Der graue Grundriss entsteht aus den Laufwegen aller Spieler in deinen Demos. Je mehr Demos, desto genauer wird er.
+        Die Heatmap berücksichtigt die Filter oben (Map und Anzahl Matches).</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Maps</h2>
+    <table><thead><tr><th>Map</th><th>Matches</th><th>Winrate</th><th>Rating</th><th>K/D</th><th>ADR</th><th>HS %</th><th>KAST</th></tr></thead>
+    <tbody>${mapRows.map(r => `<tr><td>${mapName(r.map)}</td><td>${r.n}</td><td>${pct(r.winrate)}</td><td>${fmt(r.rating)}</td>
+      <td>${fmt(r.kd)}</td><td>${fmt(r.adr, 0)}</td><td>${pct(r.hs)}</td><td>${pct(r.kast)}</td></tr>`).join("")}</tbody></table>
+  </section>
+
+  <section class="card">
+    <h2>Matches <span class="sub">Klick auf ein Match für Details · ≈ = nur Dateidatum bekannt</span></h2>
+    <div class="scroll"><table id="mt"><thead><tr>
+      ${[["date", "Datum"], ["map", "Map"], ["score", "Ergebnis"], ["kills", "K"], ["deaths", "D"], ["assists", "A"],
+         ["adr", "ADR"], ["hsp", "HS %"], ["kastp", "KAST"], ["rating", "Rating"]]
+        .map(([k, l]) => `<th data-k="${k}">${l}${sortKey === k ? (sortDir > 0 ? " ▲" : " ▼") : ""}</th>`).join("")}
+    </tr></thead><tbody>${matchRows(ms)}</tbody></table></div>
+  </section>`;
+
+  $("#metric").onchange = e => { chartMetric = e.target.value; drawTrend(ms); };
+  document.querySelectorAll("#mt th").forEach(th => th.onclick = () => {
+    const k = th.dataset.k; sortDir = sortKey === k ? -sortDir : -1; sortKey = k; render();
+  });
+  document.querySelectorAll("#mt tbody tr").forEach(tr => tr.onclick = () => openMatch(tr.dataset.file));
+  setupHeatmap(ms);
+  renderHighlights(ms);
+  drawTrend(ms);
+}
+
+function aimCard(x) {
+  if (!x.n) return `<div class="sub">Noch keine Schussdaten. Die gibt es für alle Demos, die mit dieser Tracker-Version eingelesen wurden.</div>`;
+  return `<div class="split"><div class="kv">
+      <div>Treffergenauigkeit</div><div>${pct(x.acc)}</div>
+      <div>Erster Schuss</div><div>${pct(x.first)}</div>
+      <div>Spray und Folgeschüsse</div><div>${pct(x.spray)}</div>
+      <div>Davon Kopftreffer</div><div>${pct(x.headAcc)}</div>
+      <div>Schüsse in Bewegung</div><div class="${x.moving > 0.25 ? "down" : x.moving < 0.15 ? "up" : ""}">${pct(x.moving)}</div>
+      <div>Genauigkeit im Stehen</div><div>${pct(x.standingAcc)}</div>
+      <div>Genauigkeit in Bewegung</div><div>${pct(x.movingAcc)}</div>
+      <div>Schüsse ausgewertet</div><div>${x.shots} in ${x.n} Matches</div>
+    </div>
+    <div>${x.weapons.length ? `<table><thead><tr><th>Waffe</th><th>Schüsse</th><th>Genauigkeit</th></tr></thead><tbody>
+      ${x.weapons.map(([w, [sh, h]]) => `<tr><td>${wName(w)}</td><td>${sh}</td><td>${pct(h / sh)}</td></tr>`).join("")}
+      </tbody></table>` : `<div class="sub">Zu wenige Schüsse pro Waffe.</div>`}</div></div>
+    <div class="sub" style="margin-top:10px">„In Bewegung“ heißt: schneller als 100 Units/s beim Schuss. Schrotflinten, Messer und Granaten zählen nicht mit.</div>`;
+}
+
+function duoCard(ms) {
+  const v2 = ms.filter(m => m.scoreboard);
+  if (!v2.length) return `<div class="sub">Noch keine Daten. Die gibt es für alle Demos, die mit dieser Tracker-Version eingelesen wurden.</div>`;
+  const mates = {};
+  v2.forEach(m => m.scoreboard.filter(p => p.mate && p.id !== DATA.steamid).forEach(p => {
+    const e = mates[p.id] ||= { name: p.name, ms: [], their: 0 };
+    e.name = p.name; e.ms.push(m); e.their += p.rating;
+  }));
+  const rows = Object.entries(mates).filter(([, e]) => e.ms.length >= 2).map(([id, e]) => {
+    const withM = new Set(e.ms), without = v2.filter(m => !withM.has(m));
+    const avg = arr => arr.length ? arr.reduce((a, m) => a + m.rating, 0) / arr.length : NaN;
+    return { name: e.name, n: e.ms.length, wr: e.ms.filter(m => m.result === "W").length / e.ms.length,
+             mine: avg(e.ms), mineWithout: avg(without), theirs: e.their / e.ms.length };
+  }).sort((x, y) => y.n - x.n).slice(0, 10);
+  if (!rows.length) return `<div class="sub">Du hast mit noch niemandem 2 oder mehr Matches zusammen gespielt.</div>`;
+  return `<table><thead><tr><th>Mitspieler</th><th>Matches</th><th>Winrate</th><th>Sein Rating</th><th>Dein Rating mit ihm</th><th>ohne ihn</th></tr></thead><tbody>
+    ${rows.map(r => `<tr><td>${esc(r.name)}</td><td>${r.n}</td><td>${pct(r.wr)}</td><td>${fmt(r.theirs)}</td>
+      <td class="${r.mine > r.mineWithout ? "up" : r.mine < r.mineWithout ? "down" : ""}">${fmt(r.mine)}</td><td>${fmt(r.mineWithout)}</td></tr>`).join("")}
+  </tbody></table>`;
+}
+
+const showDate = m => m.date_src === "match" ? m.date.replace("T", " ")
+  : `<span title="Kein Spieldatum gefunden, das ist das Datum der Datei (meist der Download)">≈ ${m.date.replace("T", " ")}</span>`;
+const esc = t => String(t).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+function openMatch(file) {
+  const m = DATA.matches.find(x => x.file === file);
+  if (!m) return;
+  const box = $("#overlay");
+  const head = `<div class="top"><div><h2>${mapName(m.map)} <span class="${m.result}">${m.rounds_won}:${m.rounds_lost}</span></h2>
+      <div class="sub">${showDate(m)} · ${esc(m.file)}</div></div><button class="close" id="close">Schließen ✕</button></div>`;
+  const mine = `<div class="tiles">
+      ${tile("Rating", fmt(m.rating), null)}${tile("K / D / A", `${m.kills} / ${m.deaths} / ${m.assists}`, null)}
+      ${tile("ADR", fmt(m.damage / m.rounds, 0), null)}${tile("HS %", pct(m.kills ? m.hs / m.kills : NaN), null)}
+      ${tile("KAST", pct(m.kast_rounds / m.rounds), null)}
+      ${m.aim && m.aim.shots ? tile("Genauigkeit", pct(m.aim.hits / m.aim.shots), null) + tile("In Bewegung", pct(m.aim.moving_shots / m.aim.speed_known), null) : ""}
+    </div>`;
+  let body;
+  if (!m.rounds_detail) {
+    body = `<div class="card sub">Für dieses Match gibt es keine Runden- und Scoreboard-Daten, weil es mit einer älteren Tracker-Version eingelesen wurde
+      und die Demo nicht mehr vorhanden ist.</div>`;
+  } else {
+    const half = m.rounds_detail.findIndex((r, i) => i > 0 && r.s !== m.rounds_detail[i - 1].s);
+    const strip = m.rounds_detail.map((r, i) => `<div class="rd ${r.w ? "w" : ""} ${i === half ? "half" : ""} ${m.replay ? "click" : ""}" data-r="${i}"
+        title="Runde ${i + 1} (${r.s}) · ${r.w ? "gewonnen" : "verloren"} · ${r.k} Kills · ${r.dmg} Schaden${r.d ? " · gestorben" : ""}${r.e === 1 ? " · Opening-Kill" : r.e === -1 ? " · Opening-Tod" : ""}${r.c ? " · Clutch " + r.c : ""}">
+        <div class="no">${i + 1}</div><div class="kk">${r.k || "·"}</div><div>${r.d ? "✝" : "♥"}</div>
+        ${r.c ? `<span class="tag">${r.c}</span>` : r.e ? `<span class="tag">${r.e > 0 ? "OK" : "OT"}</span>` : ""}</div>`).join("");
+    const sbTable = (title, list) => `<div><h2>${title}</h2><table><thead><tr><th>Spieler</th><th>K</th><th>D</th><th>A</th><th>ADR</th><th>HS %</th><th>Rating</th></tr></thead><tbody>
+      ${list.map(p => `<tr class="${p.id === DATA.steamid ? "me" : ""}"><td>${esc(p.name)}</td><td>${p.k}</td><td>${p.d}</td><td>${p.a}</td>
+        <td>${fmt(p.adr, 0)}</td><td>${pct(p.k ? p.hs / p.k : NaN)}</td><td>${fmt(p.rating)}</td></tr>`).join("")}</tbody></table></div>`;
+    body = `<div class="card"><h2>Runden <span class="sub">Zahl = deine Kills · ♥ überlebt · ✝ gestorben · OK/OT = Opening-Kill/-Tod${m.replay ? " · Klick auf eine Runde startet das Replay" : ""}</span>
+        ${m.replay ? `<button class="btn" id="rpOpen">▶ 2D-Replay</button>` : ""}</h2><div class="strip">${strip}</div></div>
+      ${m.highlights && m.highlights.length ? `<div class="card"><h2>Highlights in diesem Match</h2>${m.highlights.map(h => hlRow(m, h, false)).join("")}</div>` : ""}
+      <div class="card split">${sbTable("Dein Team", m.scoreboard.filter(p => p.mate))}${sbTable("Gegner", m.scoreboard.filter(p => !p.mate))}</div>`;
+  }
+  box.innerHTML = `<div class="modal">${head}${mine}${body}</div>`;
+  box.classList.add("open");
+  $("#close").onclick = closeMatch;
+  bindHighlightButtons(box);
+  if (m.replay) {
+    $("#rpOpen").onclick = () => openReplay(m, 0);
+    box.querySelectorAll(".rd.click").forEach(el => el.onclick = () => openReplay(m, +el.dataset.r));
+  }
+}
+function closeMatch() { stopReplay(); $("#overlay").classList.remove("open"); window.onresize = () => render(); }
+
+let hmState = { map: "", kind: "d", side: "0", level: "0", mode: "heat" };
+
+function setupHeatmap(ms) {
+  const counts = {};
+  ms.forEach(m => { if (m.positions) counts[m.map] = (counts[m.map] || 0) + 1; });
+  const maps = Object.keys(counts).sort((a, b) => counts[b] - counts[a]);
+  const sel = $("#hmMap");
+  if (!maps.length) {
+    sel.innerHTML = `<option>keine Daten</option>`;
+    $("#hmInfo").innerHTML = `<div>Noch keine Positionsdaten.</div><div></div>`;
+    const c = $("#heat"), g = c.getContext("2d"); c.width = c.height = 600;
+    g.fillStyle = "#8d93a1"; g.font = "14px system-ui";
+    g.fillText("Positionsdaten gibt es für Demos, die ab dieser Version eingelesen wurden.", 30, 300);
+    return;
+  }
+  const globalMap = $("#fMap").value;
+  if (globalMap && counts[globalMap]) hmState.map = globalMap;
+  if (!counts[hmState.map]) hmState.map = maps[0];
+  sel.innerHTML = maps.map(m => `<option value="${m}" ${m === hmState.map ? "selected" : ""}>${mapName(m)} (${counts[m]})</option>`).join("");
+  for (const k of ["kind", "side", "level", "mode"]) $("#hm" + k[0].toUpperCase() + k.slice(1)).value = hmState[k];
+  const upd = () => {
+    hmState = { map: sel.value, kind: $("#hmKind").value, side: $("#hmSide").value, level: $("#hmLevel").value, mode: $("#hmMode").value };
+    drawHeatmap(ms);
+  };
+  ["#hmMap", "#hmKind", "#hmSide", "#hmLevel", "#hmMode"].forEach(id => $(id).onchange = upd);
+  drawHeatmap(ms);
+}
+
+const HEAT_PALETTE = (() => {
+  const c = document.createElement("canvas"); c.width = 256; c.height = 1;
+  const g = c.getContext("2d"), gr = g.createLinearGradient(0, 0, 256, 0);
+  [[0, "#1e3a8a"], [0.25, "#0ea5e9"], [0.5, "#22c55e"], [0.75, "#facc15"], [1, "#ef4444"]].forEach(([o, col]) => gr.addColorStop(o, col));
+  g.fillStyle = gr; g.fillRect(0, 0, 256, 1);
+  return g.getImageData(0, 0, 256, 1).data;
+})();
+
+function drawHeatmap(ms) {
+  const { map, kind, side, level, mode } = hmState;
+  const hasLevels = DATA.levels && DATA.levels[map];
+  $("#hmLevel").style.display = hasLevels ? "" : "none";
+  const lvl = hasLevels ? +level : 0;
+  $("#hmScale").style.display = mode === "heat" ? "" : "none";
+  const pts = [];
+  let matchesUsed = 0;
+  ms.filter(m => m.map === map && m.positions).forEach(m => {
+    matchesUsed++;
+    (m.positions[kind] || []).forEach(p => {
+      if ((side === "0" || p[3] === +side) && p[2] === lvl) pts.push(p);
+    });
+  });
+  const cells = ((DATA.walk || {})[map] || []).filter(c => c[2] === lvl);
+  const cs = DATA.walk_cell || 24;
+
+  // Ausschnitt bestimmen: Grundriss, sonst Punkte
+  let xs = [], ys = [];
+  if (cells.length) {
+    const minCount = cells.length > 400 ? 2 : 1;
+    cells.forEach(c => { if (c[3] >= minCount) { xs.push(c[0] * cs, (c[0] + 1) * cs); ys.push(c[1] * cs, (c[1] + 1) * cs); } });
+  }
+  if (!xs.length) pts.forEach(p => { xs.push(p[0]); ys.push(p[1]); });
+  const cv = $("#heat"), size = Math.round(Math.min(cv.clientWidth || 600, 760) * (window.devicePixelRatio || 1));
+  cv.width = cv.height = size;
+  const g = cv.getContext("2d");
+  g.clearRect(0, 0, size, size);
+  if (!xs.length) {
+    g.fillStyle = "#8d93a1"; g.font = `${Math.round(size / 40)}px system-ui`;
+    g.fillText("Keine Daten für diese Auswahl.", size * 0.05, size * 0.5);
+    $("#hmInfo").innerHTML = "";
+    return;
+  }
+  const ext = arr => arr.reduce(([lo, hi], v) => [v < lo ? v : lo, v > hi ? v : hi], [Infinity, -Infinity]);
+  const [minX, maxX] = ext(xs), [minY, maxY] = ext(ys);
+  const span = Math.max(maxX - minX, maxY - minY) * 1.06;
+  const cx = (minX + maxX) / 2, cy = (minY + maxY) / 2;
+  const sx = x => (x - (cx - span / 2)) / span * size;
+  const sy = y => size - (y - (cy - span / 2)) / span * size;   // Welt-Y zeigt nach oben
+
+  // Grundriss
+  if (cells.length) {
+    const maxC = cells.reduce((m, c) => c[3] > m ? c[3] : m, 1);
+    const px = cs / span * size + 0.6;
+    cells.forEach(c => {
+      const t = Math.log(1 + c[3]) / Math.log(1 + maxC);
+      g.fillStyle = `rgba(120,130,150,${0.18 + 0.5 * t})`;
+      g.fillRect(sx(c[0] * cs), sy((c[1] + 1) * cs), px, px);
+    });
+  }
+
+  if (mode === "heat" && pts.length) {
+    const off = document.createElement("canvas"); off.width = off.height = size;
+    const o = off.getContext("2d");
+    const r = size * 0.028, a = Math.min(0.5, Math.max(0.08, 6 / Math.sqrt(pts.length)));
+    pts.forEach(p => {
+      const x = sx(p[0]), y = sy(p[1]);
+      const gr = o.createRadialGradient(x, y, 0, x, y, r);
+      gr.addColorStop(0, `rgba(0,0,0,${a})`); gr.addColorStop(1, "rgba(0,0,0,0)");
+      o.fillStyle = gr; o.fillRect(x - r, y - r, 2 * r, 2 * r);
+    });
+    const img = o.getImageData(0, 0, size, size), d = img.data;
+    let maxA = 0;
+    for (let i = 3; i < d.length; i += 4) if (d[i] > maxA) maxA = d[i];
+    for (let i = 0; i < d.length; i += 4) {
+      const al = d[i + 3];
+      if (!al) continue;
+      const idx = Math.min(255, Math.round(al / maxA * 255)) * 4;
+      d[i] = HEAT_PALETTE[idx]; d[i + 1] = HEAT_PALETTE[idx + 1]; d[i + 2] = HEAT_PALETTE[idx + 2];
+      d[i + 3] = Math.min(235, 70 + al / maxA * 200);
+    }
+    o.putImageData(img, 0, 0);
+    g.drawImage(off, 0, 0);
+  } else {
+    const r = Math.max(3, size / 150);
+    pts.forEach(p => {
+      g.beginPath(); g.arc(sx(p[0]), sy(p[1]), r, 0, 7);
+      g.fillStyle = p[3] === 2 ? "rgba(217,164,65,.9)" : "rgba(91,155,213,.9)"; g.fill();
+      g.lineWidth = 1; g.strokeStyle = "rgba(0,0,0,.6)"; g.stroke();
+    });
+  }
+
+  const labels = { d: "Tode", a: "Killer-Positionen", k: "Kills", v: "Opfer-Positionen" };
+  const t = pts.filter(p => p[3] === 2).length;
+  $("#hmInfo").innerHTML = `<div>Map</div><div>${mapName(map)}${hasLevels ? (lvl ? " (unten)" : " (oben)") : ""}</div>
+    <div>${labels[kind]}</div><div>${pts.length}</div>
+    <div>davon auf T</div><div>${t}</div><div>davon auf CT</div><div>${pts.length - t}</div>
+    <div>Matches</div><div>${matchesUsed}</div>
+    ${mode === "dots" ? `<div><span style="color:var(--t)">●</span> T · <span style="color:var(--ct)">●</span> CT</div><div></div>` : ""}`;
+}
+
+// ------------------------------------------------------------------ 2D-Replay
+let RP = null;   // aktueller Replay-Zustand
+
+function replayId(m) { return m.replay.split("/").pop().replace(/\.js$/, ""); }
+
+function openReplay(m, roundIdx, startTick) {
+  const box = $("#overlay");
+  box.innerHTML = `<div class="modal"><div class="top"><div><h2>Replay · ${mapName(m.map)} <span class="${m.result}">${m.rounds_won}:${m.rounds_lost}</span></h2>
+    <div class="sub">${showDate(m)}</div></div>
+    <div style="display:flex;gap:8px"><button class="close" id="rpBack">← Match</button><button class="close" id="close">Schließen ✕</button></div></div>
+    <div id="rpBody" class="sub">Lade Replay ...</div></div>`;
+  box.classList.add("open");
+  $("#close").onclick = closeMatch;
+  $("#rpBack").onclick = () => { stopReplay(); openMatch(m.file); };
+  const rid = replayId(m);
+  const go = () => startReplay(m, window.__replays[rid], roundIdx || 0, startTick);
+  if (window.__replays && window.__replays[rid]) return go();
+  const sc = document.createElement("script");
+  sc.src = m.replay;
+  sc.onload = () => (window.__replays && window.__replays[rid]) ? go() : replayError();
+  sc.onerror = replayError;
+  document.body.appendChild(sc);
+}
+
+function replayError() {
+  const b = $("#rpBody");
+  if (b) b.innerHTML = `Die Replay-Datei wurde nicht gefunden. Sie liegt im Ordner <code>replays</code> neben dem Dashboard.
+    Starte <code>start.bat</code> erneut, um sie neu zu erzeugen (dafür muss die Demo noch da sein).`;
+}
+
+function stopReplay() { if (RP) { RP.alive = false; RP = null; } }
+
+function startReplay(m, data, roundIdx, startTick) {
+  stopReplay();
+  const rounds = data.rounds;
+  const me = data.players.findIndex(p => p.me);
+  const lvlSel = data.levels ? `<select id="rpLevel"><option value="0">obere Ebene</option><option value="1">untere Ebene</option></select>` : "";
+  $("#rpBody").className = "";
+  $("#rpBody").innerHTML = `
+    <div class="rp-top">
+      <select id="rpRound">${rounds.map((r, i) => {
+        const side = me >= 0 ? (r.teams[me] === 2 ? "T" : "CT") : "";
+        const won = me >= 0 && r.win === r.teams[me];
+        return `<option value="${i}">Runde ${i + 1} · ${side} · ${won ? "gewonnen" : "verloren"}</option>`;
+      }).join("")}</select>
+      ${lvlSel}
+      <button class="close" id="rpPrev" title="vorherige Runde">⏮</button>
+      <button class="close" id="rpPlay" style="min-width:90px">▶ Play</button>
+      <button class="close" id="rpNext" title="nächste Runde">⏭</button>
+      <select id="rpSpeed"><option value="0.5">0,5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option><option value="8">8×</option></select>
+      <span id="rpClock" class="rp-clock">0:00</span>
+      <span id="rpBomb" class="rp-bomb"></span>
+    </div>
+    <input type="range" id="rpSlider" min="0" max="1000" value="0" step="1">
+    <div class="rp-wrap">
+      <canvas id="rpCanvas"></canvas>
+      <div class="rp-side">
+        <div id="rpTeams"></div>
+        <h3 class="sub" style="margin:14px 0 6px">Killfeed</h3>
+        <div id="rpFeed"></div>
+        <p class="sub" style="margin-top:14px">Leertaste: Play/Pause · ← →: 5 Sekunden · ↑ ↓: Runde wechseln</p>
+      </div>
+    </div>`;
+
+  RP = { m, data, me, r: roundIdx, tick: 0, playing: false, speed: 1, lvl: 0, alive: true, last: 0, base: null };
+  const setRound = i => {
+    RP.r = Math.max(0, Math.min(rounds.length - 1, i));
+    $("#rpRound").value = RP.r;
+    RP.tick = rounds[RP.r].s;
+    if (data.levels && me >= 0) {   // Ebene des eigenen Spielers zum Start wählen
+      const f = rounds[RP.r].frames[0] || [], l = f[me * data.stride + 4];
+      if (l != null) { RP.lvl = l; $("#rpLevel").value = l; RP.base = null; }
+    }
+    drawReplay();
+  };
+  $("#rpRound").onchange = e => setRound(+e.target.value);
+  $("#rpPrev").onclick = () => setRound(RP.r - 1);
+  $("#rpNext").onclick = () => setRound(RP.r + 1);
+  $("#rpPlay").onclick = () => togglePlay();
+  $("#rpSpeed").onchange = e => RP.speed = +e.target.value;
+  if (data.levels) $("#rpLevel").onchange = e => { RP.lvl = +e.target.value; RP.base = null; drawReplay(); };
+  $("#rpSlider").oninput = e => {
+    const R = rounds[RP.r];
+    RP.tick = R.s + (R.e - R.s) * (+e.target.value / 1000);
+    drawReplay();
+  };
+  RP.keys = e => {
+    if (!RP || !$("#rpCanvas")) return;
+    if (e.key === " ") { e.preventDefault(); togglePlay(); }
+    else if (e.key === "ArrowRight") { RP.tick += 5 * data.tickrate; drawReplay(); }
+    else if (e.key === "ArrowLeft") { RP.tick -= 5 * data.tickrate; drawReplay(); }
+    else if (e.key === "ArrowDown") { e.preventDefault(); setRound(RP.r + 1); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); setRound(RP.r - 1); }
+  };
+  document.addEventListener("keydown", RP.keys);
+  const state = RP;
+  const loop = ts => {
+    if (!state.alive || !$("#rpCanvas")) { document.removeEventListener("keydown", state.keys); return; }
+    if (state.playing) {
+      const dt = state.last ? (ts - state.last) / 1000 : 0;
+      state.tick += dt * data.tickrate * state.speed;
+      const R = rounds[state.r];
+      if (state.tick >= R.e) { state.tick = R.e; togglePlay(false); }
+      drawReplay();
+    }
+    state.last = ts;
+    requestAnimationFrame(loop);
+  };
+  requestAnimationFrame(loop);
+  setRound(roundIdx || 0);
+  if (startTick) { RP.tick = startTick; drawReplay(); togglePlay(true); }
+  window.onresize = () => { if (RP) { RP.base = null; drawReplay(); } else render(); };
+}
+
+function togglePlay(force) {
+  if (!RP) return;
+  const R = RP.data.rounds[RP.r];
+  RP.playing = force === undefined ? !RP.playing : force;
+  if (RP.playing && RP.tick >= R.e) RP.tick = R.s;
+  RP.last = 0;
+  $("#rpPlay").textContent = RP.playing ? "❚❚ Pause" : "▶ Play";
+}
+
+// Kartenausschnitt + Grundriss (gecacht), gemeinsamer Maßstab für alle Ebenen
+function replayView(data, lvl, size) {
+  const cs = DATA.walk_cell || 24;
+  const allCells = (DATA.walk || {})[data.map] || [];
+  let xs = [], ys = [];
+  const minCount = allCells.length > 400 ? 2 : 1;
+  allCells.forEach(c => { if (c[3] >= minCount) { xs.push(c[0] * cs, (c[0] + 1) * cs); ys.push(c[1] * cs, (c[1] + 1) * cs); } });
+  if (!xs.length) {  // Fallback: Positionen aus dem Replay
+    data.rounds.forEach(R => R.frames.forEach((f, i) => {
+      if (i % 4) return;
+      for (let k = 0; k < f.length; k += data.stride) if (f[k] != null) { xs.push(f[k]); ys.push(f[k + 1]); }
+    }));
+  }
+  const ext = arr => arr.reduce(([lo, hi], v) => [v < lo ? v : lo, v > hi ? v : hi], [Infinity, -Infinity]);
+  const [minX, maxX] = ext(xs), [minY, maxY] = ext(ys);
+  const span = Math.max(maxX - minX, maxY - minY, 1) * 1.06;
+  const cx = (minX + maxX) / 2, cy = (minY + maxY) / 2;
+  const sx = x => (x - (cx - span / 2)) / span * size;
+  const sy = y => size - (y - (cy - span / 2)) / span * size;
+  const base = document.createElement("canvas"); base.width = base.height = size;
+  const g = base.getContext("2d");
+  g.fillStyle = "#0b0d11"; g.fillRect(0, 0, size, size);
+  const cells = allCells.filter(c => c[2] === lvl);
+  if (cells.length) {
+    const maxC = cells.reduce((mm, c) => c[3] > mm ? c[3] : mm, 1);
+    const px = cs / span * size + 0.6;
+    cells.forEach(c => {
+      const t = Math.log(1 + c[3]) / Math.log(1 + maxC);
+      g.fillStyle = `rgba(120,130,150,${0.2 + 0.45 * t})`;
+      g.fillRect(sx(c[0] * cs), sy((c[1] + 1) * cs), px, px);
+    });
+  }
+  return { sx, sy, base, unit: size / span, size, lvl };
+}
+
+function drawReplay() {
+  if (!RP || !$("#rpCanvas")) return;
+  const { data } = RP, R = data.rounds[RP.r], st = data.stride, tr = data.tickrate;
+  RP.tick = Math.max(R.s, Math.min(R.e, RP.tick));
+  const cv = $("#rpCanvas"), dpr = window.devicePixelRatio || 1;
+  const size = Math.round(Math.min(cv.clientWidth || 640, 820) * dpr);
+  if (!RP.base || RP.base.size !== size || RP.base.lvl !== RP.lvl) RP.base = replayView(data, RP.lvl, size);
+  const V = RP.base;
+  cv.width = cv.height = size;
+  const g = cv.getContext("2d");
+  g.drawImage(V.base, 0, 0);
+
+  const t = RP.tick;
+  const fi = (t - R.s) / data.step, i0 = Math.max(0, Math.min(R.frames.length - 1, Math.floor(fi)));
+  const i1 = Math.min(R.frames.length - 1, i0 + 1), a = Math.max(0, Math.min(1, fi - i0));
+  const F0 = R.frames[i0] || [], F1 = R.frames[i1] || [];
+  const posAt = (p, frameIdx) => {   // Position eines Spielers zu einem Bild
+    const f = R.frames[Math.max(0, Math.min(R.frames.length - 1, frameIdx))] || [];
+    return f[p * st] == null ? null : [f[p * st], f[p * st + 1]];
+  };
+  const dead = new Map();  // Spieler -> Todes-Tick
+  R.kills.forEach(k => { if (k.t <= t && k.v >= 0) dead.set(k.v, k.t); });
+  const levelOf = (p, F) => st === 5 ? F[p * st + 4] : 0;
+  const dim = l => (st === 5 && l !== RP.lvl) ? 0.28 : 1;
+
+  // Granaten
+  R.nades.forEach(n => {
+    if (n.t > t || t > n.e) return;
+    const x = V.sx(n.x), y = V.sy(n.y), age = (t - n.t) / tr;
+    g.globalAlpha = dim(n.l);
+    if (n.k === "smoke") {
+      const rr = 144 * V.unit * Math.min(1, age / 1.2);
+      g.fillStyle = "rgba(190,195,205,.55)"; g.beginPath(); g.arc(x, y, rr, 0, 7); g.fill();
+      g.strokeStyle = "rgba(230,235,240,.7)"; g.lineWidth = 1.5 * dpr; g.stroke();
+    } else if (n.k === "fire") {
+      g.fillStyle = "rgba(255,120,30,.38)"; g.beginPath(); g.arc(x, y, 110 * V.unit, 0, 7); g.fill();
+      g.strokeStyle = "rgba(255,170,60,.8)"; g.lineWidth = 1.5 * dpr; g.stroke();
+    } else if (n.k === "flash") {
+      const k = 1 - age / 0.5;
+      g.fillStyle = `rgba(255,255,255,${0.7 * k})`; g.beginPath(); g.arc(x, y, (60 + 160 * (1 - k)) * V.unit, 0, 7); g.fill();
+    } else if (n.k === "he") {
+      const k = 1 - age / 0.5;
+      g.strokeStyle = `rgba(239,68,68,${k})`; g.lineWidth = 3 * dpr; g.beginPath(); g.arc(x, y, (80 + 270 * (1 - k)) * V.unit, 0, 7); g.stroke();
+    } else if (n.k === "decoy") {
+      g.fillStyle = "rgba(200,200,120,.6)"; g.beginPath(); g.arc(x, y, 4 * dpr, 0, 7); g.fill();
+    }
+    g.globalAlpha = 1;
+  });
+
+  // Bombe
+  let bombTxt = "";
+  const plant = R.bomb.find(b => b.k === "plant" && b.t <= t);
+  if (plant) {
+    const over = R.bomb.find(b => b.k !== "plant" && b.t >= plant.t && b.t <= t);
+    if (plant.x != null) {
+      const x = V.sx(plant.x), y = V.sy(plant.y), pulse = 0.5 + 0.5 * Math.sin(t / 8);
+      g.globalAlpha = dim(plant.l);
+      g.fillStyle = over && over.k === "defuse" ? "#5b9bd5" : `rgba(239,68,68,${0.6 + 0.4 * pulse})`;
+      g.fillRect(x - 6 * dpr, y - 6 * dpr, 12 * dpr, 12 * dpr);
+      g.strokeStyle = "#000"; g.lineWidth = dpr; g.strokeRect(x - 6 * dpr, y - 6 * dpr, 12 * dpr, 12 * dpr);
+      g.globalAlpha = 1;
+    }
+    if (!over) bombTxt = `💣 ${Math.max(0, 40 - (t - plant.t) / tr).toFixed(1)} s`;
+    else bombTxt = over.k === "defuse" ? "✔ entschärft" : "💥 explodiert";
+  }
+
+  // Kill-Linien (1 Sekunde sichtbar)
+  R.kills.forEach(k => {
+    if (k.t > t || t - k.t > tr || k.a < 0 || k.v < 0) return;
+    const fk = Math.round((k.t - R.s) / data.step), pa = posAt(k.a, fk), pv = posAt(k.v, fk);
+    if (!pa || !pv) return;
+    g.strokeStyle = `rgba(255,255,255,${1 - (t - k.t) / tr})`; g.lineWidth = 1.5 * dpr;
+    g.setLineDash([5 * dpr, 4 * dpr]); g.beginPath(); g.moveTo(V.sx(pa[0]), V.sy(pa[1])); g.lineTo(V.sx(pv[0]), V.sy(pv[1])); g.stroke(); g.setLineDash([]);
+  });
+
+  // Spieler
+  const rr = 7 * dpr, hpNow = [];
+  data.players.forEach((pl, p) => {
+    const team = R.teams[p];
+    if (team !== 2 && team !== 3) return;
+    const col = team === 2 ? "217,164,65" : "91,155,213";
+    if (dead.has(p)) {
+      const pos = posAt(p, Math.round((dead.get(p) - R.s) / data.step));
+      hpNow[p] = 0;
+      if (!pos) return;
+      const x = V.sx(pos[0]), y = V.sy(pos[1]);
+      g.strokeStyle = `rgba(${col},.75)`; g.lineWidth = 2.5 * dpr;
+      g.beginPath(); g.moveTo(x - 5 * dpr, y - 5 * dpr); g.lineTo(x + 5 * dpr, y + 5 * dpr); g.moveTo(x + 5 * dpr, y - 5 * dpr); g.lineTo(x - 5 * dpr, y + 5 * dpr); g.stroke();
+      return;
+    }
+    const b = p * st;
+    if (F0[b] == null && F1[b] == null) return;
+    const A = F0[b] != null ? F0 : F1, B = F1[b] != null ? F1 : F0;
+    const x = V.sx(A[b] + (B[b] - A[b]) * a), y = V.sy(A[b + 1] + (B[b + 1] - A[b + 1]) * a);
+    hpNow[p] = A[b + 3];
+    g.globalAlpha = dim(levelOf(p, A));
+    // Blickrichtung
+    if (A[b + 2] != null) {
+      let d = ((B[b + 2] ?? A[b + 2]) - A[b + 2] + 540) % 360 - 180;
+      const yaw = (A[b + 2] + d * a) * Math.PI / 180;
+      g.strokeStyle = `rgba(${col},.95)`; g.lineWidth = 2 * dpr;
+      g.beginPath(); g.moveTo(x, y); g.lineTo(x + Math.cos(yaw) * rr * 2.6, y - Math.sin(yaw) * rr * 2.6); g.stroke();
+    }
+    g.fillStyle = `rgb(${col})`; g.beginPath(); g.arc(x, y, rr, 0, 7); g.fill();
+    g.lineWidth = (pl.me ? 2.5 : 1) * dpr; g.strokeStyle = pl.me ? "#fff" : "rgba(0,0,0,.7)"; g.stroke();
+    g.font = `${10 * dpr}px system-ui`; g.fillStyle = pl.me ? "#fff" : "rgba(231,233,238,.85)"; g.textAlign = "center";
+    g.fillText(pl.name.slice(0, 12), x, y - rr - 4 * dpr);
+    g.globalAlpha = 1;
+  });
+  g.textAlign = "start";
+
+  // Panel: Uhr, Bombe, Slider, Teams, Killfeed
+  const sec = (t - R.s) / tr;
+  $("#rpClock").textContent = `${Math.floor(sec / 60)}:${String(Math.floor(sec % 60)).padStart(2, "0")}`;
+  $("#rpBomb").textContent = bombTxt;
+  $("#rpSlider").value = Math.round((t - R.s) / Math.max(1, R.e - R.s) * 1000);
+  const teamList = tm => data.players.map((pl, p) => ({ pl, p })).filter(o => R.teams[o.p] === tm).map(({ pl, p }) => {
+    const hp = hpNow[p] ?? 0, isDead = dead.has(p);
+    return `<div class="rp-pl ${isDead ? "dead" : ""} ${pl.me ? "me" : ""}"><span>${esc(pl.name)}</span>
+      <span class="hpbar"><i style="width:${isDead ? 0 : Math.max(0, Math.min(100, hp))}%;background:${tm === 2 ? "var(--t)" : "var(--ct)"}"></i></span></div>`;
+  }).join("");
+  $("#rpTeams").innerHTML = `<h3 class="sub" style="margin:0 0 6px;color:var(--t)">T</h3>${teamList(2)}
+    <h3 class="sub" style="margin:12px 0 6px;color:var(--ct)">CT</h3>${teamList(3)}`;
+  const nm = p => p >= 0 ? esc(data.players[p].name) : "Welt";
+  const tcol = p => p >= 0 && R.teams[p] === 2 ? "var(--t)" : "var(--ct)";
+  $("#rpFeed").innerHTML = R.kills.filter(k => k.t <= t).slice(-7).reverse().map(k =>
+    `<div class="rp-kill"><span style="color:${tcol(k.a)}">${nm(k.a)}</span> <span class="tag">${wName(k.w)}${k.hs ? " · HS" : ""}</span> <span style="color:${tcol(k.v)}">${nm(k.v)}</span></div>`
+  ).join("") || `<div class="sub">noch keine Kills</div>`;
+}
+
+// ------------------------------------------------------------------ Highlights
+const HL_KIND = {
+  multi: h => /\b(3K|4K|ACE)\b/.test(h.title),
+  clutch: h => h.title.includes("Clutch"),
+  special: h => h.tags.some(t => !t.startsWith("in ")),
+};
+
+function hlRow(m, h, showMatch) {
+  const cls = h.score >= 70 ? "gold" : h.score >= 40 ? "silver" : "";
+  const tags = h.tags.map(t => `<span class="tag">${esc(t)}</span>`).join(" ");
+  const meta = [showMatch ? `${mapName(m.map)} · ${showDate(m)}` : "", `Runde ${h.r + 1}`,
+    `${h.kills} Kills${h.hs ? ` (${h.hs} HS)` : ""}`, h.weapons.map(wName).join(", ")].filter(Boolean).join(" · ");
+  const acts = [
+    m.replay ? `<button class="mini" data-act="replay" data-file="${esc(m.file)}" data-r="${h.r}" data-t="${h.t0 || ""}">▶ 2D-Replay</button>` : "",
+    m.playdemo ? `<button class="mini" data-act="copy" data-cmd="${esc(m.playdemo)}" title="${esc(m.playdemo)}">1. Demo laden</button>` : "",
+    m.playdemo && h.t0 ? `<button class="mini" data-act="copy" data-cmd="demo_gototick ${h.t0}" title="demo_gototick ${h.t0}">2. Zur Stelle</button>` : "",
+  ].join("");
+  return `<div class="hl"><div class="pts ${cls}">${h.score}</div>
+    <div><div class="ttl">${esc(h.title)} ${tags}</div><div class="meta">${meta}</div></div>
+    <div class="acts">${acts}</div></div>`;
+}
+
+function renderHighlights(ms) {
+  const sel = $("#hlFilter");
+  const draw = () => {
+    const f = HL_KIND[sel.value];
+    const all = [];
+    ms.forEach(m => (m.highlights || []).forEach(h => { if (!f || f(h)) all.push([m, h]); }));
+    all.sort((a, b) => b[1].score - a[1].score || (a[0].date < b[0].date ? 1 : -1));
+    const top = all.slice(0, 15);
+    $("#hlList").innerHTML = top.length
+      ? top.map(([m, h]) => hlRow(m, h, true)).join("") +
+        `<p class="sub" style="margin:10px 0 0">${all.length > 15 ? `Die besten 15 von ${all.length} Highlights. ` : ""}In CS2 die Konsole öffnen, „1. Demo laden“ einfügen, warten bis die Demo läuft, dann „2. Zur Stelle“ einfügen.</p>`
+      : `<div class="sub">${ms.some(m => m.highlights) ? "Keine Highlights für diesen Filter." : "Highlights gibt es für alle Demos, die ab dieser Version eingelesen wurden."}</div>`;
+    bindHighlightButtons($("#hlList"));
+  };
+  sel.onchange = draw;
+  draw();
+}
+
+function bindHighlightButtons(root) {
+  root.querySelectorAll("[data-act]").forEach(b => b.onclick = e => {
+    e.stopPropagation();
+    if (b.dataset.act === "copy") copyText(b.dataset.cmd, b);
+    else {
+      const m = DATA.matches.find(x => x.file === b.dataset.file);
+      if (m) openReplay(m, +b.dataset.r, b.dataset.t ? +b.dataset.t : undefined);
+    }
+  });
+}
+
+function copyText(text, btn) {
+  const done = ok => {
+    toast(ok ? `Kopiert: ${text}` : `Kopieren ging nicht, bitte von Hand: ${text}`);
+    if (ok && btn) { btn.classList.add("ok"); setTimeout(() => btn.classList.remove("ok"), 1500); }
+  };
+  const fallback = () => {
+    const ta = document.createElement("textarea");
+    ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0";
+    document.body.appendChild(ta); ta.select();
+    let ok = false; try { ok = document.execCommand("copy"); } catch (e) {}
+    ta.remove(); done(ok);
+  };
+  if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(text).then(() => done(true), fallback);
+  else fallback();
+}
+
+function toast(msg) {
+  let t = $("#toast");
+  if (!t) { t = document.createElement("div"); t.id = "toast"; t.className = "toast"; document.body.appendChild(t); }
+  t.textContent = msg; t.style.display = "block";
+  clearTimeout(t._h); t._h = setTimeout(() => t.style.display = "none", 2500);
+}
+
+function sideBox(name, s, color) {
+  return `<div class="side"><h3 style="color:${color}">${name}</h3><div class="kv">
+    <div>Runden gewonnen</div><div>${pct(s.w / s.r)}</div>
+    <div>K/D</div><div>${fmt(s.d ? s.k / s.d : s.k)}</div>
+    <div>Kills pro Runde</div><div>${fmt(s.k / s.r)}</div></div></div>`;
+}
+
+function matchRows(ms) {
+  const rows = ms.map(m => ({
+    ...m, score: m.rounds_won - m.rounds_lost, adr: m.damage / m.rounds,
+    hsp: m.kills ? m.hs / m.kills : 0, kastp: m.kast_rounds / m.rounds,
+  }));
+  rows.sort((x, y) => (x[sortKey] > y[sortKey] ? 1 : x[sortKey] < y[sortKey] ? -1 : 0) * sortDir);
+  return rows.map(m => `<tr class="click" data-file="${esc(m.file)}" title="${esc(m.file)}">
+    <td>${showDate(m)}</td><td>${mapName(m.map)}</td>
+    <td><span class="${m.result}">${m.rounds_won}:${m.rounds_lost}</span></td>
+    <td>${m.kills}</td><td>${m.deaths}</td><td>${m.assists}</td><td>${fmt(m.adr, 0)}</td>
+    <td>${pct(m.hsp)}</td><td>${pct(m.kastp)}</td><td>${fmt(m.rating)}</td></tr>`).join("");
+}
+
+function tips(a, recent, before, hasCmp) {
+  const t = [];
+  const entryRate = a.entryK / (a.entryK + a.entryD);
+  if (a.hs < 0.4) t.push(`Deine Headshot-Quote liegt bei ${pct(a.hs)}. Mehr Crosshair Placement auf Kopfhöhe üben, z.&nbsp;B. Aim-Maps oder Deathmatch mit nur Headshots.`);
+  if (a.kast < 0.7) t.push(`KAST ${pct(a.kast)}: In vielen Runden trägst du nichts bei. Spiel öfter mit dem Team zusammen, damit du getradet wirst und selbst traden kannst.`);
+  if (a.adr < 75) t.push(`ADR ${fmt(a.adr, 0)}: Versuch mehr Schaden zu machen, auch mit Granaten. Dein Utility-Schaden liegt bei ${fmt(a.udr, 1)} pro Runde.`);
+  if (a.entryK + a.entryD >= 10 && entryRate < 0.45) t.push(`Du verlierst ${pct(1 - entryRate)} deiner Opening-Duelle. Peeke seltener ohne Flash oder überlass das erste Duell einem Teamkollegen und trade.`);
+  if (a.t.r && a.ct.r) {
+    const tw = a.t.w / a.t.r, cw = a.ct.w / a.ct.r;
+    if (Math.abs(tw - cw) > 0.1) t.push(`Auf ${tw < cw ? "T" : "CT"} gewinnst du deutlich weniger Runden (${pct(Math.min(tw, cw))} gegenüber ${pct(Math.max(tw, cw))}). Da lohnt es sich, Setups und Executes anzuschauen.`);
+  }
+  const x = a.aim;
+  if (x.n && x.moving > 0.25) t.push(`${pct(x.moving)} deiner Schüsse feuerst du in Bewegung. Im Stehen triffst du ${pct(x.standingAcc)}, in Bewegung nur ${pct(x.movingAcc)}. Counter-Strafing üben: vor dem Schuss kurz die Gegenrichtung tippen.`);
+  if (x.n && x.shots >= 200 && x.first < 0.25) t.push(`Dein erster Schuss trifft nur in ${pct(x.first)} der Fälle. Das spricht für ungenaues Crosshair Placement. Halte das Fadenkreuz schon vor dem Peek auf Kopfhöhe dort, wo der Gegner auftaucht.`);
+  if (x.n && x.shots >= 200 && x.spray < x.first * 0.6) t.push(`Nach dem ersten Schuss sinkt deine Genauigkeit stark (${pct(x.first)} auf ${pct(x.spray)}). Spray-Kontrolle üben oder öfter tappen und bursten.`);
+  if (a.fa < a.n * 0.5) t.push(`Nur ${a.fa} Flash-Assists in ${a.n} Matches. Ein paar Popflashes für Teamkollegen lernen bringt viel.`);
+  if (hasCmp) {
+    const d = recent.rating - before.rating;
+    t.unshift(d >= 0
+      ? `<b class="up">Formkurve steigt:</b> In den letzten 10 Matches liegt dein Rating ${fmt(d)} höher als in den 10 davor.`
+      : `<b class="down">Formkurve sinkt:</b> In den letzten 10 Matches liegt dein Rating ${fmt(-d)} niedriger als in den 10 davor.`);
+  } else t.push(`<span class="sub">Ab 20 Matches siehst du hier auch, ob du dich verbesserst.</span>`);
+  if (t.length === 1 && !hasCmp) t.unshift("Solide Werte, keine auffälligen Schwächen 👍");
+  return t.map(x => `<li>${x}</li>`).join("");
+}
+
+function drawTrend(ms) {
+  const cv = $("#trend"), dpr = window.devicePixelRatio || 1;
+  const W = cv.clientWidth, H = 260;
+  cv.width = W * dpr; cv.height = H * dpr;
+  const g = cv.getContext("2d"); g.scale(dpr, dpr);
+  const M = perMatch[chartMetric];
+  ms = ms.filter(m => isFinite(M.f(m)));
+  if (!ms.length) {
+    g.fillStyle = "#8d93a1"; g.font = "13px system-ui";
+    g.fillText("Für diesen Wert gibt es noch keine Daten (erst ab dieser Tracker-Version).", 20, 40);
+    return;
+  }
+  const ys = ms.map(M.f);
+  const avg = ys.map((_, i) => { const s = ys.slice(Math.max(0, i - 9), i + 1); return s.reduce((a, b) => a + b, 0) / s.length; });
+  const pad = { l: 40, r: 10, t: 10, b: 24 };
+  let lo = Math.min(...ys), hi = Math.max(...ys);
+  if (lo === hi) { lo -= 1; hi += 1; }
+  const span = hi - lo; lo -= span * 0.08; hi += span * 0.08;
+  const x = i => pad.l + (ms.length === 1 ? (W - pad.l - pad.r) / 2 : i / (ms.length - 1) * (W - pad.l - pad.r));
+  const y = v => pad.t + (1 - (v - lo) / (hi - lo)) * (H - pad.t - pad.b);
+  const css = getComputedStyle(document.documentElement);
+  g.font = "11px system-ui"; g.fillStyle = css.getPropertyValue("--muted"); g.strokeStyle = css.getPropertyValue("--line");
+  for (let i = 0; i <= 4; i++) {
+    const v = lo + (hi - lo) * i / 4, yy = y(v);
+    g.beginPath(); g.moveTo(pad.l, yy); g.lineTo(W - pad.r, yy); g.stroke();
+    g.fillText(v.toFixed(M.d), 4, yy + 4);
+  }
+  if (chartMetric === "rating" && lo < 1 && hi > 1) {
+    g.setLineDash([4, 4]); g.strokeStyle = "#555c6b"; g.beginPath(); g.moveTo(pad.l, y(1)); g.lineTo(W - pad.r, y(1)); g.stroke(); g.setLineDash([]);
+  }
+  const line = (arr, color, w) => { g.strokeStyle = color; g.lineWidth = w; g.beginPath(); arr.forEach((v, i) => i ? g.lineTo(x(i), y(v)) : g.moveTo(x(i), y(v))); g.stroke(); };
+  line(ys, "#5d6475", 1.2);
+  ms.forEach((m, i) => { g.fillStyle = m.result === "W" ? css.getPropertyValue("--good") : m.result === "L" ? css.getPropertyValue("--bad") : "#888"; g.beginPath(); g.arc(x(i), y(ys[i]), 3, 0, 7); g.fill(); });
+  line(avg, css.getPropertyValue("--accent"), 2.5);
+  g.lineWidth = 1;
+  cv.onmousemove = e => {
+    const r = cv.getBoundingClientRect(), mx = e.clientX - r.left;
+    const i = Math.max(0, Math.min(ms.length - 1, Math.round((mx - pad.l) / (W - pad.l - pad.r) * (ms.length - 1))));
+    const m = ms[i];
+    cv.title = `${m.date.replace("T", " ")} · ${mapName(m.map)} ${m.rounds_won}:${m.rounds_lost} · ${M.label} ${ys[i].toFixed(M.d)}`;
+  };
+}
+
+function init() {
+  if (!DATA || !DATA.matches.length) {
+    $("#app").innerHTML = `<div class="empty">Noch keine Matches ausgewertet.<br>Lade in CS2 unter „Deine Matches“ Demos herunter und starte <code>start.bat</code>.</div>`;
+    return;
+  }
+  $("#pname").textContent = DATA.player ? "· " + DATA.player : "";
+  $("#meta").textContent = `${DATA.matches.length} Matches · Stand ${DATA.generated.replace("T", " ")} · SteamID ${DATA.steamid}`;
+  const maps = [...new Set(DATA.matches.map(m => m.map))].sort();
+  $("#fMap").innerHTML = `<option value="">Alle Maps</option>` + maps.map(m => `<option value="${m}">${mapName(m)}</option>`).join("");
+  $("#fMap").onchange = render; $("#fLast").onchange = render;
+  window.onresize = () => render();
+  $("#overlay").onclick = e => { if (e.target.id === "overlay") closeMatch(); };
+  document.addEventListener("keydown", e => { if (e.key === "Escape") closeMatch(); });
+  render();
+}
+init();
+</script>
+</body>
+</html>

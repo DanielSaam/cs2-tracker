@@ -1,0 +1,76 @@
+# Erzeugt 30 simulierte "Demos" (JSON) zum Testen ohne CS2. Aufruf: python tests/gen_demos.py [Zielordner]
+import json, random, gzip, os, time, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from layout import point, HOT
+ME = "76561198000000001"
+maps = ["de_mirage","de_inferno","de_dust2","de_ancient","de_nuke","de_anubis"]
+def make(seed, skill):
+    rnd = random.Random(seed)
+    d_map = rnd.choice(maps)
+    players = {ME: {"name": "Dan", "team_first": 3}}
+    for i in range(2, 11):
+        players[str(76561198000000000 + i)] = {"name": ["Replix","Kiwi","Mo","Tobi","Ace","Nero","Juli","Fox","Sam"][i-2], "team_first": 3 if i <= 5 else 2}
+    ev = {"round_announce_match_start": [{"tick": 1000}], "round_end": [], "round_officially_ended": [],
+          "player_death": [], "player_hurt": [], "weapon_fire": [], "round_freeze_end": [], "smokegrenade_detonate": [], "smokegrenade_expired": [], "inferno_startburn": [], "inferno_expire": [], "flashbang_detonate": [], "hegrenade_detonate": [], "bomb_planted": [], "bomb_defused": [], "bomb_exploded": []}
+    # Warmup-Kill, der ignoriert werden muss
+    ev["player_death"].append({"tick": 500, "attacker_steamid": ME, "user_steamid": "76561198000000006", "headshot": True, "weapon": "ak47"})
+    score = {2: 0, 3: 0}; tick = 1000; r = 0; half_tick = None
+    while max(score.values()) < 13:
+        if r == 12: half_tick = tick
+        team = lambda s: players[s]["team_first"] if half_tick is None else 5 - players[s]["team_first"]
+        alive = set(players); t = tick + 1500
+        ev["round_freeze_end"].append({"tick": tick + 1000})
+        eid = r * 10
+        for kind, end_kind, off, dur in (("smokegrenade_detonate", "smokegrenade_expired", 1700, 1152), ("smokegrenade_detonate", "smokegrenade_expired", 1900, 1152),
+                                         ("inferno_startburn", "inferno_expire", 2100, 448), ("flashbang_detonate", None, 1600, 0), ("hegrenade_detonate", None, 2300, 0)):
+            eid += 1; gx, gy = point(rnd)
+            ev[kind].append({"tick": tick + off, "x": gx, "y": gy, "z": 0, "entityid": eid, "user_steamid": rnd.choice(list(players))})
+            if end_kind: ev[end_kind].append({"tick": tick + off + dur, "entityid": eid})
+        while len({team(s) for s in alive}) == 2 and rnd.random() > 0.08:
+            a = rnd.choice(list(alive))
+            enemies = [s for s in alive if team(s) != team(a)]
+            if not enemies: break
+            v = rnd.choice(enemies)
+            if ME in (a, v) and rnd.random() < skill: a, v = (ME, v) if a == ME else (v, a) if team(v)!=team(a) else (a,v)
+            if v not in alive or a not in alive or team(a)==team(v): continue
+            t += rnd.randint(30, 600)
+            w = rnd.choice(["ak47","m4a1","awp","deagle","usp_silencer","glock","hegrenade"])
+            for dmg in (rnd.randint(20, 60), 150):
+                ht = t - 5 if dmg < 100 else t
+                ev["player_hurt"].append({"tick": ht, "attacker_steamid": a, "user_steamid": v, "dmg_health": dmg, "weapon": w,
+                                          "hitgroup": "head" if dmg >= 100 and rnd.random() < 0.45 else "chest"})
+                if w != "hegrenade":
+                    sp = rnd.choice([0, 20, 60, 150, 220]) if a == ME else 0
+                    ev["weapon_fire"].append({"tick": ht, "user_steamid": a, "weapon": "weapon_" + ("m4a1_silencer" if w == "m4a1" else w), "user_velocity_X": sp, "user_velocity_Y": 0})
+                    for miss in range(rnd.randint(0, 4)):
+                        ev["weapon_fire"].append({"tick": ht - 6 - miss * 6, "user_steamid": a, "weapon": "weapon_" + w,
+                                                  "user_velocity_X": rnd.choice([0, 30, 180]), "user_velocity_Y": 0})
+            mates = [s for s in alive if team(s) == team(a) and s != a]
+            ast = rnd.choice(mates) if mates and rnd.random() < 0.3 else None
+            vx, vy = point(rnd, HOT if v == ME and rnd.random() < 0.5 else None)
+            ax, ay = point(rnd)
+            mapz = (lambda: rnd.choice([-300, -650])) if d_map == "de_nuke" else (lambda: 0)
+            ev["player_death"].append({"tick": t, "user_X": vx, "user_Y": vy, "user_Z": mapz(), "attacker_X": ax, "attacker_Y": ay, "attacker_Z": mapz(), "attacker_steamid": a, "user_steamid": v, "assister_steamid": ast,
+                                       "headshot": rnd.random() < 0.45, "weapon": w, "noscope": w == "awp" and rnd.random() < .2, "penetrated": int(rnd.random() < .1), "thrusmoke": rnd.random() < .08, "attackerblind": rnd.random() < .05, "attackerinair": rnd.random() < .05, "attacker_name": players[a]["name"], "user_name": players[v]["name"], "assistedflash": bool(ast) and rnd.random() < 0.3})
+            alive.discard(v)
+        teams_alive = {team(s) for s in alive}
+        winner = teams_alive.pop() if len(teams_alive) == 1 else rnd.choice([2, 3])
+        score[winner] += 1
+        end = t + 200
+        if rnd.random() < 0.5:
+            bx, by = point(rnd, HOT)
+            ev["bomb_planted"].append({"tick": tick + 2600, "user_steamid": rnd.choice(list(players)), "user_X": bx, "user_Y": by, "user_Z": 0, "site": 1})
+            ev["bomb_exploded" if rnd.random() < .5 else "bomb_defused"].append({"tick": tick + 2600 + 2560, "user_steamid": None})
+        ev["round_end"].append({"tick": end, "winner": "CT" if winner == 3 else "T"})
+        ev["round_officially_ended"].append({"tick": end + 448})
+        tick = end + 448; r += 1
+    return {"map": d_map, "players": players, "half_tick": half_tick or 10**9, "events": ev}
+OUT = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(os.path.abspath(__file__)), "demos")
+os.makedirs(OUT, exist_ok=True)
+now = time.time()
+for i in range(30):
+    d = make(i, 0.35 + i * 0.01)
+    name = os.path.join(OUT, f"match_{i:03d}.dem" + (".gz" if i == 29 else ""))
+    data = json.dumps(d).encode()
+    (gzip.open if name.endswith(".gz") else open)(name, "wb").write(data)
+    os.utime(name, (now - (30 - i) * 86400, now - (30 - i) * 86400))

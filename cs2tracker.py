@@ -1,0 +1,1104 @@
+"""
+CS2 Match Tracker
+-----------------
+Liest CS2-Demos (.dem, .dem.gz, .dem.bz2), wertet deine eigenen Stats pro Match aus,
+speichert sie in einer SQLite-Datenbank und erzeugt ein Dashboard (dashboard.html).
+
+Aufruf:
+    python cs2tracker.py            # neue Demos einlesen + Dashboard bauen
+    python cs2tracker.py --rebuild  # alle Demos neu einlesen
+    python cs2tracker.py --only-dashboard
+"""
+from __future__ import annotations
+
+import argparse
+import bz2
+import gzip
+import json
+import os
+import re
+import shutil
+import sqlite3
+import sys
+import tempfile
+import traceback
+import webbrowser
+from collections import Counter, defaultdict
+from datetime import datetime
+from pathlib import Path
+
+BASE = Path(__file__).resolve().parent
+CONFIG_PATH = BASE / "config.json"
+DB_PATH = BASE / "cs2stats.db"
+TEMPLATE_PATH = BASE / "dashboard_template.html"
+DASHBOARD_PATH = BASE / "dashboard.html"
+REPLAY_DIR = BASE / "replays"
+
+TICKRATE = 64
+TRADE_WINDOW_S = 5
+UTILITY_WEAPONS = {"hegrenade", "inferno", "molotov", "incgrenade"}
+DEMO_SUFFIXES = (".dem", ".dem.gz", ".dem.bz2")
+
+DEFAULT_CONFIG = {
+    "steamid64": "",
+    "auto_detect_cs2_replays": True,
+    "demo_folders": [],
+    "open_dashboard": True,
+}
+
+
+# --------------------------------------------------------------------------- config
+def load_config() -> dict:
+    if not CONFIG_PATH.exists():
+        CONFIG_PATH.write_text(json.dumps(DEFAULT_CONFIG, indent=2), encoding="utf-8")
+    cfg = dict(DEFAULT_CONFIG)
+    cfg.update(json.loads(CONFIG_PATH.read_text(encoding="utf-8")))
+    return cfg
+
+
+def save_config(cfg: dict) -> None:
+    CONFIG_PATH.write_text(json.dumps(cfg, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+# --------------------------------------------------------------------------- demo folders
+def find_cs2_replay_folders() -> list[Path]:
+    """Sucht den CS2-Ordner 'game/csgo/replays' in allen Steam-Bibliotheken."""
+    steam_roots: list[Path] = []
+    if sys.platform == "win32":
+        try:
+            import winreg
+
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam") as k:
+                steam_roots.append(Path(winreg.QueryValueEx(k, "SteamPath")[0]))
+        except OSError:
+            pass
+        steam_roots += [Path(r"C:\Program Files (x86)\Steam"), Path(r"C:\Program Files\Steam")]
+    else:
+        steam_roots += [Path.home() / ".steam/steam", Path.home() / ".local/share/Steam"]
+
+    libraries: list[Path] = []
+    for root in steam_roots:
+        vdf = root / "steamapps" / "libraryfolders.vdf"
+        if vdf.exists():
+            libraries.append(root)
+            text = vdf.read_text(encoding="utf-8", errors="ignore")
+            for m in re.finditer(r'"path"\s+"([^"]+)"', text):
+                libraries.append(Path(m.group(1).replace("\\\\", "\\")))
+
+    found = []
+    for lib in dict.fromkeys(libraries):
+        p = lib / "steamapps" / "common" / "Counter-Strike Global Offensive" / "game" / "csgo" / "replays"
+        if p.is_dir() and p not in found:
+            found.append(p)
+    return found
+
+
+def collect_demos(cfg: dict) -> list[Path]:
+    folders = [Path(f) for f in cfg.get("demo_folders", [])]
+    if cfg.get("auto_detect_cs2_replays", True):
+        folders += find_cs2_replay_folders()
+    demos = []
+    for folder in dict.fromkeys(folders):
+        if not folder.is_dir():
+            print(f"  ! Ordner nicht gefunden: {folder}")
+            continue
+        for f in folder.rglob("*"):
+            if f.is_file() and f.name.lower().endswith(DEMO_SUFFIXES):
+                demos.append(f)
+    return sorted(demos, key=lambda f: f.stat().st_mtime)
+
+
+def demo_key(path: Path) -> str:
+    return f"{path.name}|{path.stat().st_size}"
+
+
+def _read_varint(buf: bytes, i: int) -> tuple[int, int]:
+    val = shift = 0
+    while True:
+        b = buf[i]
+        i += 1
+        val |= (b & 0x7F) << shift
+        if not b & 0x80:
+            return val, i
+        shift += 7
+
+
+def info_matchtime(path: Path) -> int | None:
+    """Liest den Spielzeitpunkt aus der .dem.info-Datei, die CS2 neben jede heruntergeladene Demo legt.
+    Format: Protobuf CDataGCCStrike15_v2_MatchInfo, Feld 2 = matchtime (Unix-Zeit)."""
+    base = path.name[:-len(".gz")] if path.name.endswith(".gz") else path.name
+    base = base[:-len(".bz2")] if base.endswith(".bz2") else base
+    info = path.with_name(base + ".info")
+    if not info.is_file():
+        return None
+    try:
+        buf = info.read_bytes()
+        i = 0
+        while i < len(buf):
+            tag, i = _read_varint(buf, i)
+            field, wire = tag >> 3, tag & 7
+            if wire == 0:
+                val, i = _read_varint(buf, i)
+                if field == 2:
+                    lo, hi = 1693526400, datetime.now().timestamp() + 2 * 86400  # Sep 2023 bis morgen
+                    return val if lo <= val <= hi else None
+            elif wire == 2:
+                ln, i = _read_varint(buf, i)
+                i += ln
+            elif wire == 1:
+                i += 8
+            elif wire == 5:
+                i += 4
+            else:
+                return None
+    except Exception:
+        return None
+    return None
+
+
+def match_date(path: Path) -> tuple[str, str]:
+    """(Datum, Quelle). Quelle 'match' = echtes Spieldatum, 'file' = Dateidatum als Notlösung."""
+    t = info_matchtime(path)
+    if t:
+        return datetime.fromtimestamp(t).isoformat(timespec="minutes"), "match"
+    return datetime.fromtimestamp(path.stat().st_mtime).isoformat(timespec="minutes"), "file"
+
+
+def open_demo(path: Path) -> tuple[Path, Path | None]:
+    """Entpackt .gz/.bz2 in eine Temp-Datei. Gibt (Pfad, Temp-Pfad zum Löschen) zurück."""
+    name = path.name.lower()
+    if name.endswith(".dem"):
+        return path, None
+    opener = gzip.open if name.endswith(".gz") else bz2.open
+    tmp = Path(tempfile.mkstemp(suffix=".dem")[1])
+    with opener(path, "rb") as src, open(tmp, "wb") as dst:
+        shutil.copyfileobj(src, dst)
+    return tmp, tmp
+
+
+# --------------------------------------------------------------------------- helpers
+def sid(v) -> str:
+    if v is None:
+        return ""
+    try:
+        if v != v:  # NaN
+            return ""
+    except Exception:
+        pass
+    s = str(v)
+    return s[:-2] if s.endswith(".0") else s
+
+
+def norm_team(v) -> int:
+    mapping = {"T": 2, "TERRORIST": 2, "CT": 3, "2": 2, "3": 3}
+    if isinstance(v, str):
+        return mapping.get(v.strip().upper(), 0)
+    try:
+        return int(v)
+    except Exception:
+        return 0
+
+
+def ev(parser, name, **kw):
+    """parse_event, das bei unbekannten Events eine leere Liste liefert."""
+    try:
+        df = parser.parse_event(name, **kw)
+    except Exception:
+        return []
+    if df is None or len(df) == 0:
+        return []
+    return df.to_dict("records")
+
+
+# --------------------------------------------------------------------------- analysis
+LEVELS = {"de_nuke": -495, "de_vertigo": 11700}   # Z-Grenze: darunter = untere Ebene
+WALK_CELL = 24            # Rastergröße (Units) für den Map-Grundriss
+WALK_EVERY = 64           # jede wievielte Tick-Position (1 s) für den Grundriss gesammelt wird
+DATA_VERSION = 6          # erhöhen, wenn neue Stats dazukommen -> alte Einträge werden neu ausgewertet
+MOVING_SPEED = 100        # ab dieser Geschwindigkeit (Units/s) gilt ein Schuss als "in Bewegung"
+FIRST_SHOT_GAP = 32       # Ticks Pause (0,5 s), nach denen ein Schuss als "erster Schuss" zählt
+HIT_WINDOW = 2            # Ticks zwischen Schuss und Treffer-Event
+NON_GUNS = {"hegrenade", "flashbang", "smokegrenade", "molotov", "incgrenade", "decoy",
+            "c4", "taser", "inferno", "world", ""}
+SHOTGUNS = {"nova", "xm1014", "mag7", "sawedoff"}
+
+
+def wname(w) -> str:
+    w = str(w or "").lower()
+    w = w[7:] if w.startswith("weapon_") else w
+    return w[:-4] if w.endswith("_off") else w   # z. B. m4a1_silencer_off = M4A1-S ohne Schalldämpfer
+
+
+def is_gun(w: str) -> bool:
+    return not (w in NON_GUNS or "knife" in w or "bayonet" in w)
+
+
+def is_head(v) -> bool:
+    return v in (1, "1", "head", "Head", "HEAD")
+
+
+def detect_players(parser) -> dict[str, str]:
+    """steamid -> name aller Spieler in der Demo."""
+    out = {}
+    for d in ev(parser, "player_death"):
+        for pre in ("attacker", "user"):
+            s = sid(d.get(f"{pre}_steamid"))
+            if s and s != "0":
+                out[s] = d.get(f"{pre}_name") or out.get(s) or s
+    return out
+
+
+def level_of(map_name: str, z) -> int:
+    lim = LEVELS.get(map_name)
+    try:
+        return 1 if lim is not None and float(z) < lim else 0
+    except (TypeError, ValueError):
+        return 0
+
+
+def num(v):
+    try:
+        f = float(v)
+        return None if f != f else f
+    except (TypeError, ValueError):
+        return None
+
+
+def walk_grid(parser, map_name: str, start_tick: int, end_tick: int) -> dict[str, int]:
+    """Wo sich Spieler aufgehalten haben, als Raster. Daraus zeichnet das Dashboard den Map-Grundriss."""
+    ticks = list(range(start_tick, end_tick, WALK_EVERY))
+    if not ticks:
+        return {}
+    try:
+        df = parser.parse_ticks(["X", "Y", "Z", "health"], ticks=ticks)
+    except Exception:
+        try:
+            df = parser.parse_ticks(["X", "Y", "Z"], ticks=ticks)
+        except Exception:
+            return {}
+    grid = Counter()
+    for r in df.to_dict("records"):
+        x, y = num(r.get("X")), num(r.get("Y"))
+        if x is None or y is None or (x == 0 and y == 0):
+            continue
+        hp = num(r.get("health"))
+        if hp is not None and hp <= 0:
+            continue
+        grid[f"{int(x // WALK_CELL)},{int(y // WALK_CELL)},{level_of(map_name, r.get('Z'))}"] += 1
+    return dict(grid)
+
+
+REPLAY_STEP = 16          # Ticks zwischen zwei Replay-Bildern (64 Tick -> 4 Bilder pro Sekunde)
+REPLAY_TAIL = 3 * TICKRATE  # nach Rundenende noch 3 s zeigen
+GRENADES = {  # Event -> (Typ, Dauer in Ticks falls kein Ende-Event, Ende-Event)
+    "smokegrenade_detonate": ("smoke", 18 * TICKRATE, "smokegrenade_expired"),
+    "inferno_startburn": ("fire", 7 * TICKRATE, "inferno_expire"),
+    "flashbang_detonate": ("flash", TICKRATE // 2, None),
+    "hegrenade_detonate": ("he", TICKRATE // 2, None),
+    "decoy_started": ("decoy", 15 * TICKRATE, "decoy_detonate"),
+}
+
+
+def build_replay(parser, map_name, me, start_tick, end_ticks, boundaries, round_teams,
+                 names, deaths, winners, round_of) -> dict | None:
+    """Daten für das 2D-Replay: Positionen, Blickrichtung und Leben aller Spieler pro Runde."""
+    n_rounds = len(end_ticks)
+    freeze = {}
+    for e in ev(parser, "round_freeze_end"):
+        t = int(e["tick"])
+        r = round_of(t)
+        if r >= 0 and r not in freeze:
+            freeze[r] = t
+
+    windows = []
+    for r in range(n_rounds):
+        s = freeze.get(r, boundaries[r - 1] if r > 0 else start_tick)
+        e = end_ticks[r] + REPLAY_TAIL
+        if r < len(boundaries):
+            e = min(e, max(boundaries[r], end_ticks[r]))
+        windows.append((s, e, list(range(s, e + 1, REPLAY_STEP))))
+    all_ticks = sorted({t for _, _, ts in windows for t in ts})
+    if not all_ticks:
+        return None
+
+    df = None
+    for props in (["X", "Y", "Z", "yaw", "health"], ["X", "Y", "Z", "health"], ["X", "Y", "Z"]):
+        try:
+            df = parser.parse_ticks(props, ticks=all_ticks)
+            break
+        except Exception:
+            continue
+    if df is None or len(df) == 0:
+        return None
+
+    players = sorted({s for rt in round_teams for s, t in rt.items() if t in (2, 3) and s and s != "0"})
+    idx = {s: i for i, s in enumerate(players)}
+    levels = map_name in LEVELS
+    stride = 5 if levels else 4
+
+    cols = {c: df[c].tolist() for c in df.columns if c in ("tick", "steamid", "X", "Y", "Z", "yaw", "health")}
+    frame: dict[int, dict[int, list]] = defaultdict(dict)
+    for i, t in enumerate(cols["tick"]):
+        p = idx.get(sid(cols["steamid"][i]))
+        if p is None:
+            continue
+        x, y = num(cols["X"][i]), num(cols["Y"][i])
+        if x is None or y is None:
+            continue
+        yaw = num(cols["yaw"][i]) if "yaw" in cols else None
+        hp = num(cols["health"][i]) if "health" in cols else None
+        v = [round(x), round(y), round(yaw) if yaw is not None else None, int(hp) if hp is not None else 100]
+        if levels:
+            v.append(level_of(map_name, cols["Z"][i] if "Z" in cols else None))
+        frame[int(t)][p] = v
+
+    # Granaten und Bombe
+    nades = []
+    for name, (kind, dur, end_name) in GRENADES.items():
+        ends = {}
+        if end_name:
+            for e in ev(parser, end_name):
+                ends.setdefault(e.get("entityid"), int(e["tick"]))
+        for e in ev(parser, name):
+            t = int(e["tick"])
+            r = round_of(t)
+            x, y = num(e.get("x", e.get("X"))), num(e.get("y", e.get("Y")))
+            if r < 0 or x is None or y is None:
+                continue
+            end = ends.get(e.get("entityid"))
+            end = end if end and end > t else t + dur
+            nades.append({"r": r, "t": t, "e": end, "k": kind, "x": round(x), "y": round(y),
+                          "l": level_of(map_name, e.get("z", e.get("Z"))),
+                          "p": idx.get(sid(e.get("user_steamid")), -1)})
+    bomb = []
+    for name, kind in (("bomb_planted", "plant"), ("bomb_defused", "defuse"), ("bomb_exploded", "explode")):
+        for e in ev(parser, name, player=["X", "Y", "Z"]):
+            t = int(e["tick"])
+            r = round_of(t)
+            if r >= 0:
+                x, y = num(e.get("user_X")), num(e.get("user_Y"))
+                bomb.append({"r": r, "t": t, "k": kind, "x": round(x) if x is not None else None,
+                             "y": round(y) if y is not None else None,
+                             "l": level_of(map_name, e.get("user_Z")), "p": idx.get(sid(e.get("user_steamid")), -1)})
+
+    rounds = []
+    for r, (s, e, ts) in enumerate(windows):
+        frames = []
+        for t in ts:
+            f = frame.get(t, {})
+            row = []
+            for p in range(len(players)):
+                row.extend(f.get(p, [None] * stride))
+            frames.append(row)
+        kills = [{"t": int(d["tick"]), "a": idx.get(d["_att"], -1), "v": idx.get(d["_vic"], -1),
+                  "w": wname(d.get("weapon")), "hs": bool(d.get("headshot"))}
+                 for d in deaths if d["_r"] == r]
+        rounds.append({
+            "s": s, "e": e, "teams": [round_teams[r].get(p, 0) for p in players],
+            "win": winners[r], "frames": frames, "kills": kills,
+            "nades": [{k: v for k, v in n.items() if k != "r"} for n in nades if n["r"] == r],
+            "bomb": [{k: v for k, v in b.items() if k != "r"} for b in bomb if b["r"] == r],
+        })
+    return {
+        "v": 1, "map": map_name, "tickrate": TICKRATE, "step": REPLAY_STEP, "stride": stride,
+        "levels": levels, "players": [{"id": p, "name": names.get(p, p), "me": p == me} for p in players],
+        "rounds": rounds,
+    }
+
+
+def write_replay(key: str, data: dict) -> str:
+    """Speichert ein Replay als JS-Datei (lädt im Browser auch ohne Server). Gibt den relativen Pfad zurück."""
+    import hashlib
+
+    rid = hashlib.sha1(key.encode()).hexdigest()[:16]
+    REPLAY_DIR.mkdir(exist_ok=True)
+    blob = json.dumps(data, separators=(",", ":"), ensure_ascii=False).replace("</", "<\\/")
+    (REPLAY_DIR / f"{rid}.js").write_text(
+        f'(window.__replays=window.__replays||{{}})["{rid}"]={blob};', encoding="utf-8")
+    return f"replays/{rid}.js"
+
+
+SPECIAL_KILLS = [  # (Prüfung, Bezeichnung, Punkte)
+    (lambda d, w: bool(d.get("noscope")) and w in ("awp", "ssg08", "scar20", "g3sg1"), "Noscope", 25),
+    (lambda d, w: "knife" in w or "bayonet" in w, "Messer-Kill", 30),
+    (lambda d, w: w == "taser", "Zeus-Kill", 25),
+    (lambda d, w: (num(d.get("penetrated")) or 0) > 0, "Wallbang", 15),
+    (lambda d, w: bool(d.get("thrusmoke")), "Durch Smoke", 15),
+    (lambda d, w: bool(d.get("attackerblind")), "Geblendet", 15),
+    (lambda d, w: bool(d.get("attackerinair")), "Im Sprung", 15),
+]
+MULTI = {3: ("3K", 40), 4: ("4K", 70), 5: ("ACE", 100)}
+
+
+def find_highlights(deaths, me, n_rounds, won, clutch_round, team_of) -> list[dict]:
+    """Deine besten Runden mit Punktzahl, Titel und Zeitfenster zum Anspringen."""
+    out = []
+    for r in range(n_rounds):
+        kills = [d for d in deaths if d["_r"] == r and d["_att"] == me and d["_vic"] != me
+                 and team_of(d["_vic"], r) != team_of(me, r)]
+        score, parts, tags = 0, [], []
+        n = min(len(kills), 5)
+        if n >= 3:
+            title, pts = MULTI[n]
+            span = (int(kills[-1]["tick"]) - int(kills[0]["tick"])) / TICKRATE
+            if span <= 10:
+                pts += 15
+                tags.append(f"in {span:.0f} s")
+            score += pts
+            parts.append(title)
+        c = clutch_round[r]
+        if c and won[r]:
+            x = int(c[2:])
+            score += 20 * x + (10 if x >= 3 else 0)
+            parts.append(f"Clutch {c}")
+        for d in kills:
+            w = wname(d.get("weapon"))
+            for check, label, pts in SPECIAL_KILLS:
+                try:
+                    hit = check(d, w)
+                except Exception:
+                    hit = False
+                if hit:
+                    score += pts
+                    tags.append(label)
+        if not score:
+            continue
+        if not parts:
+            parts.append(tags[0] if tags else "Highlight")
+        ticks = [int(d["tick"]) for d in kills] or [None]
+        out.append({
+            "r": r, "score": score, "title": " + ".join(parts),
+            "tags": list(dict.fromkeys(tags)), "kills": len(kills),
+            "weapons": list(dict.fromkeys(wname(d.get("weapon")) for d in kills)),
+            "hs": sum(bool(d.get("headshot")) for d in kills),
+            "t0": (ticks[0] - 4 * TICKRATE) if ticks[0] else None,
+            "t1": (ticks[-1] + 2 * TICKRATE) if ticks[-1] else None,
+        })
+    return sorted(out, key=lambda h: -h["score"])
+
+
+def playdemo_cmd(path: Path) -> str | None:
+    """Konsolenbefehl, um die Demo in CS2 zu öffnen (gepackte Demos kann CS2 nicht direkt abspielen)."""
+    if not path.name.lower().endswith(".dem"):
+        return None
+    parts = [p.lower() for p in path.parts]
+    if len(parts) >= 3 and parts[-2] == "replays" and parts[-3] == "csgo":
+        return f"playdemo replays/{path.stem}"
+    return f'playdemo "{path}"'
+
+
+def hltv_rating(kills: int, deaths: int, rounds: int, mk: Counter) -> float:
+    if not rounds:
+        return 0.0
+    kpr = kills / rounds
+    spr = (rounds - deaths) / rounds
+    rmk = (mk[1] + 4 * mk[2] + 9 * mk[3] + 16 * mk[4] + 25 * mk[5]) / rounds
+    return (kpr / 0.679 + 0.7 * spr / 0.317 + rmk / 1.277) / 2.7
+
+
+def shot_speeds(parser, fires: list[dict], me: str) -> list[float | None]:
+    """Horizontale Geschwindigkeit beim Schuss. Erst aus den Event-Props, sonst aus Positionen."""
+    out = []
+    for f in fires:
+        vx, vy = f.get("user_velocity_X"), f.get("user_velocity_Y")
+        try:
+            out.append((float(vx) ** 2 + float(vy) ** 2) ** 0.5 if vx == vx and vy == vy else None)
+        except (TypeError, ValueError):
+            out.append(None)
+    if fires and all(v is None for v in out):
+        # Fallback: Position 4 Ticks vor dem Schuss vergleichen
+        ticks = sorted({int(f["tick"]) for f in fires} | {int(f["tick"]) - 4 for f in fires})
+        try:
+            df = parser.parse_ticks(["X", "Y"], ticks=ticks)
+            pos = {int(r["tick"]): (float(r["X"]), float(r["Y"]))
+                   for r in df.to_dict("records") if sid(r.get("steamid")) == me}
+            out = []
+            for f in fires:
+                t = int(f["tick"])
+                a, b = pos.get(t - 4), pos.get(t)
+                out.append(((b[0] - a[0]) ** 2 + (b[1] - a[1]) ** 2) ** 0.5 * TICKRATE / 4 if a and b else None)
+        except Exception:
+            pass
+    return out
+
+
+def analyze_demo(path: Path, me: str) -> dict | None:
+    from demoparser2 import DemoParser
+
+    real, tmp = open_demo(path)
+    try:
+        parser = DemoParser(str(real))
+        header = parser.parse_header()
+        map_name = str(header.get("map_name", "unbekannt"))
+
+        # Matchbeginn (Warmup überspringen)
+        starts = [int(e["tick"]) for e in ev(parser, "round_announce_match_start")]
+        start_tick = max(starts) if starts else 0
+
+        round_ends = sorted(
+            {int(e["tick"]): e for e in ev(parser, "round_end") if int(e["tick"]) >= start_tick}.items()
+        )
+        if not round_ends:
+            return None
+        end_ticks = [t for t, _ in round_ends]
+        winners = [norm_team(e.get("winner")) for _, e in round_ends]
+        n_rounds = len(end_ticks)
+
+        # Rundengrenzen: Ende der Nachrundenzeit (Fallback: round_end)
+        boundaries = sorted(
+            int(e["tick"]) for e in ev(parser, "round_officially_ended") if int(e["tick"]) >= start_tick
+        ) or end_ticks
+
+        def round_of(tick: int) -> int:
+            if tick < start_tick:
+                return -1
+            lo, hi = 0, len(boundaries)
+            while lo < hi:  # Anzahl Grenzen < tick
+                mid = (lo + hi) // 2
+                if boundaries[mid] < tick:
+                    lo = mid + 1
+                else:
+                    hi = mid
+            return lo if lo < n_rounds else -1
+
+        # Teamzugehörigkeit aller Spieler pro Runde (Seitenwechsel!)
+        team_df = parser.parse_ticks(["team_num"], ticks=end_ticks)
+        team_at: dict[int, dict[str, int]] = defaultdict(dict)
+        names: dict[str, str] = {}
+        for r in team_df.to_dict("records"):
+            s = sid(r.get("steamid"))
+            team_at[int(r["tick"])][s] = norm_team(r.get("team_num"))
+            if r.get("name"):
+                names[s] = r["name"]
+        round_teams = [team_at.get(t, {}) for t in end_ticks]
+        my_team = [rt.get(me, 0) for rt in round_teams]
+        if not any(my_team):
+            return None  # Spieler nicht in dieser Demo
+
+        def team_of(s: str, r: int) -> int:
+            return round_teams[r].get(s, 0)
+
+        # ---------------- Kills / Tode
+        deaths = []
+        for d in ev(parser, "player_death", player=["X", "Y", "Z"]):
+            r = round_of(int(d["tick"]))
+            if r < 0:
+                continue
+            d["_r"] = r
+            d["_att"] = sid(d.get("attacker_steamid"))
+            d["_vic"] = sid(d.get("user_steamid"))
+            d["_ast"] = sid(d.get("assister_steamid"))
+            for pre, key in (("attacker", "_att"), ("user", "_vic"), ("assister", "_ast")):
+                if d[key] and d.get(f"{pre}_name"):
+                    names.setdefault(d[key], d[f"{pre}_name"])
+            deaths.append(d)
+        deaths.sort(key=lambda d: int(d["tick"]))
+
+        kills = deaths_me = assists = hs = flash_assists = 0
+        entry_k = entry_d = 0
+        weapons = Counter()
+        kills_per_round = [0] * n_rounds
+        ka_round = [False] * n_rounds  # Kill oder Assist
+        died_round = [False] * n_rounds
+        traded_round = [False] * n_rounds
+        entry_round = [0] * n_rounds   # 1 = Opening-Kill, -1 = Opening-Tod
+        side = defaultdict(Counter)
+        first_seen = set()
+        trade_ticks = TICKRATE * TRADE_WINDOW_S
+        # Positionen für die Heatmap: [x, y, Ebene, Seite (2=T, 3=CT), Runde]
+        positions: dict[str, list] = {"k": [], "v": [], "d": [], "a": []}
+
+        def add_pos(kind: str, d: dict, pre: str, r: int) -> None:
+            x, y = num(d.get(f"{pre}_X")), num(d.get(f"{pre}_Y"))
+            if x is not None and y is not None:
+                positions[kind].append([round(x), round(y), level_of(map_name, d.get(f"{pre}_Z")), my_team[r], r + 1])
+
+        # Scoreboard aller Spieler
+        sb = defaultdict(Counter)
+        sb_rk = defaultdict(Counter)   # Spieler -> Runde -> Kills
+
+        for i, d in enumerate(deaths):
+            r, att, vic, ast = d["_r"], d["_att"], d["_vic"], d["_ast"]
+            teamkill = bool(att) and team_of(att, r) == team_of(vic, r)
+            valid_kill = bool(att) and att != vic and not teamkill
+            if valid_kill:
+                sb[att]["k"] += 1
+                sb[att]["hs"] += bool(d.get("headshot"))
+                sb_rk[att][r] += 1
+            if vic:
+                sb[vic]["d"] += 1
+            if ast and team_of(ast, r) != team_of(vic, r):
+                sb[ast]["a"] += 1
+
+            if r not in first_seen and valid_kill:
+                first_seen.add(r)
+                if att == me:
+                    entry_k += 1
+                    entry_round[r] = 1
+                elif vic == me:
+                    entry_d += 1
+                    entry_round[r] = -1
+            if att == me and valid_kill:
+                add_pos("k", d, "attacker", r)   # wo ich stand
+                add_pos("v", d, "user", r)       # wo das Opfer stand
+                kills += 1
+                kills_per_round[r] += 1
+                ka_round[r] = True
+                hs += bool(d.get("headshot"))
+                weapons[wname(d.get("weapon")) or "?"] += 1
+                side[my_team[r]]["kills"] += 1
+            if ast == me and team_of(vic, r) != my_team[r]:
+                assists += 1
+                ka_round[r] = True
+                flash_assists += bool(d.get("assistedflash"))
+            if vic == me:
+                add_pos("d", d, "user", r)       # wo ich gestorben bin
+                if att and att != me:
+                    add_pos("a", d, "attacker", r)  # wo mein Killer stand
+                deaths_me += 1
+                died_round[r] = True
+                side[my_team[r]]["deaths"] += 1
+                # Trade: Mörder stirbt innerhalb des Fensters durch einen Teamkollegen
+                t0 = int(d["tick"])
+                for d2 in deaths[i + 1:]:
+                    if int(d2["tick"]) - t0 > trade_ticks:
+                        break
+                    if d2["_vic"] == att and team_of(d2["_att"], r) == my_team[r]:
+                        traded_round[r] = True
+                        break
+
+        # ---------------- Schaden (ADR), pro Opfer und Runde auf 100 HP gedeckelt
+        hurts = []
+        for h in ev(parser, "player_hurt"):
+            r = round_of(int(h["tick"]))
+            if r >= 0:
+                h["_r"] = r
+                hurts.append(h)
+        hurts.sort(key=lambda h: int(h["tick"]))
+        hp_left: dict[tuple, int] = defaultdict(lambda: 100)
+        dmg = util_dmg = 0
+        dmg_round = [0] * n_rounds
+        my_gun_hits = []   # (tick, weapon, head) für die Treffer-Zuordnung
+        for h in hurts:
+            r = h["_r"]
+            vic, att = sid(h.get("user_steamid")), sid(h.get("attacker_steamid"))
+            key = (r, vic)
+            real_dmg = min(int(h.get("dmg_health") or 0), hp_left[key])
+            hp_left[key] -= real_dmg
+            if att and att != vic and team_of(att, r) != team_of(vic, r):
+                sb[att]["dmg"] += real_dmg
+            if att == me and vic != me and team_of(vic, r) != my_team[r]:
+                dmg += real_dmg
+                dmg_round[r] += real_dmg
+                w = wname(h.get("weapon"))
+                if w in UTILITY_WEAPONS:
+                    util_dmg += real_dmg
+                elif is_gun(w) and w not in SHOTGUNS:
+                    my_gun_hits.append((int(h["tick"]), w, is_head(h.get("hitgroup"))))
+
+        # ---------------- Schüsse: Genauigkeit und Bewegung
+        fires = []
+        for f in ev(parser, "weapon_fire", player=["velocity_X", "velocity_Y"]):
+            if sid(f.get("user_steamid")) != me or round_of(int(f["tick"])) < 0:
+                continue
+            w = wname(f.get("weapon"))
+            if is_gun(w) and w not in SHOTGUNS:
+                f["_w"] = w
+                fires.append(f)
+        fires.sort(key=lambda f: int(f["tick"]))
+        speeds = shot_speeds(parser, fires, me)
+
+        aim = Counter()
+        aim_weapons: dict[str, list[int]] = defaultdict(lambda: [0, 0])  # Waffe -> [Schüsse, Treffer]
+        # Treffer werden dem passenden Schuss zugeordnet, unabhängig vom Waffennamen,
+        # weil CS2 eine Waffe beim Schuss und beim Treffer teils unterschiedlich benennt.
+        hit_pool = sorted([t, head, False] for t, _w, head in my_gun_hits)
+        j = 0
+        last_shot = -10**9
+        for f, speed in zip(fires, speeds):
+            t, w = int(f["tick"]), f["_w"]
+            first = t - last_shot > FIRST_SHOT_GAP
+            last_shot = t
+            hit = None
+            while j < len(hit_pool) and hit_pool[j][0] < t:
+                j += 1
+            k = j
+            while k < len(hit_pool) and hit_pool[k][0] <= t + HIT_WINDOW:
+                if not hit_pool[k][2]:
+                    hit_pool[k][2] = True
+                    hit = hit_pool[k]
+                    break
+                k += 1
+            moving = speed is not None and speed > MOVING_SPEED
+            aim["shots"] += 1
+            aim["hits"] += hit is not None
+            aim["head_hits"] += bool(hit and hit[1])
+            aim_weapons[w][0] += 1
+            aim_weapons[w][1] += hit is not None
+            if first:
+                aim["first_shots"] += 1
+                aim["first_hits"] += hit is not None
+            if speed is not None:
+                aim["speed_known"] += 1
+                aim["moving_shots"] += moving
+                aim["moving_hits"] += moving and hit is not None
+                aim["standing_hits"] += (not moving) and hit is not None
+
+        # ---------------- Runden, KAST, Clutches
+        won = [winners[r] == my_team[r] and my_team[r] != 0 for r in range(n_rounds)]
+        kast = sum(ka_round[r] or not died_round[r] or traded_round[r] for r in range(n_rounds))
+        for r in range(n_rounds):
+            side[my_team[r]]["rounds"] += 1
+            side[my_team[r]]["won"] += won[r]
+
+        clutch_att = clutch_won = 0
+        clutch_detail = Counter()
+        clutch_round = [""] * n_rounds
+        by_round = defaultdict(list)
+        for d in deaths:
+            by_round[d["_r"]].append(d)
+        for r in range(n_rounds):
+            mt = my_team[r]
+            mates = {s for s, t in round_teams[r].items() if t == mt}
+            enemies = {s for s, t in round_teams[r].items() if t in (2, 3) and t != mt}
+            alive_m, alive_e = set(mates), set(enemies)
+            situation = None
+            for d in by_round[r]:
+                alive_m.discard(d["_vic"])
+                alive_e.discard(d["_vic"])
+                if situation is None and alive_m == {me} and alive_e:
+                    situation = len(alive_e)
+            if situation:
+                clutch_att += 1
+                clutch_won += won[r]
+                clutch_detail[f"1v{situation}"] += 1
+                clutch_round[r] = f"1v{situation}"
+                if won[r]:
+                    clutch_detail[f"1v{situation}_won"] += 1
+
+        mk = Counter(min(k, 5) for k in kills_per_round if k > 0)
+        rating = hltv_rating(kills, deaths_me, n_rounds, mk)
+
+        rounds_won = sum(won)
+        rounds_lost = n_rounds - rounds_won
+        result = "W" if rounds_won > rounds_lost else ("L" if rounds_won < rounds_lost else "D")
+
+        # ---------------- Scoreboard (alle Spieler, Team aus Sicht der letzten Runde)
+        last = n_rounds - 1
+        scoreboard = []
+        for s, t in round_teams[last].items():
+            if t not in (2, 3) or not s or s == "0":
+                continue
+            c = sb[s]
+            pmk = Counter(min(k, 5) for k in sb_rk[s].values() if k > 0)
+            scoreboard.append({
+                "id": s, "name": names.get(s, s), "mate": t == my_team[last],
+                "k": c["k"], "d": c["d"], "a": c["a"], "hs": c["hs"],
+                "adr": round(c["dmg"] / n_rounds, 1),
+                "rating": round(hltv_rating(c["k"], c["d"], n_rounds, pmk), 3),
+            })
+        scoreboard.sort(key=lambda p: (-p["mate"], -p["rating"]))
+
+        def safe_replay():
+            try:
+                return build_replay(parser, map_name, me, start_tick, end_ticks, boundaries, round_teams,
+                                    names, deaths, winners, round_of)
+            except Exception:
+                if os.environ.get("CS2_DEBUG"):
+                    traceback.print_exc()
+                return None
+
+        highlights = find_highlights(deaths, me, n_rounds, won, clutch_round, team_of)
+
+        rounds_detail = [{
+            "w": won[r], "s": "CT" if my_team[r] == 3 else "T" if my_team[r] == 2 else "?",
+            "k": kills_per_round[r], "d": died_round[r], "dmg": dmg_round[r],
+            "e": entry_round[r], "c": clutch_round[r],
+        } for r in range(n_rounds)]
+
+        return {
+            "v": DATA_VERSION,
+            "map": map_name,
+            "date": match_date(path)[0],
+            "date_src": match_date(path)[1],
+            "rounds": n_rounds,
+            "rounds_won": rounds_won,
+            "rounds_lost": rounds_lost,
+            "result": result,
+            "kills": kills,
+            "deaths": deaths_me,
+            "assists": assists,
+            "hs": hs,
+            "damage": dmg,
+            "util_damage": util_dmg,
+            "flash_assists": flash_assists,
+            "kast_rounds": kast,
+            "entry_kills": entry_k,
+            "entry_deaths": entry_d,
+            "k2": mk[2], "k3": mk[3], "k4": mk[4], "k5": mk[5],
+            "clutch_attempts": clutch_att,
+            "clutch_won": clutch_won,
+            "t_rounds": side[2]["rounds"], "t_won": side[2]["won"],
+            "t_kills": side[2]["kills"], "t_deaths": side[2]["deaths"],
+            "ct_rounds": side[3]["rounds"], "ct_won": side[3]["won"],
+            "ct_kills": side[3]["kills"], "ct_deaths": side[3]["deaths"],
+            "rating": round(rating, 3),
+            "player_name": names.get(me, ""),
+            "weapons": dict(weapons),
+            "clutch_detail": dict(clutch_detail),
+            "aim": dict(aim),
+            "aim_weapons": {w: v for w, v in aim_weapons.items()},
+            "scoreboard": scoreboard,
+            "rounds_detail": rounds_detail,
+            "positions": positions,
+            "highlights": highlights,
+            "playdemo": playdemo_cmd(path),
+            "_walk": walk_grid(parser, map_name, start_tick, end_ticks[-1]),
+            "_replay": safe_replay(),
+        }
+    finally:
+        if tmp:
+            tmp.unlink(missing_ok=True)
+
+
+# --------------------------------------------------------------------------- database
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS matches (
+    demo_key TEXT PRIMARY KEY,
+    file TEXT, steamid TEXT, data TEXT, parsed_at TEXT
+);
+CREATE TABLE IF NOT EXISTS walk (
+    demo_key TEXT PRIMARY KEY, map TEXT, data TEXT
+);
+CREATE TABLE IF NOT EXISTS skipped (
+    demo_key TEXT PRIMARY KEY, file TEXT, steamid TEXT, reason TEXT
+);
+"""
+
+
+def db() -> sqlite3.Connection:
+    con = sqlite3.connect(DB_PATH)
+    con.executescript(SCHEMA)
+    return con
+
+
+def known_keys(con, me: str) -> set[str]:
+    """Bereits ausgewertete Demos. Einträge einer älteren Datenversion zählen nicht,
+    damit sie automatisch neu ausgewertet werden, solange die Demo noch existiert."""
+    keys = {r[0] for r in con.execute("SELECT demo_key FROM skipped WHERE steamid=?", (me,))}
+    for key, data in con.execute("SELECT demo_key, data FROM matches WHERE steamid=?", (me,)):
+        if json.loads(data).get("v", 1) >= DATA_VERSION:
+            keys.add(key)
+    return keys
+
+
+def refresh_dates(con, me: str, demos: list[Path]) -> int:
+    """Korrigiert gespeicherte Daten auf das echte Spieldatum, ohne die Demo neu auszuwerten."""
+    by_key = {demo_key(d): d for d in demos}
+    fixed = 0
+    for key, data in con.execute("SELECT demo_key, data FROM matches WHERE steamid=?", (me,)).fetchall():
+        m = json.loads(data)
+        if m.get("date_src") == "match" or key not in by_key:
+            continue
+        date, src = match_date(by_key[key])
+        if src == "match":
+            m["date"], m["date_src"] = date, src
+            con.execute("UPDATE matches SET data=? WHERE demo_key=? AND steamid=?", (json.dumps(m), key, me))
+            fixed += 1
+    con.commit()
+    return fixed
+
+
+def reset_database(con, demos: list[Path]) -> bool:
+    """Löscht alle gespeicherten Matches nach Rückfrage."""
+    present = {demo_key(d) for d in demos}
+    total = con.execute("SELECT COUNT(*) FROM matches").fetchone()[0]
+    lost = sum(1 for (k,) in con.execute("SELECT demo_key FROM matches") if k not in present)
+    print("\n  DATENBANK ZURÜCKSETZEN")
+    print(f"  Gespeichert: {total} Matches. Davon haben {total - lost} noch eine Demo-Datei.")
+    if lost:
+        print(f"  ACHTUNG: {lost} Matches haben keine Demo mehr und sind danach endgültig weg.")
+    print(f"  Alle {len(demos)} vorhandenen Demos werden anschließend neu eingelesen.")
+    try:
+        answer = input("  Wirklich zurücksetzen? Zum Bestätigen 'ja' eingeben: ").strip().lower()
+    except EOFError:
+        answer = ""
+    if answer != "ja":
+        print("  Abgebrochen, nichts wurde gelöscht.\n")
+        return False
+    con.execute("DELETE FROM matches")
+    con.execute("DELETE FROM walk")
+    shutil.rmtree(REPLAY_DIR, ignore_errors=True)
+    con.execute("DELETE FROM skipped")
+    con.commit()
+    con.execute("VACUUM")
+    print("  Datenbank geleert.\n")
+    return True
+
+
+# --------------------------------------------------------------------------- dashboard
+def merged_walk(con) -> dict[str, list]:
+    """Grundriss pro Map aus allen Demos: Liste [cx, cy, Ebene, Anzahl]."""
+    per_map: dict[str, Counter] = defaultdict(Counter)
+    for map_name, data in con.execute("SELECT map, data FROM walk"):
+        per_map[map_name].update(json.loads(data))
+    out = {}
+    for map_name, grid in per_map.items():
+        out[map_name] = [[*map(int, k.split(",")), v] for k, v in grid.items()]
+    return out
+
+
+def build_dashboard(con, me: str) -> Path:
+    rows = con.execute("SELECT file, data FROM matches WHERE steamid=?", (me,)).fetchall()
+    matches = []
+    for file, data in rows:
+        m = json.loads(data)
+        m["file"] = file
+        matches.append(m)
+    matches.sort(key=lambda m: m["date"])
+    payload = {
+        "generated": datetime.now().isoformat(timespec="minutes"),
+        "steamid": me,
+        "player": next((m["player_name"] for m in reversed(matches) if m.get("player_name")), ""),
+        "matches": matches,
+        "walk": merged_walk(con),
+        "walk_cell": WALK_CELL,
+        "levels": {m: True for m in LEVELS},
+    }
+    html = TEMPLATE_PATH.read_text(encoding="utf-8")
+    blob = json.dumps(payload, ensure_ascii=False).replace("</", "<\\/")
+    DASHBOARD_PATH.write_text(html.replace("/*__DATA__*/null", blob), encoding="utf-8")
+    return DASHBOARD_PATH
+
+
+# --------------------------------------------------------------------------- main
+def guess_steamid(demos: list[Path]) -> str:
+    """Der Spieler, der in den meisten Demos vorkommt, bist vermutlich du."""
+    from demoparser2 import DemoParser
+
+    seen, names = Counter(), {}
+    for path in demos[-10:]:
+        real, tmp = open_demo(path)
+        try:
+            players = detect_players(DemoParser(str(real)))
+            seen.update(players.keys())
+            names.update(players)
+        except Exception:
+            pass
+        finally:
+            if tmp:
+                tmp.unlink(missing_ok=True)
+    if not seen:
+        return ""
+    # Wer in allen Demos vorkommt, ist ein Kandidat. Bei mehreren Kandidaten wird gefragt.
+    ranked = seen.most_common(10)
+    top = ranked[0][1]
+    if sum(1 for _, n in ranked if n == top) == 1 and top >= 5:
+        s = ranked[0][0]
+        print(f"\n  Erkannt: {names.get(s, s)} ({s})")
+        return s
+    print("\n  Wer von diesen Spielern bist du?")
+    for i, (s, n) in enumerate(ranked, 1):
+        print(f"    {i:>2}) {names.get(s, '?'):<24} {s}   in {n} Demos")
+    while True:
+        try:
+            choice = input("  Nummer eingeben (oder direkt deine SteamID64): ").strip()
+        except EOFError:
+            return ""
+        if choice.isdigit() and 1 <= int(choice) <= len(ranked):
+            return ranked[int(choice) - 1][0]
+        if choice.isdigit() and len(choice) == 17:
+            return choice
+        print("  Ungültige Eingabe.")
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description="CS2 Match Tracker")
+    ap.add_argument("--rebuild", action="store_true", help="alle Demos neu einlesen")
+    ap.add_argument("--only-dashboard", action="store_true", help="nur Dashboard neu bauen")
+    ap.add_argument("--reset", action="store_true",
+                    help="Datenbank komplett leeren und alle vorhandenen Demos neu einlesen")
+    ap.add_argument("--choose-player", action="store_true", help="Spieler (SteamID) neu auswählen")
+    ap.add_argument("--no-open", action="store_true", help="Dashboard nicht im Browser öffnen")
+    args = ap.parse_args()
+
+    cfg = load_config()
+    con = db()
+
+    if not args.only_dashboard:
+        try:
+            import demoparser2  # noqa: F401
+        except ImportError:
+            sys.exit("demoparser2 fehlt. Bitte den Tracker über start.bat starten.")
+
+        demos = collect_demos(cfg)
+        print(f"{len(demos)} Demo-Dateien gefunden.")
+        if not demos:
+            print("Tipp: In CS2 unter 'Deine Matches' Demos herunterladen oder in config.json "
+                  "unter demo_folders weitere Ordner eintragen.")
+
+        me = "" if args.choose_player else str(cfg.get("steamid64") or "").strip()
+        if not me and demos:
+            me = guess_steamid(demos)
+            if me:
+                cfg["steamid64"] = me
+                save_config(cfg)
+                print(f"  -> Gespeichert in config.json. Ändern mit:  start.bat --choose-player\n")
+        if not me:
+            sys.exit("Keine SteamID64 gesetzt. Bitte in config.json eintragen.")
+
+        if args.reset and not reset_database(con, demos):
+            return
+        if args.rebuild:
+            # Nur Demos neu auswerten, die noch existieren. Einträge gelöschter Demos bleiben erhalten.
+            present = [(demo_key(d), me) for d in demos]
+            con.executemany("DELETE FROM matches WHERE demo_key=? AND steamid=?", present)
+            con.executemany("DELETE FROM skipped WHERE demo_key=? AND steamid=?", present)
+            con.commit()
+            kept = con.execute("SELECT COUNT(*) FROM matches WHERE steamid=?", (me,)).fetchone()[0]
+            if kept:
+                print(f"{kept} Matches ohne vorhandene Demo bleiben unverändert gespeichert.")
+        fixed = refresh_dates(con, me, demos)
+        if fixed:
+            print(f"Bei {fixed} Matches wurde das Datum auf das echte Spieldatum korrigiert.")
+        done = known_keys(con, me)
+        todo = [d for d in demos if demo_key(d) not in done]
+        print(f"{len(todo)} Demos werden ausgewertet (neu oder mit älterer Tracker-Version eingelesen) ...")
+
+        for i, path in enumerate(todo, 1):
+            print(f"  [{i}/{len(todo)}] {path.name} ... ", end="", flush=True)
+            key = demo_key(path)
+            try:
+                res = analyze_demo(path, me)
+            except Exception as e:
+                print(f"Fehler: {e}")
+                if os.environ.get("CS2_DEBUG"):
+                    traceback.print_exc()
+                continue  # nicht als übersprungen merken -> nächster Lauf versucht es erneut
+            if res is None:
+                con.execute("INSERT OR REPLACE INTO skipped VALUES (?,?,?,?)",
+                            (key, path.name, me, "Spieler nicht gefunden / keine Runden"))
+                print("übersprungen (du bist nicht drin)")
+            else:
+                replay = res.pop("_replay", None)
+                if replay:
+                    res["replay"] = write_replay(key, replay)
+                walk = res.pop("_walk", None)
+                if walk:
+                    con.execute("INSERT OR REPLACE INTO walk VALUES (?,?,?)", (key, res["map"], json.dumps(walk)))
+                con.execute("INSERT OR REPLACE INTO matches VALUES (?,?,?,?,?)",
+                            (key, path.name, me, json.dumps(res), datetime.now().isoformat()))
+                print(f"{res['map']} {res['rounds_won']}:{res['rounds_lost']}  "
+                      f"{res['kills']}/{res['deaths']}/{res['assists']}  Rating {res['rating']:.2f}")
+            con.commit()
+    else:
+        me = str(cfg.get("steamid64") or "").strip()
+
+    out = build_dashboard(con, me)
+    print(f"\nDashboard: {out}")
+    if cfg.get("open_dashboard", True) and not args.no_open:
+        webbrowser.open(out.as_uri())
+
+
+if __name__ == "__main__":
+    main()
