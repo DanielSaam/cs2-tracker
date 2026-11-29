@@ -894,7 +894,7 @@ def ensure_levels(map_name: str) -> None:
 LEVELS = {"de_nuke": -495, "de_vertigo": 11700, "de_train": -50}
 WALK_CELL = 24            # Rastergröße (Units) für den Map-Grundriss
 WALK_EVERY = 64           # jede wievielte Tick-Position (1 s) für den Grundriss gesammelt wird
-DATA_VERSION = 18  # erhöhen, wenn neue Stats dazukommen -> alte Einträge werden neu ausgewertet
+DATA_VERSION = 19  # erhöhen, wenn neue Stats dazukommen -> alte Einträge werden neu ausgewertet
 MOVING_SPEED = 100        # ab dieser Geschwindigkeit (Units/s) gilt ein Schuss als "in Bewegung"
 FIRST_SHOT_GAP = 32       # Ticks Pause (0,5 s), nach denen ein Schuss als "erster Schuss" zählt
 HIT_WINDOW = 2            # Ticks zwischen Schuss und Treffer-Event
@@ -1410,6 +1410,9 @@ def spray_stats(parser, me: str, round_of) -> tuple[list, dict]:
     state: dict[int, dict[str, dict]] = defaultdict(dict)
     for row in df.to_dict("records"):
         state[int(row["tick"])][sid(row.get("steamid"))] = row
+    died_at: dict[str, set[int]] = defaultdict(set)          # SteamID -> Todes-Ticks
+    for d in ev(parser, "player_death"):
+        died_at[sid(d.get("user_steamid"))].add(int(d["tick"]))
     my_hits: dict[int, list[float]] = defaultdict(list)     # Tick -> recoil_index meiner Kugeln mit Schaden
     for b in ev(parser, "bullet_damage"):
         if sid(b.get("attacker_steamid")) == me:
@@ -1444,29 +1447,37 @@ def spray_stats(parser, me: str, round_of) -> tuple[list, dict]:
             acc[i][2] += -(num(e["angles_x"]) - p)
         if run[0][1] != me or len(run) < SPRAY_MIN:
             continue
-        sprays.append(_my_spray(run, state, me, my_hits))
+        sprays.append(_my_spray(run, state, me, my_hits, died_at))
     sprays = [s for s in sprays if s and len(s[2]) >= SPRAY_MIN]
     return sprays, {w: [[n, round(sx, 3), round(sy, 3)] for n, sx, sy in acc] for w, acc in ref.items()}
 
 
-SPRAY_RESULT_S = 1.5     # Kill oder Tod bis so lange nach der letzten Kugel zählt als Ergebnis der Salve
+SPRAY_RESULT_S = 1.5     # eigener Tod bis so lange nach der letzten Kugel zählt als Ergebnis der Salve
+SPRAY_KILL_TICKS = 2     # Kill bis so viele Ticks nach der letzten Kugel gehört zur Salve (Todes-Tick = Treffer-Tick)
 
 
-def spray_context(spray: list, deaths: list, names: dict, me: str, round_of) -> list:
+def spray_context(spray: list, deaths: list, names: dict, me: str, round_of, next_t0: int | None = None) -> list:
     """Salve für Liste und Replay: [Waffe, Distanz m, Kugeln, Runde (ab 1), Start-Tick, Ziel-SteamID, Ziel-Name,
-    Ergebnis] mit Ergebnis "k" = Ziel getötet, "d" = selbst gestorben, "kd" = beides, "" = nichts davon."""
+    Ergebnis] mit Ergebnis "k" = Ziel getötet, "d" = selbst gestorben, "kd" = beides, "" = nichts davon.
+    Kill: nur durch eine Kugel dieser Salve (Todes-Tick bis SPRAY_KILL_TICKS nach der letzten Kugel), sonst würde
+    eine kurz darauf folgende Salve ihren Kill an diese weitergeben. Eigener Tod: bis SPRAY_RESULT_S nach der
+    letzten Kugel, aber nicht mehr während der nächsten eigenen Salve (next_t0)."""
     w, dist, bullets, t0, target = spray
-    end = t0 + bullets[-1][3] + int(SPRAY_RESULT_S * TICKRATE)
-    window = [d for d in deaths if t0 <= int(d["tick"]) <= end]
-    res = ("k" if any(d["_att"] == me and d["_vic"] == target for d in window) else "") +           ("d" if any(d["_vic"] == me for d in window) else "")
-    return [w, dist, bullets, round_of(t0) + 1, t0, target, names.get(target, target), res]
+    last = t0 + bullets[-1][3]
+    died_end = last + int(SPRAY_RESULT_S * TICKRATE)
+    if next_t0 is not None:
+        died_end = min(died_end, next_t0 - 1)
+    kill = any(d["_att"] == me and d["_vic"] == target and t0 <= int(d["tick"]) <= last + SPRAY_KILL_TICKS for d in deaths)
+    died = any(d["_vic"] == me and t0 <= int(d["tick"]) <= died_end for d in deaths)
+    return [w, dist, bullets, round_of(t0) + 1, t0, target, names.get(target, target), ("k" if kill else "") + ("d" if died else "")]
 
 
-def _my_spray(run: list, state: dict, me: str, my_hits: dict) -> list | None:
-    """Eine eigene Salve relativ zum Kopf des Ziels (siehe spray_stats)."""
+def _my_spray(run: list, state: dict, me: str, my_hits: dict, died_at: dict) -> list | None:
+    """Eine eigene Salve relativ zum Kopf des Ziels (siehe spray_stats). died_at: SteamID -> Todes-Ticks."""
     def offsets(t, e, target):
         enemy = state[t].get(target)
-        if not enemy or (num(enemy.get("health")) or 0) <= 0:
+        # Im Todes-Tick hat das Ziel schon 0 HP, die tödliche Kugel gehört aber noch zur Salve
+        if not enemy or ((num(enemy.get("health")) or 0) <= 0 and t not in died_at.get(target, ())):
             return None
         vals = [num(e.get(k)) for k in ("origin_x", "origin_y", "origin_z")] + [num(enemy.get(k)) for k in ("X", "Y", "Z")]
         if None in vals:
@@ -1969,7 +1980,9 @@ def analyze_demo(path: Path, me: str) -> dict | None:
         wduels, oduels = weapon_duels(parser, me, duel_events)
         crosshair = crosshair_stats(parser, me, end_ticks, round_of)
         sprays, recoil_ref = spray_stats(parser, me, round_of)
-        sprays = [spray_context(sp, deaths, names, me, round_of) for sp in sprays]
+        sprays.sort(key=lambda sp: sp[3])
+        sprays = [spray_context(sp, deaths, names, me, round_of, sprays[i + 1][3] if i + 1 < len(sprays) else None)
+                  for i, sp in enumerate(sprays)]
 
         # ---------------- Runden, KAST, Clutches
         won = [winners[r] == my_team[r] and my_team[r] != 0 for r in range(n_rounds)]

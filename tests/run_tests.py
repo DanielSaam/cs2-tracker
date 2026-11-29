@@ -66,14 +66,25 @@ def unit_tests() -> None:
     check(t.demo_base("a.dem.bz2") == t.demo_base("a.dem.gz") == t.demo_base("a.dem") == "a.dem", "demo_base()")
     check(t.pb_decode(t.pb_field_varint(1, 300) + t.pb_field_bytes(2, t.pb_field_varint(3, 5)) + t.pb_field_bytes(4, b"hi"))
           == {1: [300], 2: [{3: [5]}], 4: ["hi"]}, "pb_decode()")
-    # Ergebnis einer Salve: Kill am Ziel und/oder eigener Tod bis SPRAY_RESULT_S nach der letzten Kugel
+    # Ergebnis einer Salve: Kill nur durch eine eigene Kugel (bis SPRAY_KILL_TICKS nach der letzten), eigener Tod bis
+    # SPRAY_RESULT_S danach, aber nicht mehr während der nächsten Salve. Echter Fall: Salve ohne Treffer bekam den
+    # Kill einer kurz darauf folgenden Salve gegen denselben Gegner.
     sp = ["AK-47", 20.0, [[0, 0, 1, 0], [0.5, 0.2, 0, 6]], 5000, "T1"]
     dd = lambda tick, a, v: {"tick": tick, "_att": a, "_vic": v}
     late = 5006 + int(t.SPRAY_RESULT_S * t.TICKRATE)
-    res = [t.spray_context(sp, deaths, {"T1": "Kiwi"}, ME, lambda x: 3)[7] for deaths in (
-        [dd(5010, ME, "T1")], [dd(5020, "T1", ME)], [dd(5010, ME, "T1"), dd(5030, "X", ME)], [dd(late + 1, ME, "T1")],
-        [dd(5010, ME, "T2")], [dd(4990, "T1", ME)])]
-    check(res == ["k", "d", "kd", "", "", ""], f"spray_context(): Ergebnis {res}")
+    res = [t.spray_context(sp, deaths, {"T1": "Kiwi"}, ME, lambda x: 3, nxt)[7] for deaths, nxt in (
+        ([dd(5006, ME, "T1")], None), ([dd(5008, ME, "T1")], None), ([dd(5009, ME, "T1")], None),
+        ([dd(5020, "T1", ME)], None), ([dd(5006, ME, "T1"), dd(5030, "X", ME)], None), ([dd(late + 1, "T1", ME)], None),
+        ([dd(5006, ME, "T2")], None), ([dd(4990, "T1", ME)], None), ([dd(5070, "T1", ME)], 5060))]
+    check(res == ["k", "k", "", "d", "kd", "", "", "", ""], f"spray_context(): Ergebnis {res}")
+    # Die tödliche Kugel gehört zur Salve, obwohl das Ziel im Todes-Tick schon 0 HP hat; danach endet die Salve
+    head = lambda tick, hp: {"T1": {"X": 1000, "Y": 0, "Z": 0, "health": hp, "team_num": 2, "duck_amount": 0},
+                             ME: {"X": 0, "Y": 0, "Z": 0, "health": 100, "team_num": 3, "duck_amount": 0}}
+    state = {0: head(0, 100), 6: head(6, 100), 12: head(12, 0), 18: head(18, 0)}
+    run = [(tk, ME, "AK-47", {"angles_x": 0.0, "angles_y": 0.0, "origin_x": 0, "origin_y": 0, "origin_z": t.EYE_STAND,
+                              "recoil_index": float(i)}) for i, tk in enumerate((0, 6, 12, 18))]
+    one = t._my_spray(run, state, ME, {}, {"T1": {12}})
+    check(one is not None and [b[3] for b in one[2]] == [0, 6, 12], f"_my_spray(): tödliche Kugel {one and one[2]}")
     check(t.spray_context(sp, [], {"T1": "Kiwi"}, ME, lambda x: 3)[3:7] == [4, 5000, "T1", "Kiwi"], "spray_context(): Felder")
     kv = t.parse_kv('"m" { "a" "1" // Kommentar\n "Sub" { "B" "x y" } bare 2 }')
     check(kv == {"m": {"a": "1", "sub": {"b": "x y"}, "bare": "2"}}, f"parse_kv(): {kv}")

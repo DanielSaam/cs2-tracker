@@ -120,7 +120,11 @@ Eigenheiten echter Demos:
   Ab Datenversion 18 (`spray_context()`): Salve = [Waffe, Distanz, Kugeln [dx, dy, Treffer, Ticks seit erster],
   Runde, Start-Tick, Ziel-ID, Ziel-Name, Ergebnis "k"/"d"/"kd"/""] (bis `SPRAY_RESULT_S` nach der letzten Kugel).
   Replay-Runden haben `shots` = [Tick, Spieler, Yaw] aus `fire_bullets` (alle Spieler) für die Schusslinien.
-  Geprüft mit echten Demos: 158 Salven, Ergebnis und Runde gegen `player_death` nachgerechnet, 0 Abweichungen;
+  Ab Datenversion 19: Kill zählt nur bis `SPRAY_KILL_TICKS` nach der letzten Kugel (vorher 1,5 s → eine Salve ohne
+  Treffer bekam den Kill der nächsten Salve gegen denselben Gegner), eigener Tod nur bis zur nächsten eigenen Salve.
+  Die tödliche Kugel gehört zur Salve: Im Todes-Tick hat das Ziel schon 0 HP (`died_at` aus `player_death`).
+  Kontrolle mit echten Demos: alle 57 Kill-Salven enden mit einem Treffer, keine hat einen Kill ohne Treffer.
+  Vorher geprüft: 158 Salven, Ergebnis und Runde gegen `player_death` nachgerechnet, 0 Abweichungen;
   Richtung der Schusslinien zum Ziel (aus Replay-Positionen) = seitlicher Fehler der Salve auf ~0,5°.
   Dashboard: Liste `renderSprayList`, Einzelansicht `drawSprayOne`, im Replay Panel `#rpSpray` und Zielmarkierung.
 - Kontext der Tode (`death_context()`, Feld `death_ctx`, ab Datenversion 16): pro eigenem Tod Runde, Sekunden seit
