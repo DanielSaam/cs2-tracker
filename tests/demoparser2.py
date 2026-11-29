@@ -50,7 +50,7 @@ class DemoParser:
         return self._k
 
     def parse_header(self):
-        return {"map_name": self.d["map"]}
+        return {"map_name": self.d["map"], "server_name": self.d.get("server", "Valve Counter-Strike 2 (Test)")}
 
     def parse_event(self, name, player=None, other=None):
         return pd.DataFrame(self.d["events"].get(name, []))

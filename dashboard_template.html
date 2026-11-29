@@ -105,6 +105,10 @@
   .csr.big{font-size:24px;padding:2px 12px 2px 10px}
   .csd{font-weight:700;font-variant-numeric:tabular-nums;margin-left:6px;white-space:nowrap}
   .csflow{display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap}
+  .mode{display:inline-block;padding:1px 8px;border-radius:999px;font-size:11px;font-weight:700;letter-spacing:.3px;
+    color:var(--m);background:color-mix(in srgb,var(--m) 16%,transparent);border:1px solid color-mix(in srgb,var(--m) 45%,transparent);
+    white-space:nowrap;vertical-align:middle}
+  h2 .mode{font-size:12px;margin-left:6px}
   .csflow .arrow{color:var(--muted)}
   .tabs{display:flex;flex-wrap:wrap;gap:4px;border-bottom:1px solid var(--line)}
   .tabs button{background:none;border:0;border-bottom:2px solid transparent;color:var(--muted);font:inherit;font-weight:600;
@@ -137,6 +141,7 @@
     <div class="sub" id="meta"></div>
   </div>
   <div class="filters">
+    <select id="fMode"></select>
     <select id="fMap"></select>
     <select id="fLast">
       <option value="0">Alle Matches</option>
@@ -353,6 +358,19 @@ function aimAgg(ms) {
   };
 }
 
+// ---------------- Art des Matches – Feld "mode" ab Datenversion 14, ältere Matches über den Rang-Typ
+const MODES = {   // Schlüssel wie match_mode() in cs2tracker.py: [Anzeigename, Farbe]
+  premier: ["Premier", "#d4a72c"], competitive: ["Competitive", "#4caf50"], wingman: ["Wingman", "#26a6d1"],
+  faceit: ["FACEIT", "#ff5500"], valve: ["Valve-Matchmaking", "#8d93a1"], community: ["Community-Server", "#9b7bd4"],
+};
+const modeOf = m => m.mode || (m.cs ? { 11: "premier", 12: "competitive", 7: "wingman" }[m.cs.type] : null) || null;
+function modePill(m) {
+  const k = modeOf(m);
+  if (!k) return `<span class="sub" title="Unbekannt (mit einer älteren Version eingelesen, Demo nicht mehr vorhanden)">–</span>`;
+  const [label, color] = MODES[k];
+  return `<span class="mode" style="--m:${color}" title="${esc(m.server || label)}">${label}</span>`;
+}
+
 // ---------------- CS Rating (Premier) – gibt es erst ab Datenversion 13 (Feld "cs")
 const RANK_PREMIER = 11;   // wie in cs2tracker.py
 const RANK_MODES = { 11: "Premier", 12: "Competitive", 7: "Wingman" };
@@ -408,6 +426,8 @@ let sortKey = "date", sortDir = -1;
 
 function filtered() {
   let ms = DATA.matches.slice();
+  const mode = $("#fMode").value;
+  if (mode) ms = ms.filter(m => (modeOf(m) || "?") === mode);
   const map = $("#fMap").value;
   if (map) ms = ms.filter(m => m.map === map);
   const last = +$("#fLast").value;
@@ -578,7 +598,7 @@ function render() {
   <section class="card">
     <h2>Matches <span class="sub">Klick auf ein Match für Details · ≈ = nur Dateidatum bekannt</span></h2>
     <div class="scroll"><table id="mt"><thead><tr>
-      ${[["date", "Datum"], ["map", "Map"], ["score", "Ergebnis"], ["kills", "K"], ["deaths", "D"], ["assists", "A"],
+      ${[["date", "Datum"], ["modeName", "Modus"], ["map", "Map"], ["score", "Ergebnis"], ["kills", "K"], ["deaths", "D"], ["assists", "A"],
          ["adr", "ADR"], ["hsp", "HS %"], ["kastp", "KAST"], ["rating", "Rating"], ["csr", "CS Rating"]]
         .map(([k, l]) => `<th data-k="${k}">${l}${sortKey === k ? (sortDir > 0 ? " ▲" : " ▼") : ""}</th>`).join("")}
     </tr></thead><tbody>${matchRows(ms)}</tbody></table></div>
@@ -652,7 +672,7 @@ function openMatch(file) {
   const m = DATA.matches.find(x => x.file === file);
   if (!m) return;
   const box = $("#overlay");
-  const head = `<div class="top"><div><h2>${mapName(m.map)} <span class="${m.result}">${m.rounds_won}:${m.rounds_lost}</span></h2>
+  const head = `<div class="top"><div><h2>${mapName(m.map)} <span class="${m.result}">${m.rounds_won}:${m.rounds_lost}</span>${modePill(m)}</h2>
       <div class="sub">${showDate(m)} · ${esc(m.file)}</div>
       ${m.cs ? `<div style="margin-top:8px">${csFlow(m.cs)}</div>` : ""}</div><button class="close" id="close">Schließen ✕</button></div>`;
   const mine = `<div class="tiles">
@@ -1231,10 +1251,11 @@ function matchRows(ms) {
     ...m, score: m.rounds_won - m.rounds_lost, adr: m.damage / m.rounds,
     hsp: m.kills ? m.hs / m.kills : 0, kastp: m.kast_rounds / m.rounds,
     csr: isPremier(m.cs) && m.cs.new ? m.cs.new : -1,
+    modeName: modeOf(m) ? MODES[modeOf(m)][0] : "~",
   }));
   rows.sort((x, y) => (x[sortKey] > y[sortKey] ? 1 : x[sortKey] < y[sortKey] ? -1 : 0) * sortDir);
   return rows.map(m => `<tr class="click" data-file="${esc(m.file)}" title="${esc(m.file)}">
-    <td>${showDate(m)}</td><td>${mapName(m.map)}</td>
+    <td>${showDate(m)}</td><td>${modePill(m)}</td><td>${mapName(m.map)}</td>
     <td><span class="${m.result}">${m.rounds_won}:${m.rounds_lost}</span></td>
     <td>${m.kills}</td><td>${m.deaths}</td><td>${m.assists}</td><td>${fmt(m.adr, 0)}</td>
     <td>${pct(m.hsp)}</td><td>${pct(m.kastp)}</td><td>${fmt(m.rating)}</td><td>${rankCell(m.cs)}</td></tr>`).join("");
@@ -1340,7 +1361,11 @@ function init() {
   $("#meta").textContent = `${DATA.matches.length} Matches · Stand ${DATA.generated.replace("T", " ")} · SteamID ${DATA.steamid}`;
   const maps = [...new Set(DATA.matches.map(m => m.map))].sort();
   $("#fMap").innerHTML = `<option value="">Alle Maps</option>` + maps.map(m => `<option value="${m}">${mapName(m)}</option>`).join("");
-  $("#fMap").onchange = render; $("#fLast").onchange = render;
+  const modes = Object.keys(MODES).filter(k => DATA.matches.some(m => modeOf(m) === k));
+  $("#fMode").innerHTML = `<option value="">Alle Modi</option>` + modes.map(k => `<option value="${k}">${MODES[k][0]}</option>`).join("")
+    + (DATA.matches.some(m => !modeOf(m)) ? `<option value="?">Unbekannt</option>` : "");
+  $("#fMode").style.display = modes.length > 1 || DATA.matches.some(m => !modeOf(m)) ? "" : "none";   // nur bei mehreren Modi zeigen
+  $("#fMap").onchange = render; $("#fLast").onchange = render; $("#fMode").onchange = render;
   window.onresize = () => render();
   $("#overlay").onclick = e => { if (e.target.id === "overlay") closeMatch(); };
   document.addEventListener("keydown", e => { if (e.key === "Escape") closeMatch(); });

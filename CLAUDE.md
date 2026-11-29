@@ -55,6 +55,9 @@ Tick-Props vorhanden und gefüllt sind, zeigt die Z-Verteilung für `LEVELS` und
 - Ebenen-Grenzen in `LEVELS` (Nuke −495, Vertigo 11700): `diagnose.py` mit einer Nuke-/Vertigo-Demo.
 - Ob `demo_gototick <tick>` in CS2 genau an der Parser-Tick-Position landet.
 - `.dem.info`: matchtime aus Feld 2 wird gelesen, ob das Datum stimmt, muss der Nutzer bestätigen.
+- Match-Art FACEIT (`match_mode()`): Erkennung über „faceit“ im `server_name` des Headers oder im Dateipfad ist mit
+  echten FACEIT-Demos noch nicht geprüft. `diagnose.py` gibt den `server_name` aus. Premier wurde mit 9 echten Demos
+  bestätigt (Valve-Servername „Valve Counter-Strike 2 …“, `rank_type_id` 11); Competitive/Wingman nur mit der Attrappe.
 
 Mit echten Demos bestätigt (Diagnose 29.11.2026, de_mirage): Grund-Stats, Spielerauswahl,
 Heatmap-Grundriss, Treffer-Zuordnung (Treffer werden unabhängig vom Waffennamen dem Schuss zugeordnet,

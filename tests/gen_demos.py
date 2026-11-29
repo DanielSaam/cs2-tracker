@@ -78,12 +78,15 @@ def make(seed, skill):
         tick = end + 448; r += 1
     # Rang am Matchende (rank_update) wie in echten Demos: Premier (Typ 11) mit CS Rating, dein Rating schließt
     # über die Matches lückenlos an, ein Spieler ohne Rating (0/0); Seed 3 ist Competitive (Typ 12, Rang 1–18).
+    # Seed 5 ist ein FACEIT-Match: anderer Servername, kein rank_update
     rb = random.Random(seed * 7919 + 1)
     premier = seed % 8 != 3
+    faceit = seed % 8 == 5
+    server = "FACEIT.com | CS2 Server (Test)" if faceit else "Valve Counter-Strike 2 eu_west Server (Test)"
     end_team = {s: (p["team_first"] if half_tick is None else 5 - p["team_first"]) for s, p in players.items()}
     won_team = 2 if score[2] > score[3] else 3
     ev["rank_update"] = []
-    for i, s in enumerate(players):
+    for i, s in enumerate(players if not faceit else []):
         delta = rb.randint(60, 520) * (1 if end_team[s] == won_team else -1)
         if not premier:
             old = rb.randint(5, 15); new = max(1, min(18, old + (1 if delta > 0 else -1)))
@@ -95,7 +98,8 @@ def make(seed, skill):
             old = rb.randint(8000, 31000); new = old + delta
         ev["rank_update"].append({"tick": tick, "user_steamid": s, "rank_type_id": 11 if premier else 12, "rank_old": old,
                                   "rank_new": new, "rank_change": float(new - old), "num_wins": rb.randint(5, 200)})
-    return {"map": d_map, "players": players, "half_tick": half_tick or 10**9, "events": ev}
+    ev["server_cvar"] = [{"tick": 10, "name": "mp_maxrounds", "value": "24"}]
+    return {"map": d_map, "server": server, "players": players, "half_tick": half_tick or 10**9, "events": ev}
 
 
 RATING = {"me": 14700}   # dein CS Rating, wird von Match zu Match fortgeschrieben

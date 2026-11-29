@@ -78,6 +78,9 @@ Dazu kommen:
 - **Wirtschaft:** Jede Runde wird nach dem Ausrüstungswert deines Teams am Ende der Kaufzeit eingeordnet
   (Pistole, Eco, Halb-/Force-Buy, voller Kauf), jeweils mit Siegquote und deinen Werten. Dazu Anti-Eco-Runden,
   Siege mit schwächerer Ausrüstung und wie oft du anders kaufst als dein Team.
+- **Art des Matches:** Premier, Competitive, Wingman, FACEIT, Valve-Matchmaking oder Community-Server, als farbiges
+  Etikett in der Match-Liste und in jedem Match. Oben lässt sich danach filtern, z. B. nur FACEIT-Matches auswerten.
+  FACEIT wird am Servernamen oder an „faceit“ im Ordnernamen erkannt (z. B. `demo_folders` mit einem Ordner `FACEIT`).
 - **CS Rating (Premier):** Dein Rating vor und nach jedem Match mit Plus/Minus, in den Farben der Rating-Stufen.
   Oben als Kachel (aktuelles Rating und Summe der Änderungen im Filter), im Verlauf als eigene Kurve, in der
   Match-Liste und in jedem Match für alle Spieler im Scoreboard. Bei Competitive- oder Wingman-Matches steht der Rang als Zahl.

@@ -222,7 +222,7 @@ def ev(parser, name, **kw):
 LEVELS = {"de_nuke": -495, "de_vertigo": 11700}   # Z-Grenze: darunter = untere Ebene
 WALK_CELL = 24            # Rastergröße (Units) für den Map-Grundriss
 WALK_EVERY = 64           # jede wievielte Tick-Position (1 s) für den Grundriss gesammelt wird
-DATA_VERSION = 13   # erhöhen, wenn neue Stats dazukommen -> alte Einträge werden neu ausgewertet
+DATA_VERSION = 14  # erhöhen, wenn neue Stats dazukommen -> alte Einträge werden neu ausgewertet
 MOVING_SPEED = 100        # ab dieser Geschwindigkeit (Units/s) gilt ein Schuss als "in Bewegung"
 FIRST_SHOT_GAP = 32       # Ticks Pause (0,5 s), nach denen ein Schuss als "erster Schuss" zählt
 HIT_WINDOW = 2            # Ticks zwischen Schuss und Treffer-Event
@@ -735,6 +735,28 @@ def crosshair_stats(parser, me: str, end_ticks: list[int], round_of) -> list[lis
 
 
 RANK_PREMIER = 11   # rank_type_id: 11 = Premier (CS Rating), 12 = Competitive (Rang pro Map), 7 = Wingman
+RANK_MODES = {11: "premier", 12: "competitive", 7: "wingman"}
+
+
+def match_mode(server_name: str, rank_type: int | None, n_players: int, max_rounds: int | None, path: str = "") -> str:
+    """Art des Matches: premier, competitive, wingman, faceit, valve (Valve-Matchmaking ohne Rang-Info)
+    oder community. FACEIT wird am Servernamen oder Dateipfad erkannt (mit echten FACEIT-Demos noch nicht geprüft)."""
+    server = (server_name or "").lower()
+    if "faceit" in server or "faceit" in path.lower():
+        return "faceit"
+    if server.startswith("valve"):
+        if rank_type in RANK_MODES:
+            return RANK_MODES[rank_type]
+        if 0 < n_players <= 4 or max_rounds == 16:
+            return "wingman"
+        return "valve"
+    return "community"
+
+
+def last_cvar(parser, name: str) -> str | None:
+    """Letzter Wert einer Server-Variable aus den server_cvar-Events."""
+    vals = [e.get("value") for e in ev(parser, "server_cvar") if e.get("name") == name]
+    return str(vals[-1]) if vals else None
 
 
 def rank_updates(parser) -> dict[str, dict]:
@@ -1131,6 +1153,14 @@ def analyze_demo(path: Path, me: str) -> dict | None:
         # ---------------- Scoreboard (alle Spieler, Team aus Sicht der letzten Runde)
         last = n_rounds - 1
         ranks = rank_updates(parser)
+        server = str(header.get("server_name") or "")
+        try:
+            max_rounds = int(last_cvar(parser, "mp_maxrounds") or 0) or None
+        except ValueError:
+            max_rounds = None
+        n_players = sum(1 for s, tm in round_teams[last].items() if tm in (2, 3) and s and s != "0")
+        my_rank = ranks.get(me)
+        mode = match_mode(server, my_rank["type"] if my_rank else None, n_players, max_rounds, str(path))
         scoreboard = []
         for s, t in round_teams[last].items():
             if t not in (2, 3) or not s or s == "0":
@@ -1195,7 +1225,9 @@ def analyze_demo(path: Path, me: str) -> dict | None:
             "econ": econ,
             "wduels": wduels,                # eigene Waffe -> [gewonnen, verloren, [[g, v] je Distanzklasse]]
             "oduels": oduels,                # Waffe des Gegners -> [gewonnen, verloren]
-            "cs": ranks.get(me),             # Rang/CS Rating: {type, old, new, change, wins} oder None
+            "cs": my_rank,                   # Rang/CS Rating: {type, old, new, change, wins} oder None
+            "mode": mode,                    # premier, competitive, wingman, faceit, valve, community
+            "server": server,
             "cp": crosshair,                # Begegnungen: [horizontal °, vertikal °, Distanz m, Zeit bis Treffer s|None]
             "k2": mk[2], "k3": mk[3], "k4": mk[4], "k5": mk[5],
             "clutch_attempts": clutch_att,

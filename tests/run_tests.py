@@ -49,6 +49,13 @@ def unit_tests() -> None:
     check(t.weapon_group("AK-47") == "AK-47" and t.weapon_group(float("nan")) is None, "weapon_group: Waffe/NaN")
     check([t.buy_kind(v, False) for v in (500, 1999, 2000, 3999, 4000)] == ["eco", "eco", "half", "half", "full"], "buy_kind()-Schwellen")
     check(t.buy_kind(5000, True) == "pistol", "buy_kind(): Pistolenrunde")
+    v = "Valve Counter-Strike 2 eu_west Server (srcds1)"
+    check([t.match_mode(v, 11, 10, 24), t.match_mode(v, 12, 10, 24), t.match_mode(v, 7, 4, 16),
+           t.match_mode(v, None, 4, None), t.match_mode(v, None, 10, 24)] ==
+          ["premier", "competitive", "wingman", "wingman", "valve"], "match_mode(): Valve-Modi")
+    check(t.match_mode("FACEIT.com register to play", None, 10, 24) == "faceit"
+          and t.match_mode("", None, 10, 24, "C:/Demos/faceit/match.dem.gz") == "faceit", "match_mode(): FACEIT")
+    check(t.match_mode("Mein Community Server", None, 10, 24) == "community", "match_mode(): Community-Server")
     m = 1 / t.UNIT_M   # 1 Meter in Units
     near = {"attacker_X": 0, "attacker_Y": 0, "attacker_Z": 0, "user_X": 5 * m, "user_Y": 0, "user_Z": 0}
     far = dict(near, user_X=35 * m)
@@ -109,6 +116,12 @@ def match_checks(name: str, m: dict, demo: dict) -> None:
     check(f["effective"] <= f["thrown"] and f["enemies"] >= f["effective"], p + "Flash-Werte inkonsistent")
     my_flashes = sum(1 for e in ev["flashbang_detonate"] if str(e["user_steamid"]) == ME and e["tick"] >= start)
     check(f["thrown"] == my_flashes, p + f"Flashes {f['thrown']} statt {my_flashes}")
+    faceit = "faceit" in demo.get("server", "").lower()
+    expected_mode = "faceit" if faceit else {11: "premier", 12: "competitive"}[ev["rank_update"][0]["rank_type_id"]]
+    check(m.get("mode") == expected_mode, p + f"Match-Art {m.get('mode')} statt {expected_mode}")
+    if faceit:
+        check(m.get("cs") is None, p + "FACEIT-Match sollte kein CS Rating haben")
+        return
     ru = {str(e["user_steamid"]): e for e in ev.get("rank_update", [])}
     mine = ru.get(ME)
     cs = m.get("cs")
@@ -156,7 +169,8 @@ def main() -> int:
         # CS Rating schließt über aufeinanderfolgende Premier-Matches lückenlos an (nachher = vorher im nächsten)
         chain = [m["cs"] for m in sorted(rows.values(), key=lambda m: m["date"]) if m.get("cs") and m["cs"]["type"] == t.RANK_PREMIER]
         check(len(chain) >= 2 and all(a["new"] == b["old"] for a, b in zip(chain, chain[1:])), "CS-Rating-Kette hat Lücken")
-        check(any(m.get("cs", {}).get("type") == 12 for m in rows.values()) or COUNT < 4, "Competitive-Match fehlt im Test")
+        check(any((m.get("cs") or {}).get("type") == 12 for m in rows.values()) or COUNT < 4, "Competitive-Match fehlt im Test")
+        check(any(m.get("mode") == "faceit" for m in rows.values()) or COUNT < 6, "FACEIT-Match fehlt im Test")
         dashboard_checks(t.DASHBOARD_PATH.read_text(encoding="utf-8"))
     finally:
         shutil.rmtree(work, ignore_errors=True)
