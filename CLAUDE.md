@@ -33,20 +33,30 @@ Optionen: `--rebuild`, `--reset`, `--only-dashboard`, `--choose-player`, `--no-o
 - Dashboard nach Änderungen im Browser ansehen und auf JS-Fehler prüfen.
 - Persönliches nie committen: `config.json`, `cs2stats.db`, `dashboard.html`, `replays/` (siehe `.gitignore`).
 
+## Diagnose
+
+`diagnose.py` / `diagnose.bat [demo]` prüft an einer echten Demo, ob alle erwarteten Event-Felder und
+Tick-Props vorhanden und gefüllt sind, zeigt die Z-Verteilung für `LEVELS` und gibt einen
+`demo_gototick`-Befehl zum manuellen Prüfen aus. Ausgabe auch in `diagnose.txt` (nicht committen).
+
 ## Offene Punkte (mit echten Demos noch nicht geprüft)
 
-Bisher wurde nur mit der Attrappe getestet. Annahmen, die mit echten Demos verifiziert werden sollten:
-- Feldnamen der Event-Props: `user_velocity_X/Y` bei `weapon_fire` (Fallback: Positionsdifferenz),
-  `attacker_X/Y/Z`, `user_X/Y/Z` bei `player_death`, `yaw` und `health` in `parse_ticks`.
-- Flags bei `player_death`: `noscope`, `penetrated`, `thrusmoke`, `attackerblind`, `attackerinair`.
-- Granaten-Events (`smokegrenade_detonate` usw., Felder `x/y/z`, `entityid`) und `bomb_planted` mit Position.
-- Ebenen-Grenzen in `LEVELS` (Nuke −495, Vertigo 11700).
+- Ebenen-Grenzen in `LEVELS` (Nuke −495, Vertigo 11700): `diagnose.py` mit einer Nuke-/Vertigo-Demo.
 - Ob `demo_gototick <tick>` in CS2 genau an der Parser-Tick-Position landet.
-- `.dem.info`: ob CS2 matchtime weiterhin in Feld 2 speichert.
+- `.dem.info`: matchtime aus Feld 2 wird gelesen, ob das Datum stimmt, muss der Nutzer bestätigen.
 
-Bereits mit echten Demos bestätigt: Grund-Stats, Spielerauswahl, Heatmap-Grundriss, Treffer-Zuordnung
-(Treffer werden unabhängig vom Waffennamen dem Schuss zugeordnet, weil CS2 Waffen beim Schuss und
-Treffer unterschiedlich benennt).
+Mit echten Demos bestätigt (Diagnose 29.11.2026, de_mirage): Grund-Stats, Spielerauswahl,
+Heatmap-Grundriss, Treffer-Zuordnung (Treffer werden unabhängig vom Waffennamen dem Schuss zugeordnet,
+weil CS2 Waffen beim Schuss und Treffer unterschiedlich benennt), alle genutzten Event-Felder
+(`user_velocity_X/Y` stimmt mit der Positionsdifferenz überein, `attacker_/user_X/Y/Z`, alle Kill-Flags,
+Granaten mit `x/y/z`/`entityid`, Bomben-Events mit Position), Tick-Props `yaw`, `health`, `team_num`.
+
+Eigenheiten echter Demos:
+- `round_officially_ended` kommt pro Runde doppelt mit gleichem Tick → Grenzen immer deduplizieren.
+- `player_death` liefert zusätzlich `distance`, `attacker_name`, `user_name`, `assister_X/Y/Z`.
+- `player_blind` (mit `blind_duration`) ist vorhanden. Für spätere Features sind auch die Tick-Props `pitch`,
+  `balance`, `current_equip_value`, `armor_value`, `is_alive` und `active_weapon_name` vorhanden.
+  Die Tick-Prop `velocity_X` ist unbrauchbar (riesige Werte, oft leer).
 
 ## Ideen für später
 

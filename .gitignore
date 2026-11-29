@@ -4,6 +4,7 @@ cs2stats.db
 dashboard.html
 replays/
 tests/demos/
+diagnose.txt
 
 # Python
 .venv/

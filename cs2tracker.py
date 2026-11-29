@@ -214,7 +214,7 @@ def ev(parser, name, **kw):
 LEVELS = {"de_nuke": -495, "de_vertigo": 11700}   # Z-Grenze: darunter = untere Ebene
 WALK_CELL = 24            # Rastergröße (Units) für den Map-Grundriss
 WALK_EVERY = 64           # jede wievielte Tick-Position (1 s) für den Grundriss gesammelt wird
-DATA_VERSION = 6          # erhöhen, wenn neue Stats dazukommen -> alte Einträge werden neu ausgewertet
+DATA_VERSION = 7         # erhöhen, wenn neue Stats dazukommen -> alte Einträge werden neu ausgewertet
 MOVING_SPEED = 100        # ab dieser Geschwindigkeit (Units/s) gilt ein Schuss als "in Bewegung"
 FIRST_SHOT_GAP = 32       # Ticks Pause (0,5 s), nach denen ein Schuss als "erster Schuss" zählt
 HIT_WINDOW = 2            # Ticks zwischen Schuss und Treffer-Event
@@ -544,10 +544,11 @@ def analyze_demo(path: Path, me: str) -> dict | None:
         winners = [norm_team(e.get("winner")) for _, e in round_ends]
         n_rounds = len(end_ticks)
 
-        # Rundengrenzen: Ende der Nachrundenzeit (Fallback: round_end)
-        boundaries = sorted(
+        # Rundengrenzen: Ende der Nachrundenzeit (Fallback: round_end).
+        # Echte CS2-Demos enthalten round_officially_ended doppelt mit gleichem Tick -> als Menge sammeln.
+        boundaries = sorted({
             int(e["tick"]) for e in ev(parser, "round_officially_ended") if int(e["tick"]) >= start_tick
-        ) or end_ticks
+        }) or end_ticks
 
         def round_of(tick: int) -> int:
             if tick < start_tick:
