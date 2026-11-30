@@ -46,6 +46,17 @@ Der Tracker soll auch unter Linux laufen: keine Windows-only-APIs ohne `sys.plat
     `allow_reuse_address` aus (sonst zwei Server auf einem Port). Geprüft mit echten Daten im Browser (Radar, Replay,
     echter Steam-Abruf im Unterprozess). Dashboard: `show()` baut Kopf/Filter neu (Auswahl bleibt), `liveInit()`,
     `liveLoad()` leert `sprayRefCache` und `window.__replays`.
+  - KI-Coach (`coach_*`, Tabelle `coach` pro demo_key/steamid): `coach_facts()` baut ein Fakten-Paket (Werte mit
+    „Schnitt“ der `COACH_BASE_N` Matches davor und der Map, Tode/Utility/Wirtschaft, auffällige Runden 1-basiert,
+    `highlights.r` ist 0-basiert), `coach_chat()` ruft `<coach_url>/chat/completions` (OpenAI-Format, Ollama/llama.cpp/
+    LM Studio), `coach_unchecked()` prüft jede Zahl der Antwort gegen die Fakten (Komma/Punkt, Tausenderpunkt,
+    Rundung, ganze Zahlen ≤ `COACH_SMALL` frei) → einmal nachfragen, Rest als `unchecked` speichern. Das Modell soll
+    nie rechnen. `reasoning_effort: "none"` (`coach_reasoning`) ist Pflicht für Gemma 4: mit Denk-Modus > 5 min,
+    ohne ~10 s pro Bericht (geprüft 30.11.2026, gemma4-32k = Gemma 4 26B-A4B Q4_K_M, 18,5 GB, RTX 4080 Super 16 GB,
+    teilweise auf der CPU, 45 Token/s). Gibt ein Server 400 zurück, wird ohne `reasoning_effort` wiederholt.
+    Live: eigener Thread `coach_run()`, automatisch für neue Matches (`coach_auto`), bei laufendem CS2 in `coach_wait`
+    bis zum Schließen. Event `coach` (running/done/error), Dashboard `coachCard()`/`coachHtml()` (kleines Markdown,
+    „Runde N“ → Replay). `--coach [Demo]` für die Konsole, `CS2_DEBUG=1` zeigt das Fakten-Paket.
 - `dashboard_template.html` – komplettes Dashboard (HTML/CSS/Vanilla-JS, Canvas, keine Libraries).
   Python ersetzt `/*__DATA__*/null` durch die Daten → `dashboard.html`.
   Reiter (`TABS`, `curTab`, Hash in der URL): Alle Reiter werden gerendert, inaktive per CSS versteckt, damit die
@@ -64,7 +75,7 @@ Der Tracker soll auch unter Linux laufen: keine Windows-only-APIs ohne `sys.plat
 - `tests/` – Attrappe von `demoparser2`, Generator für simulierte Demos und Regressionstest `run_tests.py`
   (`test.bat`, ~100 s, siehe `tests/README.md`).
 
-Optionen: `--rebuild`, `--reset`, `--only-dashboard`, `--choose-player`, `--no-open`, `--serve`, Debug mit `CS2_DEBUG=1`.
+Optionen: `--rebuild`, `--reset`, `--only-dashboard`, `--choose-player`, `--no-open`, `--serve`, `--coach [Demo]`, Debug mit `CS2_DEBUG=1`.
 
 ## Arbeitsweise
 
@@ -185,4 +196,4 @@ Eigenheiten echter Demos:
 ## Ideen für später
 
 Granaten-Flugbahnen im 2D-Replay (fliegende Granaten aller Spieler), Ziele, weitere Tipps aus dem Brainstorming (Map-Pool für den Veto, Crosshair seitlich/vertikal als eigener Tipp,
-Todeszeitpunkt in der Runde, Spray nach Kugel-Nummer, Gegenstrafen im Duell, ungenutzte Granaten), KI-Coach über lokales Ollama, Zugriff vom Handy (Live-Server im LAN mit PIN), Game State Integration für Live-Daten im Match.
+Todeszeitpunkt in der Runde, Spray nach Kugel-Nummer, Gegenstrafen im Duell, ungenutzte Granaten), KI-Coach Stufe B (Fragen stellen, Wochen-/Abendbericht), Zugriff vom Handy (Live-Server im LAN mit PIN), Game State Integration für Live-Daten im Match.

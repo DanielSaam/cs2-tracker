@@ -175,6 +175,12 @@
   .live label{display:flex;align-items:center;gap:4px;cursor:pointer;white-space:nowrap}
   .live .mini:disabled{opacity:.5;cursor:default}
   @media(max-width:700px){.live #liveMsg{max-width:100%;white-space:normal}}
+  .coach{font-size:14px;line-height:1.55;max-width:860px}
+  .coach p{margin:6px 0} .coach ul{margin:6px 0;padding-left:20px} .coach li{margin:3px 0}
+  .coach b{color:var(--text)}
+  .rlink{color:var(--accent);cursor:pointer;text-decoration:underline dotted;text-underline-offset:3px}
+  .warn{color:var(--bad)}
+  #coachCard h2{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
   .legend{display:flex;gap:14px;font-size:12px;color:var(--muted);margin-top:6px}
   .legend i{display:inline-block;width:10px;height:3px;border-radius:2px;margin-right:5px;vertical-align:middle}
 </style>
@@ -1004,8 +1010,10 @@ function openMatch(file) {
       ${m.highlights && m.highlights.length ? `<div class="card"><h2>Highlights in diesem Match</h2>${m.highlights.map(h => hlRow(m, h, false)).join("")}</div>` : ""}
       <div class="card split">${sbTable("Dein Team", m.scoreboard.filter(p => p.mate))}${sbTable("Gegner", m.scoreboard.filter(p => !p.mate))}</div>`;
   }
-  box.innerHTML = `<div class="modal">${head}${mine}${body}</div>`;
+  box.innerHTML = `<div class="modal">${head}${mine}${coachCard(m)}${body}</div>`;
   box.classList.add("open");
+  openFile = m.file;
+  bindCoach(m);
   $("#close").onclick = closeMatch;
   bindHighlightButtons(box);
   if (m.replay) {
@@ -1013,7 +1021,73 @@ function openMatch(file) {
     box.querySelectorAll(".rd.click").forEach(el => el.onclick = () => openReplay(m, +el.dataset.r));
   }
 }
-function closeMatch() { stopReplay(); $("#overlay").classList.remove("open"); window.onresize = () => render(); }
+function closeMatch() { stopReplay(); openFile = null; $("#overlay").classList.remove("open"); window.onresize = () => render(); }
+
+// ---- KI-Coach: Bericht pro Match (Text vom lokalen Modell, Zahlen vom Tracker geprüft)
+let openFile = null;     // Match, dessen Detailansicht offen ist
+let coachOn = false;     // Live-Server mit eingestelltem Modell
+const coachBusy = {};    // Datei -> "running" oder Fehlermeldung
+
+function coachHtml(m, text) {
+  const inline = s => s.replace(/\*\*(.+?)\*\*/g, "<b>$1</b>")
+    .replace(/(^|[\s(])\*([^*\s][^*]*?)\*(?=[\s.,;:!?)]|$)/g, "$1<i>$2</i>")
+    .replace(/Runde (\d+)/g, (x, n) => m.replay && +n >= 1 && +n <= m.rounds ? `<a class="rlink" data-r="${n - 1}">${x}</a>` : x);
+  let html = "", list = false;
+  for (const raw of esc(text).split(/\n/)) {
+    const l = raw.trim(), li = l.match(/^(?:[-*•]|\d+[.)])\s+(.*)/);
+    if (li) { if (!list) { html += "<ul>"; list = true; } html += `<li>${inline(li[1])}</li>`; continue; }
+    if (list) { html += "</ul>"; list = false; }
+    if (l) html += `<p>${inline(l.replace(/^#+\s*/, ""))}</p>`;
+  }
+  return html + (list ? "</ul>" : "");
+}
+
+function coachCard(m) {
+  const c = m.coach, st = coachBusy[m.file], can = LIVE && coachOn;
+  if (!c && !can) return "";
+  const running = st === "running";
+  const btn = can ? `<button class="mini" id="coachGo" ${running ? "disabled" : ""}>${running ? "Coach denkt nach …" : c ? "Neu erzeugen" : "Coach fragen"}</button>` : "";
+  const err = st && !running ? `<div class="sub warn">${esc(st)}</div>` : "";
+  const body = c ? `<div class="coach">${coachHtml(m, c.text)}</div>
+      ${c.unchecked && c.unchecked.length ? `<div class="sub warn" style="margin-top:6px" title="Diese Zahlen stehen nicht in den Daten, die der Tracker dem Modell gegeben hat.">Nicht in den Daten gefunden, mit Vorsicht lesen: ${c.unchecked.map(esc).join(", ")}</div>` : ""}
+      <div class="sub" style="margin-top:6px">${esc(c.model || "")} · ${esc((c.created || "").replace("T", " "))} · Text vom KI-Modell, die Zahlen stammen aus dem Tracker${m.replay ? " · Klick auf eine Runde startet das Replay" : ""}</div>`
+    : `<div class="sub">${running ? "Das lokale Modell schreibt die Analyse, das dauert meist 10–60 s." : "Lass dir dieses Match von deinem lokalen KI-Modell analysieren."}</div>`;
+  return `<div class="card" id="coachCard"><h2>KI-Coach ${btn}</h2>${err}${body}</div>`;
+}
+
+function bindCoach(m) {
+  const card = $("#coachCard");
+  if (!card) return;
+  const go = $("#coachGo");
+  if (go) go.onclick = () => {
+    coachBusy[m.file] = "running"; refreshCoachCard(m.file);
+    livePost("api/coach", { file: m.file });
+  };
+  card.querySelectorAll(".rlink").forEach(a => a.onclick = () => openReplay(m, +a.dataset.r));
+}
+
+function refreshCoachCard(file) {
+  const card = $("#coachCard");
+  if (!card || openFile !== file) return;
+  const m = DATA.matches.find(x => x.file === file);
+  if (!m) return;
+  card.outerHTML = coachCard(m) || "<div></div>";
+  bindCoach(m);
+}
+
+function coachEvent(d) {
+  if (d.state === "running") coachBusy[d.file] = "running";
+  else if (d.state === "error") coachBusy[d.file] = d.msg || "Der Coach ist fehlgeschlagen.";
+  else delete coachBusy[d.file];
+  if (d.state === "done") {
+    liveLoad().then(() => {
+      refreshCoachCard(d.file);
+      const m = DATA.matches.find(x => x.file === d.file);
+      if (m && openFile !== d.file) toast(`KI-Coach fertig: ${mapName(m.map)} ${m.rounds_won}:${m.rounds_lost} · im Match öffnen`);
+    });
+  } else refreshCoachCard(d.file);
+  if (d.state === "error" && openFile !== d.file) toast("KI-Coach: " + (d.msg || "fehlgeschlagen"));
+}
 
 // ---------------- Spray-Wand (ab Datenversion 17). m.spray: [[Waffe, Distanz m, [[dx, dy, Treffer], ...]], ...] mit dx/dy
 // = Abstand der Kugel zum Kopf des Ziels. m.recoil_ref: {Waffe: [[Anzahl, Σx, Σy], ...]} = Rückstoß aller Spieler pro
@@ -2458,6 +2532,8 @@ function liveBar(s) {
   $("#liveMsg").title = msg;
   ["#liveCheck", "#liveBackup", "#liveRebuild"].forEach(id => $(id).disabled = !!(s.off || s.busy));
   if (s.auto_download != null) $("#liveAuto").checked = s.auto_download;
+  if (s.coach_model != null && !!s.coach_model !== coachOn) { coachOn = !!s.coach_model; if (openFile) refreshCoachCard(openFile); }
+  if (s.coach && coachBusy[s.coach] !== "running") { coachBusy[s.coach] = "running"; refreshCoachCard(s.coach); }
 }
 
 async function livePost(path, body) {
@@ -2487,6 +2563,7 @@ function liveInit() {
     const d = JSON.parse(e.data);
     if (d.version !== liveVersion) liveLoad(d.new);
   });
+  es.addEventListener("coach", e => coachEvent(JSON.parse(e.data)));
   es.onerror = () => liveBar({ off: true });   // EventSource verbindet sich selbst neu
 }
 init();

@@ -44,6 +44,23 @@ Das Dashboard öffnet sich unter `http://127.0.0.1:8730/` und aktualisiert sich 
 - Das Konsolenfenster muss offen bleiben. Beenden mit Strg+C. Der Server ist nur auf diesem PC erreichbar.
 - `dashboard.html` wird weiterhin bei jeder Änderung neu geschrieben und funktioniert auch ohne Server.
 
+### KI-Coach (optional, lokal)
+
+Ein lokales Sprachmodell schreibt zu einem Match eine kurze Analyse: bis zu drei Schwerpunkte mit konkreter Übung und
+was gut lief. Die Zahlen rechnet der Tracker selbst. Das Modell bekommt nur ein fertiges Fakten-Paket (deine Werte,
+Schnitt der Matches davor, auffällige Runden) und formuliert daraus den Text. Danach prüft der Tracker jede Zahl der
+Antwort. Steht eine nicht in den Fakten, fragt er einmal nach. Bleibt sie stehen, zeigt das Dashboard einen Hinweis.
+
+- Nötig ist ein lokaler Server mit OpenAI-kompatibler Schnittstelle: [Ollama](https://ollama.com), der Server von
+  llama.cpp oder LM Studio. Nichts verlässt deinen PC.
+- In `config.json` das Modell eintragen, z. B. `"coach_model": "gemma4-32k"`, bei Bedarf auch `coach_url`.
+- In der Live-Ansicht entsteht der Bericht automatisch für jedes neue Match, aber nur bei geschlossenem CS2,
+  damit das Modell dem Spiel keinen Grafikspeicher wegnimmt. In der Match-Ansicht gibt es **Coach fragen** bzw.
+  **Neu erzeugen**. Ein Klick auf „Runde N“ im Text startet das 2D-Replay dieser Runde.
+- Ohne Live-Ansicht: `start.bat --coach` (neuestes Match) oder `start.bat --coach <Demo-Datei>`.
+- Denk-Modelle (Gemma 4, Qwen 3 …) schreiben sonst erst seitenweise Überlegungen. Der Tracker schaltet das mit
+  `"coach_reasoning": "none"` ab. Mit Gemma 4 26B auf einer RTX 4080 Super dauert ein Bericht rund 10 s.
+
 ### Automatischer Download
 
 Beim ersten Start fragt der Tracker einmal, ob er neue Matches automatisch von Steam laden soll. Die Antwort steht danach
@@ -71,6 +88,11 @@ Spiel im CS2-Ordner `replays`, inklusive `.dem.info`. CS2 zeigt sie also auch un
 | `auto_download` | Neue Matches beim Start von Steam laden (`true`/`false`). `null` = beim nächsten Start einmal fragen. |
 | `download_folder` | Ziel für Downloads. Leer = CS2-Ordner `replays`. |
 | `live_port` | Port der Live-Ansicht (Standard 8730). Ist er belegt, nimmt der Tracker den nächsten freien. |
+| `coach_model` | Modell für den KI-Coach, z. B. `gemma4-32k`. Leer = Coach aus. |
+| `coach_url` | Adresse des KI-Servers, Standard `http://127.0.0.1:11434/v1` (Ollama). llama.cpp: meist `http://127.0.0.1:8080/v1`. |
+| `coach_auto` | Live-Ansicht: Bericht für neue Matches automatisch erzeugen (Standard `true`). |
+| `coach_reasoning` | Wird als `reasoning_effort` mitgeschickt, Standard `"none"` (Denk-Modus aus). `""` = nicht mitschicken. |
+| `coach_timeout` | Sekunden, die der Tracker auf eine Antwort wartet (Standard 300). |
 
 ## Befehle
 
@@ -78,6 +100,7 @@ Unter Linux jeweils das `.sh`-Skript statt der `.bat`-Datei verwenden.
 
 - `start.bat` liest neue Demos ein und baut das Dashboard.
 - `live.bat` (oder `start.bat --serve`) startet die Live-Ansicht (siehe oben).
+- `start.bat --coach [Demo]` lässt den KI-Coach das neueste (oder das angegebene) Match analysieren.
 - `start.bat --rebuild` wertet alle noch vorhandenen Demos neu aus (z. B. nach einem Update des Trackers). Matches, deren Demo du gelöscht hast, bleiben dabei unverändert gespeichert.
 - `start.bat --only-dashboard` baut nur das Dashboard neu.
 - `start.bat --choose-player` wählt neu aus, welcher Spieler du bist.

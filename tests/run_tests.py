@@ -621,6 +621,182 @@ def live_tests(work: Path) -> None:
     check("Fehler im Hintergrund" not in buf.getvalue(), "Live: Fehler im Hintergrund-Thread\n" + buf.getvalue()[-800:])
 
 
+
+def coach_tests(work: Path) -> None:
+    """KI-Coach mit einem OpenAI-kompatiblen Attrappen-Server: Fakten, Zahlenprüfung mit Nachfrage, Speicherung,
+    Fehler, Live-Server (von Hand, automatisch für neue Matches, nicht bei laufendem CS2)."""
+    import http.client
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    # Zahlen erkennen und prüfen
+    nums = [(v, d) for v, d, _ in t._numbers("Rating 1,35 und 0.84, CS 18.638, 65 %, 1v3, Runde 14, -2,5°")]
+    check(nums == [(1.35, 2), (0.84, 2), (18638.0, 0), (65.0, 0), (1.0, 0), (14.0, 0), (-2.5, 1)], f"_numbers(): {nums}")
+    facts = "Rating: 1,353 (Schnitt 0,94)\nADR: 101\nRunde 14: gestorben\nCS Rating: 18638"
+    check(t.coach_unchecked("**Rating 1,35** statt 0,94, ADR 101, Runde 14, 18.638, 3 Punkte, 1v2", facts) == [],
+          "coach_unchecked(): gültige Zahlen beanstandet")
+    bad = t.coach_unchecked("Rating 1,36, ADR 120, Runde 15", facts)
+    check(bad == ["1,36", "120", "15"], f"coach_unchecked(): {bad}")
+
+    # Fakten-Paket aus den Testdaten
+    con = t.db()
+    ms = []
+    for f, d in con.execute("SELECT file, data FROM matches"):
+        m = json.loads(d)
+        m["file"] = f
+        ms.append(m)
+    ms.sort(key=lambda m: m["date"])
+    last = ms[-1]
+    fx = t.coach_facts(last, ms)
+    check("None" not in fx and "nan" not in fx.lower() and f"{last['rounds_won']}:{last['rounds_lost']}" in fx
+          and f"Schnitt deiner {min(len(ms) - 1, t.COACH_BASE_N)} Matches davor" in fx and "## Auffällige Runden" in fx,
+          "coach_facts(): Fakten unvollständig\n" + fx[:400])
+    check(f"Kills/Tode/Assists: {last['kills']}/{last['deaths']}/{last['assists']}" in fx, "coach_facts(): K/D/A falsch")
+    check("Schnitt" not in t.coach_facts(ms[0], ms), "coach_facts(): erstes Match darf keinen Schnitt haben")
+
+    # Attrappe eines KI-Servers: erste Antwort mit erfundener Zahl, nach der Nachfrage korrekt
+    calls: list[dict] = []
+    mode = {"bad_first": True, "always_bad": False, "status": 200}
+
+    class Ai(BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            calls.append(body)
+            if mode["status"] != 200:
+                self.send_response(mode["status"])
+                self.end_headers()
+                self.wfile.write(b'{"error":"model not found"}')
+                return
+            user = body["messages"][1]["content"]
+            k = re.search(r"Kills/Tode/Assists: (\d+)/", user).group(1)
+            retry = len(body["messages"]) > 2
+            if mode["always_bad"]:
+                text = "Rating 9,99"
+            else:
+                text = (f"<think>intern</think>**Allein gestorben**\nDu hast {k} Kills.\n- Übung: näher am Team, Runde 1"
+                        + ("" if retry or not mode["bad_first"] else "\nRating 9,99 war schwach.") + "\n**Gut:** Aim")
+            out = json.dumps({"choices": [{"message": {"role": "assistant", "content": text}}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(out)))
+            self.end_headers()
+            self.wfile.write(out)
+
+        def log_message(self, *a):
+            pass
+
+    ai = ThreadingHTTPServer(("127.0.0.1", 0), Ai)
+    threading.Thread(target=ai.serve_forever, daemon=True).start()
+    cfg = dict(t.load_config(), coach_model="test-modell", coach_url=f"http://127.0.0.1:{ai.server_address[1]}/v1")
+    try:
+        m, rep = t.coach_match(con, cfg, ME)
+        check(m["file"] == last["file"] and len(calls) == 2 and rep["unchecked"] == [] and "9,99" not in rep["text"]
+              and "<think>" not in rep["text"] and calls[0]["model"] == "test-modell"
+              and calls[0]["messages"][0]["role"] == "system" and "9,99" in calls[1]["messages"][3]["content"],
+              f"coach_match(): Nachfrage bei erfundener Zahl ({len(calls)} Aufrufe, {rep['unchecked']})")
+        row = con.execute("SELECT model, text FROM coach WHERE demo_key=(SELECT demo_key FROM matches WHERE file=?)",
+                          (last["file"],)).fetchone()
+        check(row and row[0] == "test-modell" and row[1] == rep["text"], "coach_match(): Bericht nicht gespeichert")
+        pay = t.dashboard_payload(con, ME)
+        mc = next(x for x in pay["matches"] if x["file"] == last["file"]).get("coach") or {}
+        check(mc.get("text") == rep["text"] and sum(1 for x in pay["matches"] if x.get("coach")) == 1,
+              "dashboard_payload(): Coach-Bericht fehlt")
+        # Bleibt die erfundene Zahl auch nach der Nachfrage, wird sie gemeldet
+        calls.clear()
+        mode["always_bad"] = True
+        _, rep = t.coach_match(con, cfg, ME, ms[0]["file"])
+        mode["always_bad"] = False
+        check(len(calls) == 2 and rep["unchecked"] == ["9,99"], f"coach_match(): ungeprüfte Zahl {rep['unchecked']}")
+        # Fehler: Modell fehlt (404), kein Server, kein Modell eingestellt
+        mode["status"] = 404
+        for c, want in ((cfg, "nicht gefunden"), (dict(cfg, coach_url="http://127.0.0.1:9/v1"), "Kein KI-Server"),
+                        (dict(cfg, coach_model=""), "Kein Modell")):
+            try:
+                t.coach_match(con, c, ME)
+                check(False, f"coach_match(): Fehler „{want}“ erwartet")
+            except t.CoachError as e:
+                check(want in str(e), f"coach_match(): Fehlertext „{e}“ statt „{want}“")
+        mode["status"] = 200
+        con.execute("DELETE FROM coach")
+        con.commit()
+
+        # Live-Server: von Hand, bei laufendem CS2, automatisch für ein neues Match
+        old = (t.LIVE_SCAN_S, t.LIVE_SETTLE_S, t.cs2_running, t.download_subprocess)
+        cs2 = [False]
+        t.LIVE_SCAN_S, t.LIVE_SETTLE_S = 0.2, 0
+        t.cs2_running = lambda: cs2[0]
+        t.download_subprocess = lambda: None
+        copy = work / "demos" / "coach_neu.dem"
+        srv = None
+        buf = io.StringIO()
+        try:
+            with redirect_stdout(buf):
+                srv, live, port = t.start_live(con, cfg, ME, port=0)
+                threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True).start()
+                q = live.subscribe()
+                events: list = []
+
+                def got(state, file):
+                    end = time.time() + 30
+                    while time.time() < end:
+                        try:
+                            ev, d = q.get(timeout=0.2)
+                        except Exception:
+                            continue
+                        events.append((ev, d))
+                        if ev == "coach" and d.get("state") == state and d.get("file") == file:
+                            return True
+                    return False
+
+                def post(path, obj):
+                    c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+                    c.request("POST", path, body=json.dumps(obj).encode(),
+                              headers={"Host": f"127.0.0.1:{port}", t.LIVE_HEADER: "1", "Content-Type": "application/json"})
+                    r = c.getresponse()
+                    r.read()
+                    c.close()
+                    return r.status
+
+                check(live.snapshot()["coach_model"] == "test-modell", "Live: Status ohne coach_model")
+                check(post("/api/coach", {"file": last["file"]}) == 200 and got("done", last["file"]),
+                      "Live: Coach von Hand nicht fertig geworden")
+                d = json.loads(live.payload)
+                check((next(x for x in d["matches"] if x["file"] == last["file"]).get("coach") or {}).get("text"),
+                      "Live: /api/data ohne Coach-Bericht")
+                cs2[0] = True
+                check(post("/api/coach", {"file": last["file"]}) == 200 and got("error", last["file"])
+                      and "CS2 läuft" in events[-1][1]["msg"], "Live: Coach trotz laufendem CS2")
+                check(post("/api/coach", {"file": 5}) == 400, "Live: ungültige Coach-Anfrage angenommen")
+                # Neues Match bei laufendem CS2 -> Bericht wartet und kommt nach dem Schließen
+                n = len(calls)
+                src = next(x for x in sorted((work / "demos").iterdir()) if x.name.endswith(".dem"))
+                shutil.copy(src, copy)
+                end = time.time() + 30
+                while time.time() < end and copy.name not in live.coach_wait:
+                    time.sleep(0.05)
+                check(copy.name in live.coach_wait and len(calls) == n, "Live: Coach für neues Match lief trotz CS2")
+                cs2[0] = False
+                check(got("done", copy.name), "Live: Coach nach dem Schließen von CS2 nicht nachgeholt")
+        finally:
+            if srv:
+                live.stop.set()
+                srv.shutdown()
+                srv.server_close()
+            t.LIVE_SCAN_S, t.LIVE_SETTLE_S, t.cs2_running, t.download_subprocess = old
+            time.sleep(1.2)     # Hintergrund-Threads beenden ihre Runde
+            copy.unlink(missing_ok=True)
+            con.execute("DELETE FROM matches WHERE file=?", (copy.name,))
+            con.execute("DELETE FROM walk WHERE demo_key LIKE ?", (copy.name + "|%",))
+            con.execute("DELETE FROM coach")
+            con.commit()
+        check("Fehler im Hintergrund" not in buf.getvalue() and "KI-Coach: Fehler" not in buf.getvalue(),
+              "Live-Coach: Fehler im Hintergrund\n" + buf.getvalue()[-800:])
+    finally:
+        ai.shutdown()
+        ai.server_close()
+        con.close()
+
+
 def backup_tests(work: Path) -> None:
     """Sicherung, Wiederherstellung, Aufräumen und automatische Sicherung vor einer neuen Datenversion."""
     import builtins
@@ -780,6 +956,7 @@ def main() -> int:
         radar_checks(work, html, bgra)
         download_tests(work)
         live_tests(work)
+        coach_tests(work)
         backup_tests(work)
     finally:
         shutil.rmtree(work, ignore_errors=True)

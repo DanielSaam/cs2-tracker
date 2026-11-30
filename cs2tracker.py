@@ -59,6 +59,9 @@ DEFAULT_CONFIG = {
     "auto_download": None,     # None = beim nächsten Start einmal fragen
     "download_folder": "",     # leer = CS2-replays-Ordner (sonst demos/ im Tracker)
     "live_port": 8730,         # Port der Live-Ansicht (--serve), bei Belegung der nächste freie
+    "coach_url": "http://127.0.0.1:11434/v1",   # OpenAI-kompatibel: Ollama, llama.cpp-Server, LM Studio …
+    "coach_model": "",         # leer = KI-Coach aus, z. B. "gemma4-32k"
+    "coach_auto": True,        # Live-Ansicht: Bericht für neue Matches automatisch (nur bei geschlossenem CS2)
 }
 
 
@@ -2331,6 +2334,10 @@ CREATE TABLE IF NOT EXISTS walk (
 CREATE TABLE IF NOT EXISTS skipped (
     demo_key TEXT PRIMARY KEY, file TEXT, steamid TEXT, reason TEXT
 );
+CREATE TABLE IF NOT EXISTS coach (
+    demo_key TEXT, steamid TEXT, model TEXT, created TEXT, text TEXT, unchecked TEXT, seconds REAL,
+    PRIMARY KEY (demo_key, steamid)
+);
 """
 
 
@@ -2644,11 +2651,15 @@ def analyze_new(con, me: str, demos: list[Path], rebuild: bool = False, skip: se
 
 def dashboard_payload(con, me: str, img_base: str | None = None) -> dict:
     """Alle Daten für das Dashboard. img_base: Pfad zu maps/ aus Sicht der Seite (Standard: relativ zu dashboard.html)."""
-    rows = con.execute("SELECT file, data FROM matches WHERE steamid=?", (me,)).fetchall()
+    rows = con.execute("SELECT m.file, m.data, c.text, c.model, c.created, c.unchecked FROM matches m "
+                       "LEFT JOIN coach c ON c.demo_key = m.demo_key AND c.steamid = m.steamid WHERE m.steamid=?",
+                       (me,)).fetchall()
     matches = []
-    for file, data in rows:
+    for file, data, text, model, created, unchecked in rows:
         m = json.loads(data)
         m["file"] = file
+        if text:
+            m["coach"] = {"text": text, "model": model, "created": created, "unchecked": json.loads(unchecked or "[]")}
         matches.append(m)
     matches.sort(key=lambda m: m["date"])
     walk = merged_walk(con)
@@ -2677,6 +2688,355 @@ def build_dashboard(con, me: str) -> Path:
     blob = json.dumps(dashboard_payload(con, me), ensure_ascii=False).replace("</", "<\\/")
     DASHBOARD_PATH.write_text(html.replace("/*__DATA__*/null", blob), encoding="utf-8")
     return DASHBOARD_PATH
+
+
+# --------------------------------------------------------------------------- KI-Coach
+# Das Modell rechnet nichts: Python baut ein Fakten-Paket, das Modell gewichtet und formuliert nur.
+# Danach wird jede Zahl der Antwort gegen das Fakten-Paket geprüft (kleine Modelle erfinden gern Zahlen).
+COACH_URL = "http://127.0.0.1:11434/v1"
+COACH_TIMEOUT_S = 300      # beim ersten Aufruf lädt der Server das Modell erst in den Grafikspeicher
+COACH_BASE_N = 20          # Vergleich mit dem Schnitt der letzten so vielen Matches davor
+COACH_MAP_MIN = 3          # ab so vielen Matches auf der Map zusätzlich der Map-Schnitt
+COACH_ROUNDS = 12          # höchstens so viele auffällige Runden im Fakten-Paket
+COACH_SMALL = 5            # ganze Zahlen bis hier prüft die Zahlenkontrolle nicht (Aufzählung, „1v2“, „3 Schwerpunkte“)
+COACH_TEMPERATURE = 0.3
+COACH_REASONING = "none"   # reasoning_effort: Denk-Modus aus (Ollama), "" = nicht mitschicken
+MODE_NAMES = {"premier": "Premier", "competitive": "Competitive", "wingman": "Wingman", "faceit": "FACEIT"}
+BUY_NAMES = {"pistol": "Pistolenrunden", "eco": "Eco-Runden", "half": "Halb-/Force-Buys", "full": "volle Käufe"}
+
+COACH_SYSTEM = """Du bist ein erfahrener Counter-Strike-2-Coach und schreibst auf Deutsch eine kurze Analyse eines Matches.
+Regeln:
+- Nutze nur die Fakten aus der Nachricht. Erfinde keine Zahlen, Runden, Orte, Callouts oder Ereignisse.
+- Jede Zahl in deiner Antwort muss genau so in den Fakten stehen. Rechne nichts selbst aus, bilde keine Summen oder Differenzen.
+- Bewerte Werte im Vergleich zum Schnitt (steht in Klammern) und nicht für sich allein.
+- Die Schwerpunkte sind Dinge, die der Spieler verbessern kann. Lob gehört nur in die „Gut“-Zeile am Ende.
+- Verlorene Clutches gegen drei oder mehr Gegner sind normal und kein Schwerpunkt.
+- Höchstens drei Schwerpunkte, das Wichtigste zuerst. Jeder Schwerpunkt beginnt mit einer Überschrift in **fett**,
+  dann ein bis zwei Sätze zur Beobachtung mit Zahlen, dann eine konkrete Übung oder Verhaltensregel fürs nächste Match.
+- Wenn du dich auf eine Runde beziehst, schreibe „Runde N“ mit der Nummer aus den Fakten.
+- Zum Schluss eine Zeile, die mit „**Gut:**“ beginnt und sagt, was in diesem Match gut lief.
+- Keine Einleitung, keine Tabellen, keine Überschriften mit #, höchstens 220 Wörter. Sprich den Spieler mit „du“ an."""
+
+
+class CoachError(RuntimeError):
+    pass
+
+
+def _de(x: float, d: int = 2) -> str:
+    return f"{x:.{d}f}".replace(".", ",")
+
+
+def _pc(x: float) -> str:
+    return f"{round(x * 100)} %"
+
+
+def _median(xs: list) -> float | None:
+    xs = sorted(x for x in xs if x is not None)
+    if not xs:
+        return None
+    n = len(xs)
+    return xs[n // 2] if n % 2 else (xs[n // 2 - 1] + xs[n // 2]) / 2
+
+
+def coach_stats(ms: list[dict]) -> dict:
+    """Kennzahlen über mehrere Matches, gleiche Formeln wie agg()/deathCtxAgg() im Dashboard. None = keine Daten."""
+    s = lambda k: sum(m.get(k) or 0 for m in ms)
+    q = lambda a, b: a / b if b else None
+    r, k, d = s("rounds"), s("kills"), s("deaths")
+    aim, fl = Counter(), Counter()
+    for m in ms:
+        aim.update(m.get("aim") or {})
+        fl.update(m.get("flash") or {})
+    ctx = [c for m in ms for c in m.get("death_ctx") or []]
+    known = [c for c in ctx if c[2] is not None and c[2] >= 0]
+    cp = [c for m in ms for c in m.get("cp") or []]
+    return {
+        "n": len(ms), "rating": q(s("rating"), len(ms)), "kd": q(k, d) if d else (float(k) if ms else None),
+        "adr": q(s("damage"), r), "hs": q(s("hs"), k), "kast": q(s("kast_rounds"), r), "udr": q(s("util_damage"), r),
+        "entry": q(s("entry_kills"), s("entry_kills") + s("entry_deaths")),
+        "acc": q(aim["hits"], aim["shots"]), "first": q(aim["first_hits"], aim["first_shots"]),
+        "moving": q(aim["moving_shots"], aim["speed_known"]),
+        "alone": q(sum(1 for c in known if c[2] > ALONE_M), len(known)),
+        "over": q(sum(1 for c in ctx if c[1] is not None), len(ctx)), "traded": q(s("traded_deaths"), d),
+        "cp": _median([math.hypot(c[0], c[1]) for c in cp]), "cp_h": _median([abs(c[0]) for c in cp]),
+        "cp_v": _median([c[1] for c in cp]), "flash_eff": q(fl["effective"], fl["thrown"]),
+    }
+
+
+def coach_facts(m: dict, history: list[dict]) -> str:
+    """Fakten-Paket: Werte des Matches mit Schnitt davor (gesamt und auf der Map) und auffällige Runden."""
+    map_name = m["map"].split("_", 1)[-1].capitalize()
+    earlier = sorted((x for x in history if x["date"] < m["date"] and x.get("file") != m.get("file")),
+                     key=lambda x: x["date"])
+    base = coach_stats(earlier[-COACH_BASE_N:])
+    on_map = [x for x in earlier if x["map"] == m["map"]][-COACH_BASE_N:]
+    mp = coach_stats(on_map) if len(on_map) >= COACH_MAP_MIN else None
+    me = coach_stats([m])
+
+    def val(key: str, fmt) -> str:
+        ref = []
+        if base["n"] and base[key] is not None:
+            ref.append(f"Schnitt {fmt(base[key])}")
+        if mp and mp[key] is not None:
+            ref.append(f"auf {map_name} {fmt(mp[key])}")
+        return fmt(me[key]) + (f" ({', '.join(ref)})" if ref else "")
+
+    f2, f0, f1 = (lambda x: _de(x, 2)), (lambda x: _de(x, 0)), (lambda x: _de(x, 1) + "°")
+    res = {"W": "Sieg", "L": "Niederlage"}.get(m.get("result"), "Unentschieden")
+    when = m["date"].replace("T", " ")
+    try:
+        when = datetime.fromisoformat(m["date"]).strftime("%d.%m.%Y %H:%M")
+    except ValueError:
+        pass
+    L = ["## Match", f"Map: {map_name}, Modus: {MODE_NAMES.get(m.get('mode'), 'unbekannt')}, gespielt am {when}",
+         f"Ergebnis: {res} {m['rounds_won']}:{m['rounds_lost']} ({m['rounds']} Runden)"]
+    cs = m.get("cs") or {}
+    if cs.get("type") == RANK_PREMIER and cs.get("new"):
+        L.append(f"CS Rating: {cs.get('old') or '?'} → {cs['new']}" + (f" ({int(cs['change']):+d})" if cs.get("old") else ""))
+
+    head = f"## Deine Werte in diesem Match"
+    if base["n"]:
+        head += f" (in Klammern: Schnitt deiner {base['n']} Matches davor" + (
+            f", davon {mp['n']} auf {map_name}" if mp else "") + ")"
+    L += ["", head, f"Rating (1,00 = Durchschnitt aller Spieler): {val('rating', f2)}",
+          f"Kills/Tode/Assists: {m['kills']}/{m['deaths']}/{m['assists']}", f"K/D: {val('kd', f2)}",
+          f"ADR (Schaden pro Runde): {val('adr', f0)}"]
+    if me["hs"] is not None:
+        L.append(f"Headshot-Quote: {val('hs', _pc)}")
+    if me["kast"] is not None:
+        L.append(f"KAST (Runden mit Kill, Assist, Überleben oder Trade): {val('kast', _pc)}")
+    ek, ed = m.get("entry_kills") or 0, m.get("entry_deaths") or 0
+    if ek + ed:
+        L.append(f"Opening-Duelle (erstes Duell der Runde): {ek} gewonnen, {ed} verloren, Quote {val('entry', _pc)}")
+    for side, key in (("T", "t"), ("CT", "ct")):
+        if m.get(f"{key}_rounds"):
+            L.append(f"{side}-Seite: {m[f'{key}_won']} von {m[f'{key}_rounds']} Runden gewonnen, "
+                     f"{m.get(f'{key}_kills', 0)} Kills, {m.get(f'{key}_deaths', 0)} Tode")
+    if m.get("clutch_attempts"):
+        det = m.get("clutch_detail") or {}
+        kinds = ", ".join(f"{k} {'gewonnen' if det.get(k + '_won') else 'verloren'}"
+                          for k in sorted(det) if not k.endswith("_won"))
+        L.append(f"Clutches (allein gegen mehrere): {m.get('clutch_won', 0)} von {m['clutch_attempts']} gewonnen"
+                 + (f" ({kinds})" if kinds else ""))
+    multi = [f"{m[k]}× {k[1]}K" for k in ("k2", "k3", "k4", "k5") if m.get(k)]
+    if multi:
+        L.append("Multikills: " + ", ".join(multi))
+
+    aim = m.get("aim") or {}
+    if aim.get("shots"):
+        L += ["", "## Aim",
+              f"Schüsse: {aim['shots']}, Trefferquote {val('acc', _pc)}"]
+        if me["first"] is not None:
+            L.append(f"Erster Schuss nach einer Pause trifft: {val('first', _pc)}")
+        if me["moving"] is not None:
+            L.append(f"Anteil der Schüsse in Bewegung: {val('moving', _pc)}")
+    if len(m.get("cp") or []) >= 5:
+        v = me["cp_v"]
+        L.append(f"Fadenkreuz beim ersten Sichtkontakt mit einem Gegner ({len(m['cp'])}×): im Median {val('cp', f1)} "
+                 f"vom Kopf entfernt, davon {val('cp_h', f1)} seitlich und {_de(abs(v), 1)}° "
+                 f"{'unter' if v > 0 else 'über'} dem Kopf" + (f" (Schnitt {_de(base['cp_v'], 1)}°, positiv = unter dem Kopf)"
+                                                              if base["n"] and base["cp_v"] is not None else ""))
+    sprays = [s for s in m.get("spray") or [] if len(s) >= 9]
+    if sprays:
+        bullets = sum(len(s[2]) for s in sprays)
+        hits = sum(1 for s in sprays for b in s[2] if b[2])
+        L.append(f"Salven (ab 3 Kugeln am Stück): {len(sprays)}, {hits} von {bullets} Kugeln getroffen, "
+                 f"{sum(1 for s in sprays if 'k' in s[8])} mit Kill, {sum(1 for s in sprays if 'd' in s[8])} mit eigenem Tod")
+    wd = sorted((m.get("wduels") or {}).items(), key=lambda x: -(x[1][0] + x[1][1]))[:4]
+    if wd:
+        L.append("Duelle nach deiner Waffe (gewonnen:verloren): " + ", ".join(f"{w} {v[0]}:{v[1]}" for w, v in wd))
+
+    ctx = m.get("death_ctx") or []
+    if m["deaths"]:
+        L += ["", "## Tode", f"Tode: {m['deaths']}, davon getradet (Mitspieler tötet deinen Gegner kurz danach): "
+                             f"{m.get('traded_deaths', 0)}, Trade-Quote {val('traded', _pc)}"]
+        known = [c for c in ctx if c[2] is not None and c[2] >= 0]
+        if known:
+            alone = [c for c in known if c[2] > ALONE_M]
+            L.append(f"Allein gestorben (über {ALONE_M} m vom nächsten lebenden Mitspieler): {len(alone)} von {len(known)}, "
+                     f"Anteil {val('alone', _pc)}, davon getradet {sum(c[3] for c in alone)}")
+        if ctx:
+            over = [c for c in ctx if c[1] is not None]
+            L.append(f"Gestorben bis {OVERPEEK_S} s nach deinem eigenen Kill (nachgesetzt statt zurückgezogen): "
+                     f"{len(over)}, Anteil {val('over', _pc)}")
+            last = sum(1 for c in ctx if c[2] == -1)
+            if last:
+                L.append(f"Als Letzter deines Teams gestorben: {last}")
+
+    fl = m.get("flash") or {}
+    L += ["", "## Utility"]
+    if fl.get("thrown"):
+        L.append(f"Flashes: {fl['thrown']} geworfen, {fl.get('effective', 0)} wirksam (Gegner mindestens 1 s geblendet), "
+                 f"Wirkungsquote {val('flash_eff', _pc)}, Gegner {fl.get('enemies', 0)}× und Mitspieler "
+                 f"{fl.get('team', 0)}× geblendet, {m.get('flash_assists', 0)} Flash-Assists")
+    else:
+        L.append("Flashes: keine geworfen")
+    L.append(f"Schaden mit HE und Molotov pro Runde: {val('udr', lambda x: _de(x, 1))}, "
+             f"insgesamt {m.get('util_damage', 0)} in diesem Match")
+
+    econ = m.get("econ") or {}
+    if econ.get("by"):
+        L += ["", "## Wirtschaft (Kaufart deines Teams)"]
+        L += [f"{BUY_NAMES[k]}: {v[1]} von {v[0]} gewonnen" for k, v in econ["by"].items() if k in BUY_NAMES]
+        if econ.get("anti_eco", [0])[0]:
+            L.append(f"Volle Ausrüstung gegen Eco der Gegner: {econ['anti_eco'][1]} von {econ['anti_eco'][0]} gewonnen")
+        if econ.get("solo_buy") or econ.get("solo_save"):
+            L.append(f"Anders gekauft als dein Team: {econ.get('solo_buy', 0)}× allein gekauft, "
+                     f"{econ.get('solo_save', 0)}× allein gespart")
+
+    rounds: dict[int, list[str]] = defaultdict(list)
+    for h in m.get("highlights") or []:
+        rounds[h["r"] + 1].append(f"Highlight: {h['title']}")
+    for r, since, dist, traded in ctx:
+        why = []
+        if dist == -1:
+            why.append("als Letzter deines Teams")
+        elif dist is not None and dist > ALONE_M:
+            why.append(f"allein, {_de(dist, 0)} m vom nächsten Mitspieler")
+        if since is not None:
+            why.append(f"{_de(since, 1)} s nach deinem Kill")
+        if why:
+            rounds[r].append("gestorben (" + ", ".join(why) + ("" if dist == -1 else
+                                                               ", getradet" if traded else ", nicht getradet") + ")")
+    for i, rd in enumerate(m.get("rounds_detail") or []):
+        if rd.get("e") == -1:
+            rounds[i + 1].append("Opening-Duell verloren")
+        if rd.get("c") and not rd.get("w"):
+            rounds[i + 1].append(f"Clutch {rd['c']} verloren")
+    if rounds:
+        pick = sorted(sorted(rounds, key=lambda r: -len(rounds[r]))[:COACH_ROUNDS])
+        L += ["", "## Auffällige Runden"] + [f"Runde {r}: " + "; ".join(rounds[r]) for r in pick]
+    return "\n".join(L)
+
+
+_NUM = re.compile(r"(?<![\w.,])[-+−]?\d+(?:[.,]\d+)*")
+
+
+def _numbers(text: str) -> list[tuple[float, int, str]]:
+    """Zahlen als (Wert, Nachkommastellen, Original). „18.638“ = Tausenderpunkt, „0,84“/„0.84“ = Dezimalzahl."""
+    out = []
+    for mt in _NUM.finditer(text):
+        raw = mt.group().replace("−", "-")
+        s = raw.lstrip("+")
+        if re.fullmatch(r"-?\d{1,3}(\.\d{3})+", s):
+            s = s.replace(".", "")
+        s = s.replace(",", ".")
+        if s.count(".") > 1:
+            continue
+        try:
+            out.append((float(s), len(s.split(".")[1]) if "." in s else 0, mt.group()))
+        except ValueError:
+            pass
+    return out
+
+
+def coach_unchecked(answer: str, facts: str) -> list[str]:
+    """Zahlen der Antwort, die (auch gerundet) nicht im Fakten-Paket stehen."""
+    known = [v for v, _, _ in _numbers(facts)]
+    bad = []
+    for v, dec, raw in _numbers(answer):
+        if dec == 0 and abs(v) <= COACH_SMALL:
+            continue
+        tol = 0.5 * 10 ** -dec + 1e-9
+        if not any(abs(abs(f) - abs(v)) <= tol for f in known) and raw not in bad:
+            bad.append(raw)
+    return bad
+
+
+def coach_clean(text: str) -> str:
+    text = re.sub(r"<think>.*?</think>", "", text or "", flags=re.S)   # Denk-Teil mancher Modelle
+    return text.strip()
+
+
+def coach_chat(cfg: dict, messages: list[dict]) -> str:
+    """Ein Aufruf an einen OpenAI-kompatiblen Server (Ollama, llama.cpp, LM Studio …)."""
+    import urllib.error
+    import urllib.request
+    model = str(cfg.get("coach_model") or "").strip()
+    if not model:
+        raise CoachError("Kein Modell eingestellt (config.json: coach_model)")
+    base = str(cfg.get("coach_url") or COACH_URL).rstrip("/")
+    payload = {"model": model, "messages": messages, "temperature": COACH_TEMPERATURE, "stream": False}
+    # Denk-Modelle (Gemma 4, Qwen 3 …) schreiben sonst erst seitenweise Überlegungen: "none" schaltet das ab
+    reasoning = str(cfg.get("coach_reasoning", COACH_REASONING) or "")
+    if reasoning:
+        payload["reasoning_effort"] = reasoning
+    host = urllib.parse.urlsplit(base).hostname or ""
+    opener = (urllib.request.build_opener(urllib.request.ProxyHandler({}))      # lokal nie über einen Proxy
+              if host in ("127.0.0.1", "localhost", "::1") else urllib.request.build_opener())
+    timeout = float(cfg.get("coach_timeout") or COACH_TIMEOUT_S)
+    while True:
+        req = urllib.request.Request(base + "/chat/completions", data=json.dumps(payload).encode("utf-8"),
+                                     headers={"Content-Type": "application/json"})
+        try:
+            with opener.open(req, timeout=timeout) as r:
+                data = json.loads(r.read())
+            break
+        except urllib.error.HTTPError as e:
+            detail = e.read()[:300].decode("utf-8", "replace")
+            if e.code == 400 and "reasoning_effort" in payload:
+                del payload["reasoning_effort"]      # Server kennt die Einstellung nicht -> ohne nochmal
+                continue
+            if e.code == 404:
+                raise CoachError(f"Modell „{model}“ nicht gefunden oder falsche coach_url ({detail})") from e
+            raise CoachError(f"Der KI-Server meldet Fehler {e.code}: {detail}") from e
+        except TimeoutError as e:
+            raise CoachError(f"Das Modell hat nicht innerhalb von {timeout:.0f} s geantwortet "
+                             "(zu groß für die Grafikkarte oder Denk-Modus an?)") from e
+        except (urllib.error.URLError, OSError) as e:
+            if isinstance(getattr(e, "reason", None), TimeoutError):
+                raise CoachError(f"Der KI-Server unter {base} antwortet nicht (Zeitüberschreitung)") from e
+            raise CoachError(f"Kein KI-Server unter {base} erreichbar. Läuft Ollama? ({getattr(e, 'reason', e)})") from e
+        except ValueError as e:
+            raise CoachError("Unverständliche Antwort vom KI-Server") from e
+    try:
+        text = coach_clean(data["choices"][0]["message"].get("content"))
+    except (KeyError, IndexError, TypeError, AttributeError) as e:
+        raise CoachError("Unerwartetes Antwortformat vom KI-Server") from e
+    if not text:
+        raise CoachError("Das Modell hat nichts geantwortet")
+    return text
+
+
+def coach_report(cfg: dict, m: dict, history: list[dict]) -> dict:
+    """Bericht für ein Match. Stehen Zahlen in der Antwort, die es nicht gibt, wird einmal nachgefragt."""
+    facts = coach_facts(m, history)
+    msgs = [{"role": "system", "content": COACH_SYSTEM},
+            {"role": "user", "content": "Fakten zu meinem Match:\n\n" + facts}]
+    t0 = time.time()
+    text = coach_chat(cfg, msgs)
+    bad = coach_unchecked(text, facts)
+    if bad:
+        msgs += [{"role": "assistant", "content": text},
+                 {"role": "user", "content": f"Diese Zahlen stehen nicht in den Fakten: {', '.join(bad)}. "
+                                             "Schreib die Analyse noch einmal und nutze nur Zahlen, die genau so in den Fakten stehen."}]
+        text2 = coach_chat(cfg, msgs)
+        bad2 = coach_unchecked(text2, facts)
+        if len(bad2) <= len(bad):
+            text, bad = text2, bad2
+    return {"text": text, "unchecked": bad, "model": str(cfg.get("coach_model")), "facts": facts,
+            "seconds": round(time.time() - t0, 1), "created": datetime.now().isoformat(timespec="minutes")}
+
+
+def coach_match(con, cfg: dict, me: str, file: str | None = None) -> tuple[dict, dict]:
+    """Bericht erzeugen und speichern. file None = neuestes Match. Gibt (Match, Bericht) zurück."""
+    rows = con.execute("SELECT demo_key, file, data FROM matches WHERE steamid=?", (me,)).fetchall()
+    ms = []
+    for key, f, data in rows:
+        m = json.loads(data)
+        m["file"], m["_key"] = f, key
+        ms.append(m)
+    if not ms:
+        raise CoachError("Noch keine Matches ausgewertet")
+    ms.sort(key=lambda m: m["date"])
+    m = next((x for x in ms if x["file"] == file), None) if file else ms[-1]
+    if m is None:
+        raise CoachError(f"Match {file} nicht gefunden")
+    rep = coach_report(cfg, m, ms)
+    con.execute("INSERT OR REPLACE INTO coach VALUES (?,?,?,?,?,?,?)",
+                (m["_key"], me, rep["model"], rep["created"], rep["text"], json.dumps(rep["unchecked"]), rep["seconds"]))
+    con.commit()
+    return m, rep
 
 
 # --------------------------------------------------------------------------- Live-Ansicht (--serve)
@@ -2725,8 +3085,12 @@ class Live:
         self.last_dl = time.time()      # main() hat beim Start schon geladen
         self.dl_at: list[float] = []
         self.cs2: bool | None = None
+        self.coach_jobs: queue.Queue = queue.Queue()   # (Datei, von Hand angefordert)
+        self.coach_wait: list[str] = []                # automatische Berichte, die auf das Schließen von CS2 warten
+        self.build_lock = threading.Lock()             # dashboard.html schreiben zwei Threads
         self.status = {"app": "cs2-tracker", "busy": "", "msg": "", "checked": "", "cs2": False,
-                       "auto_download": bool(cfg.get("auto_download")), "version": 0}
+                       "auto_download": bool(cfg.get("auto_download")), "version": 0,
+                       "coach_model": str(cfg.get("coach_model") or ""), "coach": ""}
 
     # --- Push an die Browser
     def subscribe(self) -> queue.Queue:
@@ -2799,6 +3163,8 @@ class Live:
         running = self.cs2_running()
         if self.cs2 and not running:
             self.dl_at = [now + s for s in LIVE_AFTER_CS2_S]
+            while self.coach_wait:
+                self.coach_jobs.put((self.coach_wait.pop(0), False))
             if self.cfg.get("auto_download"):
                 self.log("CS2 wurde geschlossen, gleich wird bei Steam nach dem Match gefragt.")
         if running != self.cs2:
@@ -2853,11 +3219,59 @@ class Live:
         print(f"[{_stamp()}] ", end="", flush=True)
         failed = len(self.failed)
         new = analyze_new(con, self.me, ready, rebuild=rebuild, skip=self.failed, quiet=True)
-        build_dashboard(con, self.me)      # statische dashboard.html bleibt aktuell
+        with self.build_lock:
+            build_dashboard(con, self.me)      # statische dashboard.html bleibt aktuell
         self.refresh(con, new)
+        if self.cfg.get("coach_model") and self.cfg.get("coach_auto", True) and not rebuild:
+            for n in new:
+                self.coach_jobs.put((n["file"], False))
         bad = len(self.failed) - failed
         self.log(f"{len(new)} Match{'es' if len(new) != 1 else ''} ausgewertet"
                  + (f", {bad} mit Fehler (siehe Konsole)" if bad else "") + ".")
+
+
+    # --- KI-Coach (eigener Thread: ein Bericht dauert 10–60 s, die Demo-Suche läuft währenddessen weiter)
+    def coach_run(self) -> None:
+        con = db()
+        try:
+            while not self.stop.is_set():
+                try:
+                    file, manual = self.coach_jobs.get(timeout=1)
+                except queue.Empty:
+                    continue
+                if self.cs2_running():
+                    if manual:
+                        self.publish("coach", {"file": file, "state": "error",
+                                               "msg": "CS2 läuft gerade. Der Coach startet erst nach dem Schließen, "
+                                                      "damit das Modell dem Spiel keinen Grafikspeicher wegnimmt."})
+                    elif file not in self.coach_wait:
+                        self.coach_wait.append(file)
+                    continue
+                self.coach_one(con, file)
+        finally:
+            con.close()
+
+    def coach_one(self, con, file: str) -> None:
+        self.set_status(coach=file)
+        self.publish("coach", {"file": file, "state": "running"})
+        print(f"[{_stamp()}] KI-Coach für {file} ...", flush=True)
+        try:
+            _, rep = coach_match(con, self.cfg, self.me, file)
+            with self.build_lock:
+                build_dashboard(con, self.me)
+            self.refresh(con)
+        except Exception as e:        # CoachError = erwartbar (Server aus, Modell fehlt), alles andere auch abfangen
+            msg = str(e) if isinstance(e, CoachError) else f"Fehler: {e}"
+            if os.environ.get("CS2_DEBUG") and not isinstance(e, CoachError):
+                traceback.print_exc()
+            self.log(f"KI-Coach: {msg}")
+            self.publish("coach", {"file": file, "state": "error", "msg": msg})
+        else:
+            self.log(f"KI-Coach fertig ({rep['seconds']} s" + (
+                f", {len(rep['unchecked'])} ungeprüfte Zahlen" if rep["unchecked"] else "") + ").")
+            self.publish("coach", {"file": file, "state": "done"})
+        finally:
+            self.set_status(coach="")
 
 
 class LiveHandler(BaseHTTPRequestHandler):
@@ -2916,12 +3330,22 @@ class LiveHandler(BaseHTTPRequestHandler):
         if path in ("/api/check", "/api/backup", "/api/rebuild"):
             self.live.jobs.put(path.rsplit("/", 1)[1])
             return self._json({"ok": True})
-        if path == "/api/config":
-            try:
-                n = int(self.headers.get("Content-Length") or 0)
-                body = json.loads(self.rfile.read(n) if 0 < n <= 4096 else b"{}")
-            except (ValueError, OSError):
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+            body = json.loads(self.rfile.read(n) if 0 < n <= 4096 else b"{}")
+            if not isinstance(body, dict):
+                raise ValueError
+        except (ValueError, OSError):
+            return self._json({"ok": False}, 400)
+        if path == "/api/coach":
+            file = body.get("file")
+            if not self.live.cfg.get("coach_model"):
+                return self._json({"ok": False, "msg": "Kein Modell eingestellt (config.json: coach_model)"}, 400)
+            if not isinstance(file, str) or not 0 < len(file) <= 300:
                 return self._json({"ok": False}, 400)
+            self.live.coach_jobs.put((file, True))
+            return self._json({"ok": True})
+        if path == "/api/config":
             if isinstance(body.get("auto_download"), bool):
                 cfg = self.live.cfg
                 cfg["auto_download"] = body["auto_download"]
@@ -2988,6 +3412,7 @@ def start_live(con, cfg: dict, me: str, port: int | None = None) -> tuple[LiveSe
                 return None, live, p
             continue
         threading.Thread(target=live.run, name="live-worker", daemon=True).start()
+        threading.Thread(target=live.coach_run, name="live-coach", daemon=True).start()
         return srv, live, srv.server_address[1]
     raise OSError(f"Kein freier Port zwischen {base} und {base + LIVE_PORTS - 1}")
 
@@ -3075,6 +3500,8 @@ def main() -> None:
     ap.add_argument("--serve", action="store_true",
                     help="danach als Live-Ansicht weiterlaufen: neue Demos automatisch laden und auswerten")
     ap.add_argument("--download-only", action="store_true", help=argparse.SUPPRESS)   # vom Live-Server genutzt
+    ap.add_argument("--coach", nargs="?", const="", metavar="DEMO",
+                    help="KI-Coach: Bericht zum neuesten Match (oder zur angegebenen Demo-Datei) erzeugen und ausgeben")
     args = ap.parse_args()
 
     cfg = load_config()
@@ -3083,6 +3510,22 @@ def main() -> None:
         download_new_matches(cfg)
         return
     con = db()
+
+    if args.coach is not None:
+        me = str(cfg.get("steamid64") or "").strip()
+        print(f"KI-Coach mit {cfg.get('coach_model') or '?'} über {cfg.get('coach_url') or COACH_URL} ...")
+        try:
+            m, rep = coach_match(con, cfg, me, args.coach or None)
+        except CoachError as e:
+            sys.exit(f"KI-Coach: {e}")
+        if os.environ.get("CS2_DEBUG"):
+            print("\n--- Fakten ---\n" + rep["facts"] + "\n")
+        print(f"\n{m['map']} {m['rounds_won']}:{m['rounds_lost']} · {m['date'].replace('T', ' ')} · "
+              f"{rep['model']}, {rep['seconds']} s\n\n{rep['text']}")
+        if rep["unchecked"]:
+            print(f"\n! Diese Zahlen stehen nicht in den Daten: {', '.join(rep['unchecked'])}")
+        build_dashboard(con, me)
+        return
 
     if args.backup:
         path = make_backup(con)

@@ -23,6 +23,10 @@ darüber laufen und prüft u. a.:
   außerhalb von `replays/`/`maps/`, fremder Host und POST ohne `X-CS2-Tracker` abgewiesen, Event-Stream, eine neue Demo
   im Ordner wird im Hintergrund ausgewertet und gemeldet, eine kaputte nur einmal versucht, Download nur auf Anfrage
   oder nach dem Schließen von CS2 (Steam-Download und `cs2_running()` als Attrappe)
+- den KI-Coach mit einem Attrappen-KI-Server (OpenAI-Format): Fakten-Paket aus den Testdaten, Zahlenprüfung
+  (Dezimalkomma, Tausenderpunkt, Rundung), Nachfrage bei erfundener Zahl, Speicherung und `dashboard_payload()`,
+  Fehlertexte (Modell fehlt, kein Server, kein Modell), im Live-Server von Hand, nicht bei laufendem CS2 und
+  automatisch für ein neues Match nach dem Schließen von CS2
 - die Radar-Karten mit einer künstlichen CS2-Installation (VPK, Übersichtsdatei, LZ4- und ungepacktes Bild):
   Umrechnung, Ebenengrenze, sichtbarer Ausschnitt, Farben im PNG
 - den Kontext deiner Tode gegen die Rohdaten: Nachsetzen nach eigenem Kill, keiner mehr am Leben, Trades
