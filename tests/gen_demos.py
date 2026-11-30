@@ -27,6 +27,19 @@ def make(seed, skill):
             eid += 1; gx, gy = point(rnd)
             ev[kind].append({"tick": tick + off, "x": gx, "y": gy, "z": 0, "entityid": eid, "user_steamid": rnd.choice(list(players))})
             if end_kind: ev[end_kind].append({"tick": tick + off + dur, "entityid": eid})
+            if ev[kind][-1]["user_steamid"] == ME and kind in ("hegrenade_detonate", "inferno_startburn"):
+                # Schaden meiner HE (Detonation, manchmal Direkttreffer im Flug mit 1) und meines Molotovs (beim
+                # Brennen), auch an Mitspielern. Eigener Zufall, damit sich die übrigen Daten nicht verändern.
+                rh = random.Random(seed * 4242 + eid)
+                he = kind == "hegrenade_detonate"
+                for _ in range(rh.randint(0, 3)):
+                    v = rh.choice(sorted(players))
+                    ev["player_hurt"].append({"tick": tick + off + (1 if he else rh.randint(10, dur - 10)),
+                                              "attacker_steamid": ME, "user_steamid": v, "dmg_health": rh.randint(5, 40),
+                                              "weapon": "hegrenade" if he else "inferno", "hitgroup": "generic"})
+                if he and rh.random() < 0.5:
+                    ev["player_hurt"].append({"tick": tick + off - 40, "attacker_steamid": ME, "user_steamid": rh.choice(sorted(players)),
+                                              "dmg_health": 1, "weapon": "hegrenade", "hitgroup": "generic"})
             if kind == "flashbang_detonate":
                 # Blendungen wie in echten Demos: gleicher Tick und entityid wie die Flash, kurz oder lang.
                 # Eigener Zufallsgenerator, damit sich die übrigen simulierten Daten nicht verändern.

@@ -894,7 +894,7 @@ def ensure_levels(map_name: str) -> None:
 LEVELS = {"de_nuke": -495, "de_vertigo": 11700, "de_train": -50}
 WALK_CELL = 24            # Rastergröße (Units) für den Map-Grundriss
 WALK_EVERY = 64           # jede wievielte Tick-Position (1 s) für den Grundriss gesammelt wird
-DATA_VERSION = 19  # erhöhen, wenn neue Stats dazukommen -> alte Einträge werden neu ausgewertet
+DATA_VERSION = 20  # erhöhen, wenn neue Stats dazukommen -> alte Einträge werden neu ausgewertet
 MOVING_SPEED = 100        # ab dieser Geschwindigkeit (Units/s) gilt ein Schuss als "in Bewegung"
 FIRST_SHOT_GAP = 32       # Ticks Pause (0,5 s), nach denen ein Schuss als "erster Schuss" zählt
 HIT_WINDOW = 2            # Ticks zwischen Schuss und Treffer-Event
@@ -1266,8 +1266,9 @@ def shot_speeds(parser, fires: list[dict], me: str) -> list[float | None]:
 FLASH_MIN_S = 1.0   # ab dieser Blenddauer zählt eine Blendung als wirksam (kürzere sind kaum spürbar)
 
 
-def flash_stats(parser, me: str, deaths: list[dict], round_of, team_of) -> dict:
-    """Wirkung der eigenen Flashbangs.
+def flash_stats(parser, me: str, deaths: list[dict], round_of, team_of, per: dict | None = None) -> dict:
+    """Wirkung der eigenen Flashbangs. per (optional) bekommt pro Flash (Tick, entityid) ->
+    [geblendete Gegner, geblendete Mitspieler inkl. mir, Blendzeit der Gegner in s], jeweils ab FLASH_MIN_S.
     player_blind hat denselben Tick und dieselbe entityid wie flashbang_detonate. entityids werden
     über Runden wiederverwendet, deshalb wird über (Tick, entityid) zugeordnet. Tote Spieler
     (Zuschauer) werden in echten Demos auch „geblendet“ und deshalb über health herausgefiltert."""
@@ -1294,13 +1295,19 @@ def flash_stats(parser, me: str, deaths: list[dict], round_of, team_of) -> dict:
         r = round_of(t)
         vt = team_of(vic, r)
         strong = dur >= FLASH_MIN_S
+        one = per.setdefault((t, b.get("entityid")), [0, 0, 0.0]) if per is not None else [0, 0, 0.0]
         if vic == me:
             res["self"] += strong
+            one[1] += strong
         elif vt not in (2, 3):
             continue
         elif vt == team_of(me, r):
             res["team"] += strong
+            one[1] += strong
         else:
+            if strong:
+                one[0] += 1
+                one[2] = round(one[2] + dur, 1)
             # Kills zählen während der ganzen Blenddauer, auch bei kurzen Blendungen
             windows.append((vic, t, t + dur * TICKRATE))
             if strong:
@@ -1316,6 +1323,176 @@ def flash_stats(parser, me: str, deaths: list[dict], round_of, team_of) -> dict:
             if any(v == d["_vic"] and a <= t <= z for v, a, z in windows):
                 res["kills"] += 1
     return res
+
+
+# Granaten-Flugbahnen: parse_grenades() liefert pro Tick die Position jedes Projektils (Klassen "...Projectile").
+NADE_CLASSES = {"CSmokeGrenadeProjectile": "smoke", "CFlashbangProjectile": "flash", "CHEGrenadeProjectile": "he",
+                "CMolotovProjectile": "fire", "CIncendiaryGrenadeProjectile": "fire", "CDecoyProjectile": "decoy"}
+NADE_EVENTS = {"smoke": "smokegrenade_detonate", "flash": "flashbang_detonate", "he": "hegrenade_detonate",
+               "decoy": "decoy_started", "fire": "inferno_startburn"}
+FIRE_WEAPONS = {"inferno", "molotov", "incgrenade"}
+FIRE_S = 7                # Brenndauer, falls inferno_expire fehlt
+NADE_PATH_EPS = 4         # Units: Flugbahn vereinfachen (von oben gesehen ist jeder Flugabschnitt eine Gerade)
+
+
+def simplify_path(pts: list[tuple[float, float]], eps: float) -> list[int]:
+    """Ramer-Douglas-Peucker in 2D. Liefert die Indizes der behaltenen Punkte (erster und letzter immer)."""
+    keep = {0, len(pts) - 1}
+    stack = [(0, len(pts) - 1)]
+    while stack:
+        a, b = stack.pop()
+        (ax, ay), (bx, by) = pts[a], pts[b]
+        dx, dy = bx - ax, by - ay
+        ln = math.hypot(dx, dy)
+        best, bi = -1.0, -1
+        for i in range(a + 1, b):
+            px, py = pts[i]
+            d = abs(dy * (px - ax) - dx * (py - ay)) / ln if ln > 1e-9 else math.hypot(px - ax, py - ay)
+            if d > best:
+                best, bi = d, i
+        if best > eps:
+            keep.add(bi)
+            stack += [(a, bi), (bi, b)]
+    return sorted(keep)
+
+
+def nade_segments(rows: list[dict]) -> list[list[dict]]:
+    """Projektil-Zeilen eines Werfers in einzelne Würfe teilen. entityids werden über Runden wiederverwendet,
+    deshalb beginnt bei einer Lücke in den Ticks ein neuer Wurf."""
+    by_ent: dict = defaultdict(list)
+    for r in rows:
+        by_ent[(r["_ent"], r["_k"])].append(r)
+    segs = []
+    for rs in by_ent.values():
+        rs.sort(key=lambda r: r["_t"])
+        cur = [rs[0]]
+        for a, b in zip(rs, rs[1:]):
+            if b["_t"] - a["_t"] > 1:
+                segs.append(cur)
+                cur = []
+            cur.append(b)
+        segs.append(cur)
+    return segs
+
+
+def grenade_paths(parser, me: str, map_name: str, round_of, my_team: list[int], hurts: list[dict],
+                  flash_per: dict) -> list[dict]:
+    """Eigene Granaten mit Flugbahn, Wurfposition und Wirkung.
+    Pro Wurf: k = smoke/flash/he/fire/decoy, r = Runde (0-basiert), s = Seite (2 = T, 3 = CT), t = Sekunden seit
+    Rundenstart (Ende der Freezetime), tk = Tick des Wurfs, p = Flugbahn [x0, y0, x1, y1, ...] (vereinfacht, letzter Punkt = Detonation),
+    l = Ebene am Ende, o = [X, Y, Z, Pitch, Yaw] einen Tick vor dem Wurf (für setpos/setang), m = Wurfart
+    ("j" Sprung, "r" Laufen, "c" geduckt, "" stehend), e = Wirkung: Flash [Gegner, Mitspieler, Gegner-Blendzeit s],
+    HE/Molotov [Schaden an Gegnern, Schaden an Mitspielern], x = True, wenn keine Detonation gefunden wurde."""
+    try:
+        df = parser.parse_grenades()
+    except Exception:
+        return []
+    if df is None or len(df) == 0:
+        return []
+    df = df[df["grenade_type"].isin(list(NADE_CLASSES))]
+    df = df[df["steamid"].map(sid) == me]
+    if len(df) == 0:
+        return []
+    rows = []
+    for r in df.to_dict("records"):
+        x, y, z = num(r.get("x")), num(r.get("y")), num(r.get("z"))
+        if x is None or y is None:
+            continue
+        rows.append({"_ent": r.get("grenade_entity_id"), "_k": NADE_CLASSES[r["grenade_type"]], "_t": int(r["tick"]),
+                     "x": x, "y": y, "z": z})
+    if not rows:
+        return []
+    # zeitlich sortiert, damit ein Treffer bei überlappenden Molotovs dem früheren zugerechnet wird
+    segs = sorted((s for s in nade_segments(rows) if round_of(s[0]["_t"]) >= 0), key=lambda s: s[0]["_t"])
+
+    # Detonationen: über entityid und Tick zuordnen; Molotov über den Werfer (das Feuer hat eine eigene entityid)
+    dets = {k: [e for e in ev(parser, name) if k != "fire" or sid(e.get("user_steamid")) == me]
+            for k, name in NADE_EVENTS.items()}
+    fire_end = {}
+    for e in ev(parser, "inferno_expire"):
+        fire_end.setdefault(e.get("entityid"), []).append(int(e["tick"]))
+    freeze = {}
+    for e in ev(parser, "round_freeze_end"):
+        t = int(e["tick"])
+        freeze.setdefault(round_of(t), t)
+
+    # Wurfposition und Blick einen Tick vor dem ersten Projektil-Tick, Geschwindigkeit aus 2 Ticks davor
+    starts = [s[0]["_t"] for s in segs]
+    want = sorted({t - d for t in starts for d in (1, 3)})
+    stand = {}
+    for props in (["X", "Y", "Z", "pitch", "yaw", "is_airborne", "duck_amount"], ["X", "Y", "Z", "pitch", "yaw"]):
+        try:
+            tdf = parser.parse_ticks(props, ticks=want)
+            stand = {int(r["tick"]): r for r in tdf.to_dict("records") if sid(r.get("steamid")) == me}
+            break
+        except Exception:
+            continue
+
+    my_hurts = [h for h in hurts if sid(h.get("attacker_steamid")) == me and "_dmg" in h]
+    out = []
+    for s in segs:
+        k, t0, t_last = s[0]["_k"], s[0]["_t"], s[-1]["_t"]
+        r = round_of(t0)
+        det = None
+        for e in dets[k]:
+            te = int(e["tick"])
+            if k == "fire":
+                if t_last - 2 <= te <= t_last + 8 and (det is None or abs(te - t_last) < abs(int(det["tick"]) - t_last)):
+                    det = e
+            elif e.get("entityid") == s[0]["_ent"] and t0 <= te <= t_last + 2:
+                det = e
+                break
+        if det is not None:
+            t_end = int(det["tick"])
+        else:   # Ende = erster Stillstand (Projektil bleibt liegen) oder letzter Tick
+            t_end = t_last
+            for a, b in zip(s, s[1:]):
+                if abs(a["x"] - b["x"]) + abs(a["y"] - b["y"]) + abs((a["z"] or 0) - (b["z"] or 0)) < 0.01:
+                    t_end = a["_t"]
+                    break
+        path = [p for p in s if p["_t"] <= t_end] or s[:1]
+        if det is not None and num(det.get("x")) is not None:   # Detonationspunkt aus dem Event als Ende
+            path = path + [{"x": num(det["x"]), "y": num(det["y"]), "z": num(det.get("z"))}]
+        idx = simplify_path([(p["x"], p["y"]) for p in path], NADE_PATH_EPS)
+        flat = []
+        for i in idx:
+            flat += [round(path[i]["x"]), round(path[i]["y"])]
+        item = {"k": k, "r": r, "s": my_team[r], "t": round((t0 - freeze.get(r, t0)) / TICKRATE, 1), "tk": t0,
+                "p": flat, "l": level_of(map_name, path[-1]["z"])}
+        st, pre = stand.get(t0 - 1), stand.get(t0 - 3)
+        if st is not None and num(st.get("X")) is not None:
+            item["o"] = [round(num(st["X"]), 1), round(num(st["Y"]), 1), round(num(st.get("Z")) or 0, 1),
+                         round(num(st.get("pitch")) or 0, 2), round(num(st.get("yaw")) or 0, 2)]
+            speed = None
+            if pre is not None and num(pre.get("X")) is not None:
+                speed = math.hypot(num(st["X"]) - num(pre["X"]), num(st["Y"]) - num(pre["Y"])) / 2 * TICKRATE
+            if st.get("is_airborne") is True or st.get("is_airborne") == 1:
+                item["m"] = "j"
+            elif speed is not None and speed > MOVING_SPEED:
+                item["m"] = "r"
+            elif (num(st.get("duck_amount")) or 0) > 0.5:
+                item["m"] = "c"
+            else:
+                item["m"] = ""
+        if det is None:
+            item["x"] = True
+        elif k == "flash":
+            item["e"] = flash_per.get((t_end, det.get("entityid")), [0, 0, 0.0])
+        elif k in ("he", "fire"):
+            if k == "he":
+                lo, hi, weps = t0, t_end + 2, {"hegrenade"}   # ab dem Wurf: Direkttreffer im Flug = 1 Schaden
+            else:
+                ends = [te for te in fire_end.get(det.get("entityid"), []) if te > t_end]
+                lo, hi, weps = t_end, min(ends) if ends else t_end + FIRE_S * TICKRATE, FIRE_WEAPONS
+            e = [0, 0]
+            for h in my_hurts:
+                if lo <= int(h["tick"]) <= hi and wname(h.get("weapon")) in weps and not h.get("_used"):
+                    h["_used"] = True
+                    e[0 if h["_enemy"] else 1] += h["_dmg"]
+            item["e"] = e
+        out.append(item)
+    out.sort(key=lambda n: (n["r"], n["t"]))
+    return out
 
 
 KNIFE_WORDS = ("knife", "bayonet", "karambit", "dagger", "messer")
@@ -1917,6 +2094,7 @@ def analyze_demo(path: Path, me: str) -> dict | None:
             key = (r, vic)
             real_dmg = min(int(h.get("dmg_health") or 0), hp_left[key])
             hp_left[key] -= real_dmg
+            h["_dmg"], h["_enemy"] = real_dmg, team_of(att, r) != team_of(vic, r)   # für grenade_paths()
             if att and att != vic and team_of(att, r) != team_of(vic, r):
                 sb[att]["dmg"] += real_dmg
             if att == me and vic != me and team_of(vic, r) != my_team[r]:
@@ -1976,7 +2154,9 @@ def analyze_demo(path: Path, me: str) -> dict | None:
                 aim["moving_hits"] += moving and hit is not None
                 aim["standing_hits"] += (not moving) and hit is not None
 
-        flash = flash_stats(parser, me, deaths, round_of, team_of)
+        flash_per: dict = {}
+        flash = flash_stats(parser, me, deaths, round_of, team_of, flash_per)
+        nades = grenade_paths(parser, me, map_name, round_of, my_team, hurts, flash_per)
         wduels, oduels = weapon_duels(parser, me, duel_events)
         crosshair = crosshair_stats(parser, me, end_ticks, round_of)
         sprays, recoil_ref = spray_stats(parser, me, round_of)
@@ -2098,6 +2278,7 @@ def analyze_demo(path: Path, me: str) -> dict | None:
             "trade_kills": trade_kills,
             "duels": duels,                  # [[gewonnen, verloren], ...] je DUEL_BUCKETS-Klasse
             "flash": flash,
+            "nades": nades,                  # eigene Granaten mit Flugbahn, siehe grenade_paths()
             "econ": econ,
             "wduels": wduels,                # eigene Waffe -> [gewonnen, verloren, [[g, v] je Distanzklasse]]
             "oduels": oduels,                # Waffe des Gegners -> [gewonnen, verloren]

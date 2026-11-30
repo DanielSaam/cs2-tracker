@@ -43,6 +43,13 @@ def unit_tests() -> None:
     check(t.sid("76561198000000001.0") == "76561198000000001" and t.sid(76561198000000001) == "76561198000000001",
           "sid() vereinheitlicht SteamIDs nicht")
     check(t.sid(float("nan")) == "", "sid(NaN) sollte leer sein")
+    line = [(i * 10.0, 0.0) for i in range(10)] + [(90.0, i * 10.0) for i in range(1, 6)]
+    check(t.simplify_path(line, 4) == [0, 9, 14] and t.simplify_path([(0, 0), (0, 0)], 4) == [0, 1],
+          f"simplify_path(): {t.simplify_path(line, 4)}")
+    # entityids werden in echten Demos über Runden wiederverwendet -> Lücke in den Ticks = neuer Wurf
+    rows = [{"_ent": 7, "_k": "he", "_t": tk} for tk in (100, 101, 102, 900, 901)] + [{"_ent": 7, "_k": "smoke", "_t": 101}]
+    segs = t.nade_segments(rows)
+    check(sorted([len(s) for s in segs]) == [1, 2, 3], f"nade_segments(): {[len(s) for s in segs]}")
     check(t.norm_team("CT") == 3 and t.norm_team("T") == 2 and t.norm_team(3) == 3, "norm_team()")
     check(t.weapon_group("Butterfly Knife") == "Messer" and t.weapon_group("knife_t") == "Messer", "weapon_group: Messer")
     check(t.weapon_group("Flashbang") == "Granate/C4" and t.weapon_group("C4 Explosive") == "Granate/C4", "weapon_group: Granaten")
@@ -424,7 +431,67 @@ def spray_checks(p: str, m: dict, demo: dict) -> None:
         check(False, p + "Replay-Datei fehlt")
 
 
-def match_checks(name: str, m: dict, demo: dict) -> None:
+def nade_checks(p: str, m: dict, demo: dict, path: Path, start: int) -> None:
+    """Granaten unabhängig aus den Rohdaten nachrechnen: Anzahl je Art, Flugbahn-Ende = Detonation, Start =
+    Position des Werfers, Runde und Rundenzeit, Schaden mit 100-HP-Deckel pro Runde, Flash-Summen."""
+    import demoparser2 as mock
+    ev, ht = demo["events"], demo["half_tick"]
+    kinds = {"smokegrenade_detonate": "smoke", "flashbang_detonate": "flash", "hegrenade_detonate": "he",
+             "inferno_startburn": "fire"}
+    bounds = sorted({e["tick"] for e in ev["round_officially_ended"]})
+    rnd = lambda tick: sum(b < tick for b in bounds)
+    team = lambda s, tick: demo["players"][s]["team_first"] if tick < ht else 5 - demo["players"][s]["team_first"]
+    freeze = {}
+    for e in ev["round_freeze_end"]:
+        freeze.setdefault(rnd(e["tick"]), e["tick"])
+    # Schaden pro Treffer mit Deckel (100 HP pro Spieler und Runde)
+    hp, real = {}, []
+    for h in sorted((h for h in ev["player_hurt"] if h["tick"] >= start), key=lambda h: h["tick"]):
+        key = (rnd(h["tick"]), str(h["user_steamid"]))
+        d = min(h["dmg_health"], hp.get(key, 100))
+        hp[key] = hp.get(key, 100) - d
+        if str(h["attacker_steamid"]) == ME:
+            real.append((h["tick"], h["weapon"], d, team(str(h["user_steamid"]), h["tick"]) != team(ME, h["tick"])))
+    expire = {e["entityid"]: e["tick"] for e in ev.get("inferno_expire", [])}
+    parser = mock.DemoParser(str(path)) if not path.name.endswith(".gz") else None
+    exp = []
+    for evn, k in kinds.items():
+        for e in ev.get(evn, []):
+            if str(e["user_steamid"]) != ME or e["tick"] < start:
+                continue
+            t0 = e["tick"] - mock.GRENADE_SIM[evn][1]
+            dmg = None
+            if k == "he":
+                hs = [h for h in real if t0 <= h[0] <= e["tick"] + 2 and h[1] == "hegrenade"]
+            elif k == "fire":
+                hs = [h for h in real if e["tick"] <= h[0] <= expire.get(e["entityid"], 0) and h[1] == "inferno"]
+            if k in ("he", "fire"):
+                dmg = [sum(h[2] for h in hs if h[3]), sum(h[2] for h in hs if not h[3])]
+            exp.append((t0, k, round(e["x"]), round(e["y"]), dmg))
+    exp.sort()
+    got = sorted(m.get("nades") or [], key=lambda n: (n["r"], n["t"]))
+    check(len(got) == len(exp), p + f"{len(got)} statt {len(exp)} eigene Granaten")
+    check(any(n["k"] in ("he", "fire") for n in got) or not exp, p + "keine HE/Molotov im Test")
+    ok_path = ok_round = ok_dmg = ok_stand = True
+    for n, (t0, k, x, y, dmg) in zip(got, exp):
+        r = rnd(t0)
+        ok_path &= n["k"] == k and n["p"][-2:] == [x, y] and len(n["p"]) == 6 and not n.get("x")
+        ok_round &= n["r"] == r and n["tk"] == t0 and abs(n["t"] - round((t0 - freeze[r]) / t.TICKRATE, 1)) < 0.01 and n["s"] == team(ME, t0)
+        ok_dmg &= n.get("e") == dmg if dmg is not None else True
+        if parser is not None:
+            st = parser._state(int(ME), t0 - 1, True)
+            ok_stand &= n["p"][:2] == [round(st["x"]), round(st["y"])] and abs(n["o"][0] - st["x"]) < 0.1 and n["m"] in ("", "j", "r", "c")
+    check(ok_path, p + "Granaten: Art, Flugbahn oder Detonationspunkt falsch")
+    check(ok_round, p + "Granaten: Runde, Rundenzeit oder Seite falsch")
+    check(ok_dmg, p + "Granaten: Schaden pro HE/Molotov falsch")
+    check(ok_stand, p + "Granaten: Wurfposition falsch")
+    fl = [n for n in got if n["k"] == "flash"]
+    check(sum(n["e"][0] for n in fl) == m["flash"]["enemies"] and sum(n["e"][0] > 0 for n in fl) == m["flash"]["effective"],
+          p + "Granaten: Flash-Wirkung passt nicht zu den Flash-Summen")
+    check(sum(n["e"][0] for n in got if n["k"] in ("he", "fire")) <= m["util_damage"], p + "Granaten-Schaden über Utility-Schaden")
+
+
+def match_checks(name: str, m: dict, demo: dict, path: Path | None = None) -> None:
     ev = demo["events"]
     p = f"{name}: "
     n = m["rounds"]
@@ -433,6 +500,8 @@ def match_checks(name: str, m: dict, demo: dict) -> None:
     raw_deaths = sum(1 for d in ev["player_death"] if str(d["user_steamid"]) == ME and d["tick"] >= start)
     death_ctx_checks(p, m, demo, start)
     spray_checks(p, m, demo)
+    if path is not None:
+        nade_checks(p, m, demo, path, start)
     check(m.get("v") == t.DATA_VERSION, p + "falsche Datenversion")
     check(n == len(ev["round_end"]), p + f"Runden {n} statt {len(ev['round_end'])}")
     check(m["kills"] == raw_kills, p + f"Kills {m['kills']} statt {raw_kills} (Warmup oder Rundengrenzen?)")
@@ -510,7 +579,7 @@ def main() -> int:
         check(len(rows) == COUNT, f"{len(rows)} von {COUNT} Matches ausgewertet")
         for demo in sorted((work / "demos").iterdir()):
             if demo.name in rows:
-                match_checks(demo.name, rows[demo.name], raw(demo))
+                match_checks(demo.name, rows[demo.name], raw(demo), demo)
         ctx = [c for m in rows.values() for c in m.get("death_ctx") or []]
         check(any(c[1] is not None for c in ctx) and any(c[2] == -1 for c in ctx) and any(c[2] > 0 for c in ctx)
               and any(c[3] for c in ctx), "Testdaten decken nicht alle Fälle von death_ctx ab")

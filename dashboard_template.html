@@ -85,6 +85,12 @@
   .hm-wrap{display:grid;grid-template-columns:minmax(0,1fr) 260px;gap:16px;align-items:start}
   @media(max-width:900px){.hm-wrap{grid-template-columns:1fr}}
   #heat{width:100%;max-width:760px;aspect-ratio:1;background:#0b0d11;border-radius:10px;display:block;margin:0 auto}
+  #ndMapCv{width:100%;max-width:760px;aspect-ratio:1;background:#0b0d11;border-radius:10px;display:block;margin:0 auto;cursor:crosshair}
+  .nd-legend{margin:10px auto 0;max-width:760px;flex-wrap:wrap}
+  .nd-legend i.ring{background:none;border:1.5px solid #fff;border-radius:50%;width:8px;height:8px}
+  #ndList tbody tr{cursor:pointer} #ndList tbody tr.sel{background:var(--panel2);box-shadow:inset 3px 0 0 var(--accent)}
+  .nd-cmd{display:block;margin-top:8px;padding:6px 8px;background:var(--panel2);border:1px solid var(--line);border-radius:6px;font-size:11px;word-break:break-all}
+  .nd-acts{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
   #spWall,#spPull{width:100%;max-width:520px;aspect-ratio:1;border-radius:10px;display:block;margin:0 auto}
   .sp-grid{display:grid;grid-template-columns:1fr 1fr;gap:20px}
   @media(max-width:900px){.sp-grid{grid-template-columns:1fr}}
@@ -519,7 +525,7 @@ const perMatch = {
   first: { label: "Erster Schuss %", f: m => m.aim && m.aim.first_shots ? m.aim.first_hits / m.aim.first_shots * 100 : NaN, d: 0 },
 };
 
-const TABS = [["overview", "Übersicht"], ["aim", "Aim"], ["duels", "Duelle"], ["utility", "Utility & Wirtschaft"],
+const TABS = [["overview", "Übersicht"], ["aim", "Aim"], ["duels", "Duelle"], ["utility", "Utility & Wirtschaft"], ["nades", "Granaten"],
   ["heatmap", "Heatmap"], ["spray", "Spray"], ["matches", "Matches & Mitspieler"]];
 let curTab = TABS.some(([k]) => k === location.hash.slice(1)) ? location.hash.slice(1) : "overview";
 let chartMetric = "rating";
@@ -764,6 +770,35 @@ function render() {
   ${econCard(a.econ)}
   </div>
 
+  <div class="tab ${curTab === "nades" ? "on" : ""}" data-tab="nades">
+  <section class="card">
+    <h2>Granaten-Karte
+      <span class="hm-controls">
+        <select id="ndMap"></select>
+        <select id="ndKind"><option value="">alle Granaten</option><option value="smoke">Smokes</option><option value="flash">Flashbangs</option>
+          <option value="he">HE-Granaten</option><option value="fire">Molotovs</option><option value="decoy">Decoys</option></select>
+        <select id="ndSide"><option value="0">T und CT</option><option value="2">nur T</option><option value="3">nur CT</option></select>
+        <select id="ndLevel"><option value="0">obere Ebene</option><option value="1">untere Ebene</option></select>
+        <select id="ndView"><option value="path">Flugbahnen</option><option value="land">nur Landepunkte</option></select>
+      </span>
+    </h2>
+    <div class="hm-wrap">
+      <div>
+        <canvas id="ndMapCv"></canvas>
+        <div class="legend nd-legend">${NADE_TYPES.map(([k, l, c]) => `<span><i style="background:${c}"></i>${l}</span>`).join("")}
+          <span><i class="ring"></i>Wurfposition</span></div>
+      </div>
+      <div id="ndInfo"></div>
+    </div>
+  </section>
+  <section class="card">
+    <h2>Deine Stammgranaten <span class="sub">gleiche Granate, Landepunkt im Umkreis von ${NADE_CLUSTER} Units, mindestens 2 Würfe · Klick zeigt sie auf der Karte</span></h2>
+    <div class="scroll"><table id="ndList"><thead><tr><th>Granate</th><th>Würfe</th><th>Matches</th><th>Seite</th>
+      <th title="Durchschnittlicher Abstand der Landepunkte zur Mitte. Klein = du triffst den Punkt zuverlässig.">Streuung</th>
+      <th title="Wie viele verschiedene Wurfpositionen (Umkreis ${NADE_CLUSTER} Units)">Wurfstellen</th><th>Wirkung</th></tr></thead><tbody></tbody></table></div>
+  </section>
+  </div>
+
   <div class="tab ${curTab === "heatmap" ? "on" : ""}" data-tab="heatmap">
   <section class="card">
     <h2>Heatmap
@@ -866,6 +901,7 @@ function render() {
   });
   document.querySelectorAll("#mt tbody tr").forEach(tr => tr.onclick = () => openMatch(tr.dataset.file));
   setupHeatmap(ms);
+  setupNades(ms);
   setupSpray(ms);
   renderHighlights(ms);
   drawTrend(ms);
@@ -1413,6 +1449,327 @@ function drawHeatmap(ms) {
     <div>davon auf T</div><div>${t}</div><div>davon auf CT</div><div>${pts.length - t}</div>
     <div>Matches</div><div>${matchesUsed}</div>
     ${mode === "dots" ? `<div><span style="color:var(--t)">●</span> T · <span style="color:var(--ct)">●</span> CT</div><div></div>` : ""}`;
+}
+
+// ------------------------------------------------------------------ Granaten-Karte
+// Daten pro Match in m.nades (siehe grenade_paths() in cs2tracker.py): k Art, r Runde, s Seite, t s seit Rundenstart,
+// tk Tick, p Flugbahn [x0, y0, x1, y1, ...], l Ebene, o [X, Y, Z, Pitch, Yaw] beim Wurf, m Wurfart, e Wirkung, x ohne Detonation
+const NADE_TYPES = [["smoke", "Smoke", "#cbd5e1"], ["flash", "Flash", "#fde047"], ["he", "HE", "#ef4444"],
+  ["fire", "Molotov", "#f97316"], ["decoy", "Decoy", "#a78bfa"]];
+const NADE_COLOR = Object.fromEntries(NADE_TYPES.map(([k, , c]) => [k, c]));
+const NADE_LABEL = Object.fromEntries(NADE_TYPES.map(([k, l]) => [k, l]));
+const NADE_RADIUS = { smoke: 144, fire: 120 };   // Units, ungefähre Größe von Smoke und Feuer
+const NADE_CLUSTER = 150;                         // Units: Landepunkte so nah beieinander = dieselbe Granate
+const THROW_KIND = { j: "Sprungwurf", r: "im Laufen", c: "geduckt", "": "im Stehen" };
+let ndState = { map: "", kind: "", side: "0", level: "0", view: "path" };
+let ND = { items: [], shown: [], sel: null, hover: null, cluster: null, clusters: [], screen: [] };
+
+const nadeEnd = n => [n.p[n.p.length - 2], n.p[n.p.length - 1]];
+const nadeStart = n => n.o ? [n.o[0], n.o[1]] : [n.p[0], n.p[1]];
+const mmss = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+
+function nadeEffect(n) {
+  if (n.x) return `<span class="sub">keine Detonation gefunden (z. B. Rundenende oder in der Smoke gelöscht)</span>`;
+  const e = n.e;
+  if (!e) return n.k === "smoke" ? "Smoke" : "–";
+  if (n.k === "flash") return e[0] ? `${e[0]} Gegner geblendet (${fmt(e[2], 1)} s)${e[1] ? ` · <span class="down">${e[1]} im eigenen Team</span>` : ""}`
+    : `kein Gegner geblendet${e[1] ? ` · <span class="down">${e[1]} im eigenen Team</span>` : ""}`;
+  return `${e[0]} Schaden${e[1] ? ` · <span class="down">${e[1]} am eigenen Team</span>` : ""}`;
+}
+
+function setupNades(ms) {
+  const counts = {};
+  ms.forEach(m => { if (m.nades && m.nades.length) counts[m.map] = (counts[m.map] || 0) + 1; });
+  const maps = Object.keys(counts).sort((a, b) => counts[b] - counts[a]);
+  const sel = $("#ndMap");
+  if (!maps.length) {
+    sel.innerHTML = `<option>keine Daten</option>`;
+    $("#ndInfo").innerHTML = `<div class="sub">Granaten-Flugbahnen gibt es für Demos, die ab dieser Version eingelesen wurden.</div>`;
+    const c = $("#ndMapCv"); c.width = c.height = 10;
+    $("#ndList tbody").innerHTML = "";
+    return;
+  }
+  const globalMap = $("#fMap").value;
+  if (globalMap && counts[globalMap]) ndState.map = globalMap;
+  if (!counts[ndState.map]) ndState.map = maps[0];
+  sel.innerHTML = maps.map(m => `<option value="${m}" ${m === ndState.map ? "selected" : ""}>${mapName(m)} (${counts[m]})</option>`).join("");
+  for (const k of ["kind", "side", "level", "view"]) $("#nd" + k[0].toUpperCase() + k.slice(1)).value = ndState[k];
+  const upd = () => {
+    const mapChanged = sel.value !== ndState.map;
+    ndState = { map: sel.value, kind: $("#ndKind").value, side: $("#ndSide").value, level: $("#ndLevel").value, view: $("#ndView").value };
+    ND.sel = ND.hover = null;
+    if (mapChanged) ND.cluster = null;
+    nadeData(ms);
+  };
+  ["#ndMap", "#ndKind", "#ndSide", "#ndLevel", "#ndView"].forEach(id => $(id).onchange = upd);
+  const cv = $("#ndMapCv");
+  cv.onmousemove = ev => {
+    const h = nadeHit(ev);
+    if (h !== ND.hover) { ND.hover = h; drawNades(); if (!ND.sel) nadeInfo(); }
+  };
+  cv.onmouseleave = () => { if (ND.hover) { ND.hover = null; drawNades(); if (!ND.sel) nadeInfo(); } };
+  cv.onclick = ev => { ND.sel = nadeHit(ev); drawNades(); nadeInfo(); };
+  ND.sel = ND.hover = null;
+  nadeData(ms);
+}
+
+function nadeData(ms) {
+  const { map, side, level } = ndState;
+  const hasLevels = DATA.levels && DATA.levels[map];
+  $("#ndLevel").style.display = hasLevels ? "" : "none";
+  const lvl = hasLevels ? +level : 0;
+  ND.items = [];
+  ND.matches = 0;
+  ms.filter(m => m.map === map && m.nades && m.nades.length).forEach(m => {
+    ND.matches++;
+    m.nades.forEach(n => { if (n.p && n.p.length >= 2 && (n.l || 0) === lvl && (side === "0" || n.s === +side)) ND.items.push({ n, m }); });
+  });
+  ND.lvl = lvl;
+  ND.clusters = nadeClusters(ND.items);
+  if (ND.cluster != null && !ND.clusters[ND.cluster]) ND.cluster = null;
+  nadeList();
+  drawNades();
+  nadeInfo();
+}
+
+// Landepunkte gruppieren: gleiche Art, Abstand zur Mitte der Gruppe ≤ NADE_CLUSTER (einfaches Leader-Verfahren)
+function nadeClusters(items) {
+  const groups = [];
+  items.filter(it => !it.n.x).forEach(it => {
+    const [x, y] = nadeEnd(it.n);
+    let best = null, bd = NADE_CLUSTER;
+    groups.forEach(g => {
+      if (g.k !== it.n.k) return;
+      const d = Math.hypot(g.cx - x, g.cy - y);
+      if (d <= bd) { bd = d; best = g; }
+    });
+    if (!best) groups.push(best = { k: it.n.k, items: [], cx: x, cy: y });
+    best.items.push(it);
+    best.cx = best.items.reduce((a, i) => a + nadeEnd(i.n)[0], 0) / best.items.length;
+    best.cy = best.items.reduce((a, i) => a + nadeEnd(i.n)[1], 0) / best.items.length;
+  });
+  return groups.filter(g => g.items.length >= 2).sort((a, b) => b.items.length - a.items.length);
+}
+
+function clusterRow(g) {
+  const n = g.items.length;
+  const spread = g.items.reduce((a, i) => a + Math.hypot(nadeEnd(i.n)[0] - g.cx, nadeEnd(i.n)[1] - g.cy), 0) / n;
+  // Wurfstellen: Wurfpositionen im Umkreis von NADE_CLUSTER zusammenfassen
+  const spots = [];
+  g.items.forEach(i => {
+    const [x, y] = nadeStart(i.n);
+    if (!spots.some(s => Math.hypot(s[0] - x, s[1] - y) <= NADE_CLUSTER)) spots.push([x, y]);
+  });
+  const sides = new Set(g.items.map(i => i.n.s));
+  const t = g.items.reduce((a, i) => a + i.n.t, 0) / n;
+  let eff = "–";
+  if (g.k === "flash") {
+    const hit = g.items.filter(i => i.n.e && i.n.e[0] > 0).length, team = g.items.filter(i => i.n.e && i.n.e[1] > 0).length;
+    eff = `${pct(hit / n)} mit Gegner geblendet${team ? ` · <span class="down">${team}× eigenes Team</span>` : ""}`;
+  } else if (g.k === "he" || g.k === "fire") {
+    eff = `Ø ${fmt(g.items.reduce((a, i) => a + (i.n.e ? i.n.e[0] : 0), 0) / n, 1)} Schaden`;
+  }
+  return { n, spread, spots: spots.length, sides, t, eff, matches: new Set(g.items.map(i => i.m)).size };
+}
+
+function nadeList() {
+  const kind = ndState.kind;
+  const rows = ND.clusters.map((g, i) => [g, i]).filter(([g]) => !kind || g.k === kind);
+  const tb = $("#ndList tbody");
+  if (!rows.length) {
+    tb.innerHTML = `<tr><td colspan="7" class="sub">Noch keine Granate mindestens zweimal an dieselbe Stelle geworfen.</td></tr>`;
+    return;
+  }
+  tb.innerHTML = rows.slice(0, 25).map(([g, i]) => {
+    const r = clusterRow(g);
+    const side = r.sides.size > 1 ? "T und CT" : r.sides.has(2) ? `<span style="color:var(--t)">T</span>` : `<span style="color:var(--ct)">CT</span>`;
+    return `<tr data-i="${i}" class="${ND.cluster === i ? "sel" : ""}"><td><span style="color:${NADE_COLOR[g.k]}">●</span> ${NADE_LABEL[g.k]}
+      <span class="sub">Ø ${mmss(r.t)} nach Rundenstart</span></td><td>${r.n}</td><td>${r.matches}</td><td>${side}</td>
+      <td class="${r.spread < 40 ? "up" : r.spread > 90 ? "down" : ""}">${fmt(r.spread, 0)} Units</td><td>${r.spots}</td><td>${r.eff}</td></tr>`;
+  }).join("");
+  tb.querySelectorAll("tr[data-i]").forEach(tr => tr.onclick = () => {
+    const i = +tr.dataset.i;
+    ND.cluster = ND.cluster === i ? null : i;
+    ND.sel = null;
+    nadeList(); drawNades(); nadeInfo();
+    if (ND.cluster != null) $("#ndMapCv").scrollIntoView({ behavior: "smooth", block: "center" });
+  });
+}
+
+function nadeVisible(it) {
+  if (ndState.kind && it.n.k !== ndState.kind) return false;
+  return true;
+}
+
+const ndRedraw = () => drawNades();
+function drawNades() {
+  const { map, view } = ndState;
+  const cv = $("#ndMapCv");
+  const size = Math.round(Math.min(cv.clientWidth || 600, 760) * (window.devicePixelRatio || 1));
+  cv.width = cv.height = size;
+  const g = cv.getContext("2d");
+  g.clearRect(0, 0, size, size);
+  const items = ND.items.filter(nadeVisible);
+  ND.shown = items;
+  let cells = ((DATA.walk || {})[map] || []).filter(c => c[2] === ND.lvl);
+  const cs = DATA.walk_cell || 24;
+  const radar = radarFor(map);
+  let xs = [], ys = [];
+  if (radar) [xs, ys] = radarBounds(radar);
+  else if (cells.length) {
+    const minCount = cells.length > 400 ? 2 : 1;
+    cells.forEach(c => { if (c[3] >= minCount) { xs.push(c[0] * cs, (c[0] + 1) * cs); ys.push(c[1] * cs, (c[1] + 1) * cs); } });
+  }
+  if (!xs.length) items.forEach(({ n }) => { for (let i = 0; i < n.p.length; i += 2) { xs.push(n.p[i]); ys.push(n.p[i + 1]); } });
+  if (!xs.length) {
+    g.fillStyle = "#8d93a1"; g.font = `${Math.round(size / 40)}px system-ui`;
+    g.fillText("Keine Granaten für diese Auswahl.", size * 0.05, size * 0.5);
+    ND.screen = [];
+    return;
+  }
+  const ext = arr => arr.reduce(([lo, hi], v) => [v < lo ? v : lo, v > hi ? v : hi], [Infinity, -Infinity]);
+  const [minX, maxX] = ext(xs), [minY, maxY] = ext(ys);
+  const span = Math.max(maxX - minX, maxY - minY, 1) * 1.06;
+  const cx = (minX + maxX) / 2, cy = (minY + maxY) / 2;
+  const sx = x => (x - (cx - span / 2)) / span * size;
+  const sy = y => size - (y - (cy - span / 2)) / span * size;
+  const unit = size / span;   // Pixel pro Unit
+  ND.unit = unit;
+
+  if (radar && drawRadar(g, radar, ND.lvl, sx, sy, 0.75, ndRedraw)) cells = [];
+  if (cells.length) {
+    const maxC = cells.reduce((m, c) => c[3] > m ? c[3] : m, 1);
+    const px = cs * unit + 0.6;
+    cells.forEach(c => {
+      const t = Math.log(1 + c[3]) / Math.log(1 + maxC);
+      g.fillStyle = `rgba(120,130,150,${0.18 + 0.5 * t})`;
+      g.fillRect(sx(c[0] * cs), sy((c[1] + 1) * cs), px, px);
+    });
+  }
+  // dunkler Schleier, damit die Linien auf dem Radar gut sichtbar sind
+  g.fillStyle = "rgba(11,13,17,.25)"; g.fillRect(0, 0, size, size);
+
+  const clusterSet = ND.cluster != null && ND.clusters[ND.cluster] ? new Set(ND.clusters[ND.cluster].items) : null;
+  const focus = ND.sel || ND.hover;
+  const dpr = window.devicePixelRatio || 1;
+  ND.screen = items.map(it => {
+    const n = it.n, pts = [];
+    const s = nadeStart(n);
+    pts.push([sx(s[0]), sy(s[1])]);
+    for (let i = 0; i < n.p.length; i += 2) pts.push([sx(n.p[i]), sy(n.p[i + 1])]);
+    return { it, pts };
+  });
+  const drawOne = (it, pts, strong) => {
+    const n = it.n, col = NADE_COLOR[n.k] || "#fff";
+    const dim = clusterSet && !clusterSet.has(it) && !strong;
+    const [ex, ey] = pts[pts.length - 1];
+    g.globalAlpha = strong ? 1 : dim ? 0.12 : (clusterSet ? 0.95 : 0.6);
+    const rad = NADE_RADIUS[n.k];
+    if (rad && !n.x) {
+      g.beginPath(); g.arc(ex, ey, rad * unit, 0, 7);
+      g.fillStyle = n.k === "smoke" ? "rgba(203,213,225,.18)" : "rgba(249,115,22,.2)"; g.fill();
+      g.lineWidth = dpr; g.strokeStyle = col; g.stroke();
+    }
+    if (view === "path" || strong) {
+      g.beginPath(); g.moveTo(pts[0][0], pts[0][1]);
+      for (let i = 1; i < pts.length; i++) g.lineTo(pts[i][0], pts[i][1]);
+      g.lineWidth = (strong ? 3 : 1.4) * dpr; g.strokeStyle = col; g.setLineDash(n.x ? [4 * dpr, 4 * dpr] : []); g.stroke();
+      g.setLineDash([]);
+      g.beginPath(); g.arc(pts[0][0], pts[0][1], (strong ? 5 : 3) * dpr, 0, 7);
+      g.lineWidth = 1.5 * dpr; g.strokeStyle = "#fff"; g.stroke();
+      if (strong) for (let i = 2; i < pts.length - 1; i++) {   // Abpraller
+        g.beginPath(); g.arc(pts[i][0], pts[i][1], 2.5 * dpr, 0, 7); g.fillStyle = col; g.fill();
+      }
+    }
+    g.beginPath(); g.arc(ex, ey, (strong ? 6 : 3.5) * dpr, 0, 7);
+    g.fillStyle = n.x ? "#0b0d11" : col; g.fill();
+    g.lineWidth = dpr; g.strokeStyle = n.x ? col : "rgba(0,0,0,.7)"; g.stroke();
+    g.globalAlpha = 1;
+  };
+  ND.screen.forEach(({ it, pts }) => { if (it !== focus) drawOne(it, pts, false); });
+  const f = ND.screen.find(s => s.it === focus);
+  if (f) drawOne(f.it, f.pts, true);
+}
+
+// nächste Granate unter der Maus: Abstand zur Flugbahn (bzw. zum Landepunkt) in Bildschirm-Pixeln
+function nadeHit(ev) {
+  const cv = $("#ndMapCv"), r = cv.getBoundingClientRect();
+  const k = cv.width / r.width, x = (ev.clientX - r.left) * k, y = (ev.clientY - r.top) * k;
+  const segDist = (p, a, b) => {
+    const dx = b[0] - a[0], dy = b[1] - a[1], l2 = dx * dx + dy * dy;
+    const t = l2 ? Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l2)) : 0;
+    return Math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy);
+  };
+  const clusterSet = ND.cluster != null && ND.clusters[ND.cluster] ? new Set(ND.clusters[ND.cluster].items) : null;
+  let best = null, bd = 10 * (window.devicePixelRatio || 1);
+  ND.screen.forEach(({ it, pts }) => {
+    if (clusterSet && !clusterSet.has(it)) return;
+    const end = pts[pts.length - 1];
+    let d = Math.hypot(end[0] - x, end[1] - y) * 0.8;   // Landepunkt bevorzugen
+    if (ndState.view === "path") for (let i = 1; i < pts.length; i++) d = Math.min(d, segDist([x, y], pts[i - 1], pts[i]));
+    if (d < bd) { bd = d; best = it; }
+  });
+  return best;
+}
+
+function nadeInfo() {
+  const box = $("#ndInfo");
+  const it = ND.sel || ND.hover;
+  if (it) {
+    const { n, m } = it;
+    const cmd = n.o ? `setpos ${n.o[0]} ${n.o[1]} ${n.o[2]};setang ${n.o[3]} ${n.o[4]} 0` : "";
+    box.innerHTML = `<div class="kv">
+        <div>Granate</div><div><span style="color:${NADE_COLOR[n.k]}">●</span> ${NADE_LABEL[n.k] || n.k}</div>
+        <div>Match</div><div>${showDate(m)} · <span class="${m.result}">${m.rounds_won}:${m.rounds_lost}</span></div>
+        <div>Runde</div><div>${n.r + 1} · ${n.s === 2 ? "T" : n.s === 3 ? "CT" : "?"}</div>
+        <div>Zeitpunkt</div><div>${mmss(n.t)} nach Rundenstart</div>
+        ${n.m != null ? `<div>Wurf</div><div>${THROW_KIND[n.m] || "–"}</div>` : ""}
+        <div>Wirkung</div><div>${nadeEffect(n)}</div>
+      </div>
+      ${cmd ? `<div class="sub" style="margin-top:12px" title="Im eigenen Server mit sv_cheats 1 in die Konsole kopieren. Du stehst dann genau dort und schaust in die Wurfrichtung.">Zum Üben (Konsole, sv_cheats 1):</div>
+        <code class="nd-cmd">${cmd}</code>` : ""}
+      <div class="nd-acts">
+        ${cmd ? `<button class="wbtn" id="ndCopy">Befehl kopieren</button>` : ""}
+        ${m.replay ? `<button class="wbtn" id="ndReplay">▶ Im Replay ansehen</button>` : ""}
+        ${ND.sel ? `<button class="wbtn" id="ndClear">Auswahl aufheben</button>` : ""}
+      </div>
+      ${ND.sel ? "" : `<div class="sub" style="margin-top:10px">Klick hält die Auswahl fest.</div>`}`;
+    if (cmd) $("#ndCopy").onclick = e => copyText(cmd, e.target);
+    if (m.replay) $("#ndReplay").onclick = () => openReplay(m, n.r, Math.max(0, n.tk - 2 * 64));
+    if (ND.sel) $("#ndClear").onclick = () => { ND.sel = null; drawNades(); nadeInfo(); };
+    return;
+  }
+  // Übersicht für die aktuelle Auswahl
+  const items = ND.shown || [];
+  const by = k => items.filter(i => i.n.k === k).map(i => i.n);
+  const rows = NADE_TYPES.map(([k, l, c]) => {
+    const ns = by(k);
+    if (!ns.length) return "";
+    return `<div><span style="color:${c}">●</span> ${l}</div><div>${ns.length} <span class="sub">(${fmt(ns.length / Math.max(1, ND.matches), 1)} pro Match)</span></div>`;
+  }).join("");
+  const fl = by("flash").filter(n => n.e), he = by("he").filter(n => n.e), fi = by("fire").filter(n => n.e);
+  const avg = (ns, f) => ns.length ? ns.reduce((a, n) => a + f(n), 0) / ns.length : NaN;
+  const moves = items.filter(i => i.n.m != null);
+  const cl = ND.cluster != null && ND.clusters[ND.cluster];
+  box.innerHTML = `${cl ? `<div class="sub" style="margin-bottom:8px">Ausgewählt: ${NADE_LABEL[cl.k]}, ${cl.items.length} Würfe ·
+      <a href="#" id="ndUncl">alle zeigen</a></div>` : ""}
+    <div class="kv">
+      <div>Map</div><div>${mapName(ndState.map)}${DATA.levels && DATA.levels[ndState.map] ? (ND.lvl ? " (unten)" : " (oben)") : ""}</div>
+      <div>Matches</div><div>${ND.matches}</div>
+      ${rows || `<div>Granaten</div><div>0</div>`}
+      ${fl.length ? `<div title="Ab 1 s Blenddauer">Flashes mit Gegner geblendet</div><div>${pct(fl.filter(n => n.e[0] > 0).length / fl.length)}</div>
+        <div>Ø Gegner pro Flash</div><div>${fmt(avg(fl, n => n.e[0]), 2)}</div>
+        <div title="Mitspieler oder du selbst, ab 1 s">eigenes Team geblendet</div><div class="${fl.filter(n => n.e[1] > 0).length / fl.length > 0.2 ? "down" : ""}">${pct(fl.filter(n => n.e[1] > 0).length / fl.length)} der Flashes</div>` : ""}
+      ${he.length ? `<div>Ø Schaden pro HE</div><div>${fmt(avg(he, n => n.e[0]), 1)}</div>` : ""}
+      ${fi.length ? `<div>Ø Schaden pro Molotov</div><div>${fmt(avg(fi, n => n.e[0]), 1)}</div>` : ""}
+      ${moves.length ? `<div>Sprungwürfe</div><div>${pct(moves.filter(i => i.n.m === "j").length / moves.length)}</div>
+        <div>im Laufen geworfen</div><div>${pct(moves.filter(i => i.n.m === "r").length / moves.length)}</div>` : ""}
+    </div>
+    <p class="sub" style="margin-top:14px">Weißer Kreis = wo du standest, Linie = Flugbahn von oben (Knicke sind Abpraller), Punkt = Detonation.
+    Smokes und Molotovs zeigen ungefähr ihre Größe. Gestrichelt = keine Detonation gefunden.
+    Fahre über eine Granate für Details, Klick hält sie fest.</p>`;
+  const u = $("#ndUncl");
+  if (u) u.onclick = e => { e.preventDefault(); ND.cluster = null; nadeList(); drawNades(); nadeInfo(); };
 }
 
 // ------------------------------------------------------------------ 2D-Replay

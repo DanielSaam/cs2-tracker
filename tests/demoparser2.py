@@ -48,6 +48,13 @@ def punch(weapon: int, i: float) -> tuple[float, float]:
     return -1.1 * min(i, 9) - 0.05 * i, side * math.sin(i / 2.5) if i >= 4 else 0.0
 
 
+# Granaten-Flugbahnen: Event -> (Projektil-Klasse, Flugzeit in Ticks, Ticks liegen danach, entityid-Versatz)
+GRENADE_SIM = {"smokegrenade_detonate": ("CSmokeGrenadeProjectile", 120, 600, 0),
+               "flashbang_detonate": ("CFlashbangProjectile", 70, 0, 0),
+               "hegrenade_detonate": ("CHEGrenadeProjectile", 100, 300, 0),
+               "inferno_startburn": ("CMolotovProjectile", 60, -1, 5000)}
+
+
 def eye_z(z, duck):
     return z + EYE_STAND - (EYE_STAND - EYE_DUCK) * duck
 
@@ -122,6 +129,47 @@ class DemoParser:
                        for e in self.d["events"].get("player_death", []) if e.get("attacker_steamid")}
         return self._k
 
+    def parse_grenades(self):
+        """Flugbahnen wie in echten Demos: eine Zeile pro Tick und Projektil, Klasse "...Projectile". Start an der
+        Replay-Position des Werfers (wie parse_ticks mit yaw), über einen Abpraller zum Detonationspunkt.
+        Smoke und HE bleiben danach noch liegen, das Molotov-Projektil verschwindet einen Tick vor dem Feuer
+        (das Feuer hat eine andere entityid)."""
+        kinds = GRENADE_SIM
+        cols = {k: [] for k in ("grenade_type", "grenade_entity_id", "x", "y", "z", "tick", "steamid", "name")}
+        names = {s: info["name"] for s, info in self.d["players"].items()}
+        for evn, (cls, flight, after, id_off) in kinds.items():
+            for e in self.d["events"].get(evn, []):
+                s, te = str(e["user_steamid"]), e["tick"]
+                t0 = te - flight
+                st = self._state(int(s), t0 - 1, True)
+                ax, ay, az = st["x"], st["y"], st["z"] + 60
+                bx, by, bz = e["x"], e["y"], e.get("z", 0)
+                # Abpraller bei 70 % des Wegs, 80 Units seitlich versetzt
+                dx, dy = bx - ax, by - ay
+                ln = math.hypot(dx, dy) or 1
+                mx, my = ax + 0.7 * dx - 80 * dy / ln, ay + 0.7 * dy + 80 * dx / ln
+                k1 = int(flight * 0.7)
+                for t in range(t0, te + after + 1):
+                    i = t - t0
+                    if i <= k1:
+                        f = i / k1
+                        x, y, z = ax + (mx - ax) * f, ay + (my - ay) * f, az + (bz - az) * f + 200 * f * (1 - f)
+                    elif i <= flight:
+                        f = (i - k1) / (flight - k1)
+                        x, y, z = mx + (bx - mx) * f, my + (by - my) * f, bz + 40 * f * (1 - f)
+                    else:
+                        x, y, z = bx, by, bz
+                    cols["grenade_type"].append(cls)
+                    cols["grenade_entity_id"].append(e["entityid"] + id_off)
+                    cols["x"].append(x); cols["y"].append(y); cols["z"].append(z)
+                    cols["tick"].append(t); cols["steamid"].append(int(s)); cols["name"].append(names.get(s, ""))
+        # Wie in echten Demos auch die gehaltenen Granaten (ohne Position), die herausgefiltert werden müssen
+        cols["grenade_type"].append("CSmokeGrenade"); cols["grenade_entity_id"].append(1)
+        for k, v in (("x", float("nan")), ("y", float("nan")), ("z", float("nan")), ("tick", 1200)):
+            cols[k].append(v)
+        cols["steamid"].append(int(self.me or 0)); cols["name"].append("")
+        return pd.DataFrame(cols)
+
     def parse_header(self):
         return {"map_name": self.d["map"], "server_name": self.d.get("server", "Valve Counter-Strike 2 (Test)")}
 
@@ -135,7 +183,7 @@ class DemoParser:
         want = set(props)
         cols = {k: [] for k in ("tick", "steamid", "name", "team_num", "X", "Y", "Z", "health")}
         extra = [p for p in ("yaw", "pitch", "duck_amount", "current_equip_value", "active_weapon_name",
-                             "approximate_spotted_by") if p in want]
+                             "approximate_spotted_by", "is_airborne") if p in want]
         for p in extra:
             cols[p] = []
         kills = self._kills() if "active_weapon_name" in want else {}
@@ -173,6 +221,8 @@ class DemoParser:
                     # Angreifer hält einen Tick vor dem Kill die Kill-Waffe, alle anderen eine zufällige
                     kill = kills.get((t + 1, s))
                     cols["active_weapon_name"].append(DISPLAY.get(kill, kill) if kill else rnd.choice(HELD))
+                if "is_airborne" in want:
+                    cols["is_airborne"].append((n + t // 16) % 7 == 0)
                 if "approximate_spotted_by" in want:
                     # Gegner sehen diesen Spieler in festen Zeitfenstern (alle paar Sekunden für ~1 s)
                     cols["approximate_spotted_by"].append(

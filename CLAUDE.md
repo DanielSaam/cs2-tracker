@@ -147,12 +147,23 @@ Eigenheiten echter Demos:
   Der Stand (Feld 12) ist pro Team, nicht aus eigener Sicht. Die Map steht nicht in der Antwort.
   Die Steam-Bibliothek schreibt Debug-Zeilen auf stderr. `tasklist` antwortet in der Konsolen-Codepage → Bytes prüfen.
   Test: Steam-Attrappe plus lokaler Server über `http_proxy`, damit die echten Valve-Links erhalten bleiben.
+- Granaten-Karte (`grenade_paths()`, Feld `nades`, ab Datenversion 20): `parser.parse_grenades()` liefert pro Tick
+  jede Granate (`grenade_type`, `grenade_entity_id`, `x/y/z`, `steamid`), ~1,5 Mio. Zeilen, ~3 s pro Match. Nur Klassen
+  `…Projectile` sind fliegende Granaten (die anderen = gehalten, ohne Position). entityids werden über Runden
+  wiederverwendet → Lücke in den Ticks = neuer Wurf (`nade_segments()`). Smoke/HE-Projektil bleibt nach der Detonation
+  liegen → Flugbahn am Detonations-Tick abschneiden. Zuordnung über entityid und Tick (Smoke/Flash/HE/Decoy); das Feuer
+  (`inferno_startburn`) hat eine eigene entityid → über Werfer und Tick (Projektil endet 0–8 Ticks davor).
+  Wurfposition/Blick einen Tick vor dem ersten Projektil-Tick (≤ 35 Units zum ersten Flugpunkt), `is_airborne` für
+  Sprungwürfe. Von oben ist jeder Flugabschnitt gerade → Ramer-Douglas-Peucker (`NADE_PATH_EPS`), Ø 3 Punkte pro Wurf.
+  Geprüft mit 10 echten Demos: alle eigenen Detonationen 1:1 zugeordnet, Flash-Wirkung pro Flash = `flash_stats`,
+  HE-/Molotov-Schaden pro Granate = `util_damage` (HE-Direkttreffer im Flug = 1 Schaden, deshalb Fenster ab Wurf).
+  Offen: ob `setpos`/`setang` aus `o` im Spiel genau die Wurfposition trifft (Z = Füße).
+  Dashboard: Reiter „Granaten“ (`setupNades`, `drawNades`, Stammgranaten = `nadeClusters`, Umkreis `NADE_CLUSTER`).
 - Attrappe und Generator: nie über Sets von Strings iterieren, wenn davon Zufall abhängt (`sorted()` davor), sonst
   ändern sich die Testdaten pro Prozess (hat einmal die Abdeckungsprüfung von `death_ctx` wackeln lassen).
 - Attrappe: Zufall nur mit int-Seeds (`hash()` von Strings ändert sich pro Prozess, Nachrechnungen weichen sonst ab).
 
 ## Ideen für später
 
-Granaten-Karte mit Flugbahnen,
-Ziele, weitere Tipps aus dem Brainstorming (Map-Pool für den Veto, Crosshair seitlich/vertikal als eigener Tipp,
+Granaten-Flugbahnen im 2D-Replay (fliegende Granaten aller Spieler), Ziele, weitere Tipps aus dem Brainstorming (Map-Pool für den Veto, Crosshair seitlich/vertikal als eigener Tipp,
 Todeszeitpunkt in der Runde, Spray nach Kugel-Nummer, Gegenstrafen im Duell, ungenutzte Granaten), KI-Coach über lokales Ollama, Hintergrunddienst (FastAPI) mit Zugriff vom Handy.
