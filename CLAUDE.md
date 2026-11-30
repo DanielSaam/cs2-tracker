@@ -58,8 +58,9 @@ Der Tracker soll auch unter Linux laufen: keine Windows-only-APIs ohne `sys.plat
     bis zum Schließen. Event `coach` (running/done/error), Dashboard `coachCard()`/`coachHtml()` (kleines Markdown,
     „Runde N“ → Replay). `--coach [Demo]` für die Konsole, `CS2_DEBUG=1` zeigt das Fakten-Paket.
   - Gesamtbild und Ziele (`overview_*`, `METRICS`, Tabellen `coach_overview` und `goals`): Python wählt die
-    Schwächen, nicht das Modell. `METRICS` = Kennzahl mit Richtwert (= Schwellen aus `tips()` im Dashboard, dort
-    gleich halten!), Mindestmenge und Richtung. `metric_values()` rechnet wie `agg()`. Bewertung = relativer Abstand
+    Schwächen, nicht das Modell. `METRICS` = Kennzahl mit Richtwert, Mindestmenge und Richtung, einzige Quelle: `tips()` im
+    Dashboard liest Richtwert/Mindestmenge über `REF(k)`/`MIN(k)` (Regeln ohne Kennzahl wie Abend-Form, Distanz, Seiten
+    stehen nur dort). `metric_values()` nimmt Werte und Mengen aus `coach_stats()` (rechnet wie `agg()`). Bewertung = relativer Abstand
     zum Richtwert × min(1, Menge/Mindestmenge). Zeitraum letzte `OVERVIEW_WINDOW` = 30, Trend gegen die 30 davor,
     sonst neuere gegen ältere Hälfte (ab 2 × `OVERVIEW_TREND_MIN`), kleine Änderungen (`TREND_MIN`) = „gleich“.
     Ziel-Vorschlag = halber Weg zum Richtwert (Richtung Richtwert gerundet), Ziele zählen Matches mit `date` > `start`.
@@ -67,7 +68,11 @@ Der Tracker soll auch unter Linux laufen: keine Windows-only-APIs ohne `sys.plat
     POST `/api/overview`, `/api/goal` (anlegen, `{"delete": id}`). Dashboard `overviewCard()`/`bindOverview()` oben
     im Reiter Übersicht, unabhängig von den Filtern. Mit Gemma geprüft (30.11.2026): 25 s kalt, 6 s mit geladenem Modell.
 - `dashboard_template.html` – komplettes Dashboard (HTML/CSS/Vanilla-JS, Canvas, keine Libraries).
-  Python ersetzt `/*__DATA__*/null` durch die Daten → `dashboard.html`.
+  Python ersetzt in `render_page()` `/*__CONST__*/null` durch `page_consts()` (Richtwerte/Mindestmengen aus `METRICS`,
+  `ALONE_M`, `OVERPEEK_S`, `SESSION_GAP_H`, `LATE_FROM`, `RANK_PREMIER`, `OVERVIEW_MIN`, schon beim Laden nötig, z. B.
+  für `WEEK_METRICS`) und statisch `/*__DATA__*/null` durch die Daten → `dashboard.html`. Diese Werte nie im JS
+  eintragen. Live: Seite ohne Daten, `/api/data` gzip-gepackt (~4:1); `Live.refresh()` baut die Daten einmal und schreibt
+  daraus auch `dashboard.html`.
   Reiter (`TABS`, `curTab`, Hash in der URL): Alle Reiter werden gerendert, inaktive per CSS versteckt, damit die
   Event-Handler bestehen bleiben. Reiterwechsel ruft `render()` neu auf, weil Canvas-Grafiken ihre Breite nur sichtbar messen.
   Neue Karten in den passenden `<div class="tab" data-tab="…">` einhängen.
@@ -205,4 +210,4 @@ Eigenheiten echter Demos:
 ## Ideen für später
 
 Granaten-Flugbahnen im 2D-Replay (fliegende Granaten aller Spieler), Ziele, weitere Tipps aus dem Brainstorming (Map-Pool für den Veto, Crosshair seitlich/vertikal als eigener Tipp,
-Todeszeitpunkt in der Runde, Spray nach Kugel-Nummer, Gegenstrafen im Duell, ungenutzte Granaten), KI-Coach Stufe B (Fragen stellen, Abendbericht), Schwellen von `tips()` aus `METRICS` liefern statt doppelt, Zugriff vom Handy (Live-Server im LAN mit PIN), Game State Integration für Live-Daten im Match.
+Todeszeitpunkt in der Runde, Spray nach Kugel-Nummer, Gegenstrafen im Duell, ungenutzte Granaten), KI-Coach Stufe B (Fragen stellen, Abendbericht), Zugriff vom Handy (Live-Server im LAN mit PIN), Game State Integration für Live-Daten im Match.

@@ -227,6 +227,10 @@
 <script>
 let DATA = /*__DATA__*/null;
 const LIVE = /*__LIVE__*/false;   // true = vom Live-Server (--serve) ausgeliefert, Daten kommen über /api/data
+// Von Python (page_consts): Richtwerte/Mindestmengen der Kennzahlen und gemeinsame Grenzen, nur dort pflegen
+const CONST = /*__CONST__*/null || { metrics: {} };
+const { OVERPEEK_S, ALONE_M, SESSION_GAP_H, LATE_FROM, RANK_PREMIER, OVERVIEW_MIN } = CONST;
+const REF = k => CONST.metrics[k].ref, MIN = k => CONST.metrics[k].min;
 
 const $ = s => document.querySelector(s);
 const fmt = (v, d = 2) => (v == null || isNaN(v)) ? "–" : v.toFixed(d);
@@ -258,7 +262,6 @@ function agg(ms) {
 
 // Kontext der eigenen Tode (ab Datenversion 16, Feld death_ctx): pro Tod [Runde, Sekunden seit eigenem Kill
 // (null = keiner kurz davor), Abstand zum nächsten lebenden Mitspieler in m (-1 = keiner mehr am Leben), getradet]
-const OVERPEEK_S = 3, ALONE_M = 15;   // wie in cs2tracker.py
 function deathCtxAgg(ms) {
   const nm = ms.filter(m => m.death_ctx);
   const all = nm.flatMap(m => m.death_ctx);
@@ -275,7 +278,6 @@ function deathCtxAgg(ms) {
 }
 
 // Form im Verlauf eines Abends: Matches mit weniger als SESSION_GAP_H Stunden Abstand gehören zusammen
-const SESSION_GAP_H = 3, LATE_FROM = 3;   // ab dem 3. Match einer Session gilt es als "spät"
 function sessionAgg(ms) {
   const g = () => ({ n: 0, sum: 0, w: 0 });
   const res = { sessions: 0, early: g(), late: g(), afterW: g(), afterL: g(), byIdx: [] };
@@ -494,7 +496,7 @@ function aimAgg(ms) {
   return {
     n, shots: a.shots || 0,
     acc: q(a.hits, a.shots), headAcc: q(a.head_hits, a.hits),
-    first: q(a.first_hits, a.first_shots), spray: q((a.hits || 0) - (a.first_hits || 0), (a.shots || 0) - (a.first_shots || 0)),
+    firstN: a.first_shots || 0, first: q(a.first_hits, a.first_shots), spray: q((a.hits || 0) - (a.first_hits || 0), (a.shots || 0) - (a.first_shots || 0)),
     moving: q(a.moving_shots, a.speed_known),
     movingAcc: q(a.moving_hits, a.moving_shots), standingAcc: q(a.standing_hits, (a.speed_known || 0) - (a.moving_shots || 0)),
     weapons: Object.entries(w).filter(([, [sh]]) => sh >= 20).sort((x, y) => y[1][0] - x[1][0]).slice(0, 8),
@@ -515,7 +517,6 @@ function modePill(m) {
 }
 
 // ---------------- CS Rating (Premier) – gibt es erst ab Datenversion 13 (Feld "cs")
-const RANK_PREMIER = 11;   // wie in cs2tracker.py
 const RANK_MODES = { 11: "Premier", 12: "Competitive", 7: "Wingman" };
 const CS_TIERS = [[30000, "#ffd700"], [25000, "#eb4b4b"], [20000, "#d32ce6"], [15000, "#8847ff"],
   [10000, "#4b69ff"], [5000, "#5e98d9"], [0, "#b0c3d9"]];
@@ -1093,11 +1094,11 @@ function refreshCoachCard(file) {
 // ---- Gesamtbild des Coaches und Ziele (Übersicht, immer über alle Matches, unabhängig von den Filtern)
 const OVERVIEW_ID = "*gesamtbild*";
 function goalFmt(k, v) {
-  const M = (DATA.metrics || {})[k];
+  const M = CONST.metrics[k];
   if (!M || v == null || isNaN(v)) return "–";
   return M.fmt === "pct" ? pct(v) : M.fmt === "int" ? fmt(v, 0) : M.fmt === "deg" ? fmt(v, 1) + "°" : fmt(v, 2);
 }
-function goalText(g) { const M = DATA.metrics[g.metric]; return `${esc(M.label)} ${M.higher ? "≥" : "≤"} ${goalFmt(g.metric, g.target)}`; }
+function goalText(g) { const M = CONST.metrics[g.metric]; return `${esc(M.label)} ${M.higher ? "≥" : "≤"} ${goalFmt(g.metric, g.target)}`; }
 function showDay(d) { return d ? d.slice(8, 10) + "." + d.slice(5, 7) + "." + d.slice(0, 4) : ""; }
 
 function goalRow(g) {
@@ -1114,7 +1115,7 @@ function overviewCard() {
   const o = DATA.overview, goals = DATA.goals || [], can = LIVE && coachOn;
   if (!o && !goals.length && !can) return "";
   const st = coachBusy[OVERVIEW_ID], running = st === "running";
-  const enough = DATA.matches.length >= (DATA.overview_min || 10);
+  const enough = DATA.matches.length >= OVERVIEW_MIN;
   const btn = can && enough ? `<button class="mini" id="ovGo" ${running ? "disabled" : ""}>${running ? "Coach denkt nach …" : o ? "Neu erzeugen" : "Gesamtbild erzeugen"}</button>` : "";
   const err = st && !running ? `<div class="sub warn">${esc(st)}</div>` : "";
   const fresh = o ? DATA.matches.length - (o.total || 0) : 0;
@@ -1124,12 +1125,12 @@ function overviewCard() {
       ${o.unchecked && o.unchecked.length ? `<div class="sub warn" style="margin-top:6px">Nicht in den Daten gefunden, mit Vorsicht lesen: ${o.unchecked.map(esc).join(", ")}</div>` : ""}
       <div class="sub" style="margin-top:6px">Letzte ${o.matches} Matches bis ${esc(showDay(o.until))} · ${esc(o.model || "")} · ${esc((o.created || "").replace("T", " "))}${fresh > 0 ? ` · <span class="warn">${fresh} neue${fresh === 1 ? "s" : ""} Match${fresh === 1 ? "" : "es"} seitdem</span>` : ""} · Schwächen wählt der Tracker, den Text das KI-Modell</div>`;
   } else if (!enough) {
-    left = `<div class="sub">Das Gesamtbild gibt es ab ${DATA.overview_min || 10} Matches (bisher ${DATA.matches.length}).</div>`;
+    left = `<div class="sub">Das Gesamtbild gibt es ab ${OVERVIEW_MIN} Matches (bisher ${DATA.matches.length}).</div>`;
   } else {
     left = `<div class="sub">${running ? "Das lokale Modell schreibt das Gesamtbild, das dauert meist 20–60 s." : "Der Coach fasst deine letzten Matches zusammen: größte Schwächen, Trend und ein Ziel."}</div>`;
   }
   const sug = o && o.goal && !goals.some(g => g.status === "läuft" && g.metric === o.goal.metric) ? o.goal : null;
-  const opts = Object.entries(DATA.metrics || {}).map(([k, M]) => `<option value="${k}">${esc(M.label)} (${M.higher ? "≥" : "≤"})</option>`).join("");
+  const opts = Object.entries(CONST.metrics).map(([k, M]) => `<option value="${k}">${esc(M.label)} (${M.higher ? "≥" : "≤"})</option>`).join("");
   const right = `<h3 class="sub" style="margin:0 0 4px">Ziele</h3>
     ${sug ? `<div class="gsug"><div style="flex:1">Vorschlag: <b>${goalText(sug)}</b> in den nächsten ${sug.matches} Matches</div>${LIVE ? `<button class="mini" id="goalTake">Ziel übernehmen</button>` : ""}</div>` : ""}
     ${goals.length ? goals.slice().reverse().map(goalRow).join("") : `<div class="sub">Noch keine Ziele.${LIVE ? "" : " Ziele legst du in der Live-Ansicht an (live.bat)."}</div>`}
@@ -1151,10 +1152,10 @@ function bindOverview() {
   });
   const sel = $("#gMetric"), inp = $("#gTarget");
   if (sel) {
-    const pre = () => { const M = DATA.metrics[sel.value]; inp.value = M.fmt === "pct" ? Math.round(M.ref * 100) : M.ref; inp.placeholder = M.fmt === "pct" ? "%" : ""; };
+    const pre = () => { const M = CONST.metrics[sel.value]; inp.value = M.fmt === "pct" ? Math.round(M.ref * 100) : M.ref; inp.placeholder = M.fmt === "pct" ? "%" : ""; };
     sel.onchange = pre; pre();
     $("#goalAdd").onclick = () => {
-      const M = DATA.metrics[sel.value], v = parseFloat(String(inp.value).replace(",", "."));
+      const M = CONST.metrics[sel.value], v = parseFloat(String(inp.value).replace(",", "."));
       if (!isFinite(v)) return toast("Bitte einen Zielwert eingeben.");
       livePost("api/goal", { metric: sel.value, target: M.fmt === "pct" ? v / 100 : v, matches: +$("#gN").value || 10 });
     };
@@ -2462,17 +2463,17 @@ function matchRows(ms) {
 function tips(a, recent, before, hasCmp) {
   const t = [];
   const entryRate = a.entryK / (a.entryK + a.entryD);
-  if (a.hs < 0.4) t.push(`Deine Headshot-Quote liegt bei ${pct(a.hs)}. Mehr Crosshair Placement auf Kopfhöhe üben, z.&nbsp;B. Aim-Maps oder Deathmatch mit nur Headshots.`);
-  if (a.kast < 0.7) t.push(`KAST ${pct(a.kast)}: In vielen Runden trägst du nichts bei. Spiel öfter mit dem Team zusammen, damit du getradet wirst und selbst traden kannst.`);
-  if (a.adr < 75) t.push(`ADR ${fmt(a.adr, 0)}: Versuch mehr Schaden zu machen, auch mit Granaten. Dein Utility-Schaden liegt bei ${fmt(a.udr, 1)} pro Runde.`);
-  if (a.entryK + a.entryD >= 10 && entryRate < 0.45) t.push(`Du verlierst ${pct(1 - entryRate)} deiner Opening-Duelle. Peeke seltener ohne Flash oder überlass das erste Duell einem Teamkollegen und trade.`);
+  if (a.kills >= MIN("hs") && a.hs < REF("hs")) t.push(`Deine Headshot-Quote liegt bei ${pct(a.hs)}. Mehr Crosshair Placement auf Kopfhöhe üben, z.&nbsp;B. Aim-Maps oder Deathmatch mit nur Headshots.`);
+  if (a.rounds >= MIN("kast") && a.kast < REF("kast")) t.push(`KAST ${pct(a.kast)}: In vielen Runden trägst du nichts bei. Spiel öfter mit dem Team zusammen, damit du getradet wirst und selbst traden kannst.`);
+  if (a.rounds >= MIN("adr") && a.adr < REF("adr")) t.push(`ADR ${fmt(a.adr, 0)}: Versuch mehr Schaden zu machen, auch mit Granaten. Dein Utility-Schaden liegt bei ${fmt(a.udr, 1)} pro Runde.`);
+  if (a.entryK + a.entryD >= MIN("entry") && entryRate < REF("entry")) t.push(`Du verlierst ${pct(1 - entryRate)} deiner Opening-Duelle. Peeke seltener ohne Flash oder überlass das erste Duell einem Teamkollegen und trade.`);
   const du = a.duel, dc = a.dctx;
-  if (dc.known >= 20) {
+  if (dc.known >= MIN("alone")) {
     // Genauer als die reine Trade-Quote: Abstand zum nächsten lebenden Mitspieler beim Tod
     const ar = dc.alone / dc.known;
-    if (ar >= 0.35) t.push(`${pct(ar)} deiner Tode passieren mehr als ${ALONE_M} m vom nächsten Mitspieler entfernt. Davon wirst du nur in ${pct(dc.aloneTr / Math.max(1, dc.alone))} getradet, nah am Team in ${pct(dc.closeTr / Math.max(1, dc.close))}. Spiel näher an einem Mitspieler, damit er den Gegner direkt nach deinem Tod erwischen kann.`);
-  } else if (du.deaths >= 20 && du.traded / du.deaths < 0.2) t.push(`Nur ${pct(du.traded / du.deaths)} deiner Tode werden getradet. Du stirbst oft allein: Bleib näher am Team, damit ein Kollege den Gegner direkt nach deinem Tod erwischen kann.`);
-  if (dc.deaths >= 20 && dc.over / dc.deaths >= 0.15) t.push(`${pct(dc.over / dc.deaths)} deiner Tode (${dc.over}×) passieren bis ${OVERPEEK_S} s nach deinem eigenen Kill. Nach einem Kill nicht direkt nachsetzen: zurück in Deckung, nachladen oder die Position wechseln, der nächste Gegner kennt jetzt deine Position.`);
+    if (ar > REF("alone")) t.push(`${pct(ar)} deiner Tode passieren mehr als ${ALONE_M} m vom nächsten Mitspieler entfernt. Davon wirst du nur in ${pct(dc.aloneTr / Math.max(1, dc.alone))} getradet, nah am Team in ${pct(dc.closeTr / Math.max(1, dc.close))}. Spiel näher an einem Mitspieler, damit er den Gegner direkt nach deinem Tod erwischen kann.`);
+  } else if (du.deaths >= MIN("traded") && du.traded / du.deaths < REF("traded")) t.push(`Nur ${pct(du.traded / du.deaths)} deiner Tode werden getradet. Du stirbst oft allein: Bleib näher am Team, damit ein Kollege den Gegner direkt nach deinem Tod erwischen kann.`);
+  if (dc.deaths >= MIN("over") && dc.over / dc.deaths > REF("over")) t.push(`${pct(dc.over / dc.deaths)} deiner Tode (${dc.over}×) passieren bis ${OVERPEEK_S} s nach deinem eigenen Kill. Nach einem Kill nicht direkt nachsetzen: zurück in Deckung, nachladen oder die Position wechseln, der nächste Gegner kennt jetzt deine Position.`);
   const ss = a.sess;
   if (ss.early.n >= 5 && ss.late.n >= 5 && ss.early.r - ss.late.r >= 0.1) t.push(`Ab dem ${LATE_FROM}. Match am selben Abend fällt dein Rating von ${fmt(ss.early.r)} auf ${fmt(ss.late.r)} (${ss.late.n} späte Matches). Nach zwei Matches eine längere Pause machen oder für heute aufhören.`);
   if (ss.afterW.n >= 5 && ss.afterL.n >= 5 && ss.afterW.r - ss.afterL.r >= 0.1) t.push(`Nach einer Niederlage spielst du am selben Abend schwächer (Rating ${fmt(ss.afterL.r)} statt ${fmt(ss.afterW.r)} nach einem Sieg). Nach einer Niederlage kurz Pause machen, bevor du das nächste Match startest.`);
@@ -2484,16 +2485,16 @@ function tips(a, recent, before, hasCmp) {
     if (Math.abs(tw - cw) > 0.1) t.push(`Auf ${tw < cw ? "T" : "CT"} gewinnst du deutlich weniger Runden (${pct(Math.min(tw, cw))} gegenüber ${pct(Math.max(tw, cw))}). Da lohnt es sich, Setups und Executes anzuschauen.`);
   }
   const x = a.aim;
-  if (x.n && x.moving > 0.25) t.push(`${pct(x.moving)} deiner Schüsse feuerst du in Bewegung. Im Stehen triffst du ${pct(x.standingAcc)}, in Bewegung nur ${pct(x.movingAcc)}. Counter-Strafing üben: vor dem Schuss kurz die Gegenrichtung tippen.`);
-  if (x.n && x.shots >= 200 && x.first < 0.25) t.push(`Dein erster Schuss trifft nur in ${pct(x.first)} der Fälle. Das spricht für ungenaues Crosshair Placement. Halte das Fadenkreuz schon vor dem Peek auf Kopfhöhe dort, wo der Gegner auftaucht.`);
-  if (x.n && x.shots >= 200 && x.spray < x.first * 0.6) t.push(`Nach dem ersten Schuss sinkt deine Genauigkeit stark (${pct(x.first)} auf ${pct(x.spray)}). Spray-Kontrolle üben oder öfter tappen und bursten.`);
+  if (x.n && x.shots >= MIN("moving") && x.moving > REF("moving")) t.push(`${pct(x.moving)} deiner Schüsse feuerst du in Bewegung. Im Stehen triffst du ${pct(x.standingAcc)}, in Bewegung nur ${pct(x.movingAcc)}. Counter-Strafing üben: vor dem Schuss kurz die Gegenrichtung tippen.`);
+  if (x.n && x.firstN >= MIN("first") && x.first < REF("first")) t.push(`Dein erster Schuss trifft nur in ${pct(x.first)} der Fälle. Das spricht für ungenaues Crosshair Placement. Halte das Fadenkreuz schon vor dem Peek auf Kopfhöhe dort, wo der Gegner auftaucht.`);
+  if (x.n && x.shots >= MIN("moving") && x.spray < x.first * 0.6) t.push(`Nach dem ersten Schuss sinkt deine Genauigkeit stark (${pct(x.first)} auf ${pct(x.spray)}). Spray-Kontrolle üben oder öfter tappen und bursten.`);
   const f = a.flash;
-  if (f.n >= 3 && f.thrown / f.rounds < 0.3) t.push(`Du wirfst nur ${fmt(f.thrown / f.rounds, 2)} Flashes pro Runde. Mehr Flashes vor Peeks und Executes geben deinem Team leichtere Duelle.`);
-  else if (f.thrown >= 15 && f.effective / f.thrown < 0.4) t.push(`Nur ${pct(f.effective / f.thrown)} deiner Flashes blenden einen Gegner spürbar. Lerne ein paar Popflashes für deine Standard-Positionen, die über Kopfhöhe oder hinter Ecken platzen.`);
-  if (f.thrown >= 15 && f.team > f.enemies * 0.5) t.push(`Deine Flashes blenden fast so oft dein Team (${f.team}×) wie die Gegner (${f.enemies}×). Sag Flashes an und wirf sie so, dass sie hinter deinen Mitspielern platzen.`);
+  if (f.rounds >= MIN("flash_rate") && f.thrown / f.rounds < REF("flash_rate")) t.push(`Du wirfst nur ${fmt(f.thrown / f.rounds, 2)} Flashes pro Runde. Mehr Flashes vor Peeks und Executes geben deinem Team leichtere Duelle.`);
+  else if (f.thrown >= MIN("flash_eff") && f.effective / f.thrown < REF("flash_eff")) t.push(`Nur ${pct(f.effective / f.thrown)} deiner Flashes blenden einen Gegner spürbar. Lerne ein paar Popflashes für deine Standard-Positionen, die über Kopfhöhe oder hinter Ecken platzen.`);
+  if (f.thrown >= MIN("flash_eff") && f.team > f.enemies * 0.5) t.push(`Deine Flashes blenden fast so oft dein Team (${f.team}×) wie die Gegner (${f.enemies}×). Sag Flashes an und wirf sie so, dass sie hinter deinen Mitspielern platzen.`);
   const cp = a.cp;
-  if (cp.count >= 30 && cp.medV > 1.5) t.push(`Dein Fadenkreuz ist beim Sichtkontakt im Median ${deg(cp.medV)} unter dem Kopf des Gegners. Halte es beim Laufen und vor Peeks bewusst auf Kopfhöhe, an Kanten und Türrahmen orientieren.`);
-  if (cp.count >= 30 && cp.medH > 6) t.push(`Gegner tauchen im Median ${deg(cp.medH)} seitlich von deinem Fadenkreuz auf. Zieh das Fadenkreuz vor dem Peek an die Kante, hinter der der Gegner stehen kann, statt in die Mitte des Raums.`);
+  if (cp.count >= MIN("cp_v") && cp.medV > REF("cp_v")) t.push(`Dein Fadenkreuz ist beim Sichtkontakt im Median ${deg(cp.medV)} unter dem Kopf des Gegners. Halte es beim Laufen und vor Peeks bewusst auf Kopfhöhe, an Kanten und Türrahmen orientieren.`);
+  if (cp.count >= MIN("cp_h") && cp.medH > REF("cp_h")) t.push(`Gegner tauchen im Median ${deg(cp.medH)} seitlich von deinem Fadenkreuz auf. Zieh das Fadenkreuz vor dem Peek an die Kante, hinter der der Gegner stehen kann, statt in die Mitte des Raums.`);
   const wd = a.wd, totalW = wd.mine.reduce((s, x) => s + x.won, 0), totalN = wd.mine.reduce((s, x) => s + x.n, 0);
   const weak = wd.mine.filter(x => x.w !== "Granate/C4" && x.w !== "Messer" && x.n >= 15 && x.won / x.n < totalW / totalN - 0.15)[0];
   if (weak) t.push(`Mit ${esc(weak.w)} gewinnst du nur ${pct(weak.won / weak.n)} deiner Duelle (insgesamt ${pct(totalW / totalN)}). Übe sie gezielt im Deathmatch oder greif in diesen Runden zu einer anderen Waffe.`);

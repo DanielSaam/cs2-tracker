@@ -2688,8 +2688,6 @@ def dashboard_payload(con, me: str, img_base: str | None = None) -> dict:
         "levels": {m: True for m in LEVELS},
         "radar": radar,
         "goals": goals_list(con, me, matches),
-        "metrics": {k: {"label": v[0], "fmt": v[1], "higher": v[2], "ref": v[3]} for k, v in METRICS.items()},
-        "overview_min": OVERVIEW_MIN,
     }
     row = con.execute("SELECT model, created, text, unchecked, matches, until, goal, total FROM coach_overview "
                       "WHERE steamid=?", (me,)).fetchone()
@@ -2699,10 +2697,30 @@ def dashboard_payload(con, me: str, img_base: str | None = None) -> dict:
     return payload
 
 
-def build_dashboard(con, me: str) -> Path:
-    html = TEMPLATE_PATH.read_text(encoding="utf-8")
-    blob = json.dumps(dashboard_payload(con, me), ensure_ascii=False).replace("</", "<\\/")
-    DASHBOARD_PATH.write_text(html.replace("/*__DATA__*/null", blob), encoding="utf-8")
+def page_consts() -> dict:
+    """Konstanten, die das Dashboard schon beim Laden braucht (vor den Daten): Richtwerte und Mindestmengen der
+    Kennzahlen (auch für „Woran du arbeiten kannst“) und Grenzen, die Python und Dashboard gleich verwenden."""
+    return {
+        "metrics": {k: {"label": v[0], "fmt": v[1], "higher": v[2], "ref": v[3], "min": v[4]} for k, v in METRICS.items()},
+        "ALONE_M": ALONE_M, "OVERPEEK_S": OVERPEEK_S, "SESSION_GAP_H": SESSION_GAP_H, "LATE_FROM": LATE_FROM,
+        "RANK_PREMIER": RANK_PREMIER, "OVERVIEW_MIN": OVERVIEW_MIN,
+    }
+
+
+def _js(obj) -> str:
+    return json.dumps(obj, ensure_ascii=False).replace("</", "<\\/")
+
+
+def render_page(payload: dict | None, live: bool = False) -> str:
+    """Vorlage mit Konstanten und (statisch) eingebetteten Daten. Live: Daten kommen über /api/data."""
+    html = TEMPLATE_PATH.read_text(encoding="utf-8").replace("/*__CONST__*/null", _js(page_consts()))
+    if live:
+        return html.replace("/*__LIVE__*/false", "true")
+    return html.replace("/*__DATA__*/null", _js(payload))
+
+
+def build_dashboard(con, me: str, payload: dict | None = None) -> Path:
+    DASHBOARD_PATH.write_text(render_page(payload or dashboard_payload(con, me)), encoding="utf-8")
     return DASHBOARD_PATH
 
 
@@ -2769,10 +2787,16 @@ def coach_stats(ms: list[dict]) -> dict:
     ctx = [c for m in ms for c in m.get("death_ctx") or []]
     known = [c for c in ctx if c[2] is not None and c[2] >= 0]
     cp = [c for m in ms for c in m.get("cp") or []]
+    ek, ed = s("entry_kills"), s("entry_deaths")
+    fl_rounds = sum(m.get("rounds") or 0 for m in ms if m.get("flash"))
+    count = {"rating": len(ms), "kd": d, "adr": r, "hs": k, "kast": r, "entry": ek + ed, "traded": d,
+             "alone": len(known), "over": len(ctx), "first": aim["first_shots"], "moving": aim["speed_known"],
+             "cp_v": len(cp), "cp_h": len(cp), "flash_eff": fl["thrown"], "flash_rate": fl_rounds}
     return {
+        "_n": count, "flash_rate": q(fl["thrown"], fl_rounds),
         "n": len(ms), "rating": q(s("rating"), len(ms)), "kd": q(k, d) if d else (float(k) if ms else None),
         "adr": q(s("damage"), r), "hs": q(s("hs"), k), "kast": q(s("kast_rounds"), r), "udr": q(s("util_damage"), r),
-        "entry": q(s("entry_kills"), s("entry_kills") + s("entry_deaths")),
+        "entry": q(ek, ek + ed),
         "acc": q(aim["hits"], aim["shots"]), "first": q(aim["first_hits"], aim["first_shots"]),
         "moving": q(aim["moving_shots"], aim["speed_known"]),
         "alone": q(sum(1 for c in known if c[2] > ALONE_M), len(known)),
@@ -3072,11 +3096,11 @@ OVERVIEW_TOP = 4            # so viele Schwächen und Stärken kommen ins Fakten
 OVERVIEW_STRONG = 0.15      # Stärke = so viel besser als der Richtwert (relativ)
 OVERVIEW_JOB = "*gesamtbild*"   # Auftrag im Coach-Thread
 GOAL_MATCHES = 10           # Standardlänge eines Ziels in Matches
-SESSION_GAP_H, LATE_FROM = 3, 3   # wie sessionAgg() im Dashboard
+SESSION_GAP_H, LATE_FROM = 3, 3   # Form am Abend: gleicher Abend bei weniger Abstand, „spät“ ab diesem Match
 TREND_MIN = {"pct": 0.03, "num": 0.05, "int": 3, "deg": 0.5}   # kleinere Änderungen gelten als „gleich“
 
 # Kennzahl: (Bezeichnung, Format, höher besser, Richtwert, Mindestmenge, Menge in Worten).
-# Richtwerte = Schwellen von tips() im Dashboard („Woran du arbeiten kannst“), bei Änderungen dort mitziehen.
+# Einzige Quelle: das Dashboard bekommt Richtwerte und Mindestmengen über page_consts() (auch für tips()).
 METRICS = {
     "rating": ("Rating", "num", True, 1.0, 5, "Matches"),
     "kd": ("K/D", "num", True, 1.0, 50, "Toden"),
@@ -3106,20 +3130,7 @@ def metric_fmt(key: str, v: float | None) -> str:
 def metric_values(ms: list[dict]) -> dict[str, tuple[float | None, int]]:
     """Wert und Datenmenge jeder Kennzahl über die Matches."""
     st = coach_stats(ms)
-    s = lambda k: sum(m.get(k) or 0 for m in ms)
-    aim, fl = Counter(), Counter()
-    for m in ms:
-        aim.update(m.get("aim") or {})
-        fl.update(m.get("flash") or {})
-    ctx = [c for m in ms for c in m.get("death_ctx") or []]
-    cp = sum(len(m.get("cp") or []) for m in ms)
-    fl_rounds = sum(m.get("rounds") or 0 for m in ms if m.get("flash"))
-    n = {"rating": len(ms), "kd": s("deaths"), "adr": s("rounds"), "hs": s("kills"), "kast": s("rounds"),
-         "entry": s("entry_kills") + s("entry_deaths"), "traded": s("deaths"),
-         "alone": sum(1 for c in ctx if c[2] is not None and c[2] >= 0), "over": len(ctx),
-         "first": aim["first_shots"], "moving": aim["speed_known"], "cp_v": cp, "cp_h": cp,
-         "flash_eff": fl["thrown"], "flash_rate": fl_rounds}
-    st["flash_rate"] = fl["thrown"] / fl_rounds if fl_rounds else None
+    n = st["_n"]
     return {k: (st[k] if n[k] else None, n[k]) for k in METRICS}
 
 
@@ -3396,6 +3407,7 @@ class Live:
         self.stop = threading.Event()
         self.version = 0
         self.payload = b"null"
+        self.payload_gz = b""
         self.known: set[str] = set()    # ausgewertete oder übersprungene Demos (aktuelle Datenversion)
         self.failed: set[str] = set()   # mit Fehler abgebrochen -> erst nach Neustart oder geänderter Datei wieder
         self.download = download_subprocess   # austauschbar für Tests
@@ -3442,14 +3454,21 @@ class Live:
         self.set_status(msg=msg)
 
     # --- Daten
-    def refresh(self, con, new: list[dict] | None = None) -> None:
-        """Daten für /api/data neu bauen und alle Browser benachrichtigen."""
-        payload = dashboard_payload(con, self.me, "maps")
+    def refresh(self, con, new: list[dict] | None = None, static: bool = True) -> None:
+        """Daten einmal bauen: dashboard.html schreiben (static), /api/data bereitstellen, Browser benachrichtigen."""
+        import gzip as _gzip
+        payload = dashboard_payload(con, self.me)
+        if static:
+            with self.build_lock:
+                build_dashboard(con, self.me, payload)
+        if any(not str(r.get("img", "maps/")).startswith("maps/") for r in payload["radar"].values()):
+            payload = dashboard_payload(con, self.me, "maps")   # Bilder liegen nicht neben dashboard.html
         known = known_keys(con, self.me)
         with self.lock:
             self.version += 1
             payload["live_version"] = self.version
             self.payload = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            self.payload_gz = _gzip.compress(self.payload, 5)
             self.known = known
             self.status["version"] = self.version
             version = self.version
@@ -3537,8 +3556,6 @@ class Live:
         print(f"[{_stamp()}] ", end="", flush=True)
         failed = len(self.failed)
         new = analyze_new(con, self.me, ready, rebuild=rebuild, skip=self.failed, quiet=True)
-        with self.build_lock:
-            build_dashboard(con, self.me)      # statische dashboard.html bleibt aktuell
         self.refresh(con, new)
         if self.cfg.get("coach_model") and self.cfg.get("coach_auto", True) and not rebuild:
             for n in new:
@@ -3567,53 +3584,19 @@ class Live:
                     elif file not in self.coach_wait:
                         self.coach_wait.append(file)
                     continue
-                if file == OVERVIEW_JOB:
-                    self.overview_one(con)
-                else:
-                    self.coach_one(con, file)
+                self.coach_task(con, file)
         finally:
             con.close()
 
-    def overview_one(self, con) -> None:
-        file = OVERVIEW_JOB
+    def coach_task(self, con, file: str) -> None:
+        """Ein Bericht (Match) oder das Gesamtbild (OVERVIEW_JOB): erzeugen, Daten neu, Browser benachrichtigen."""
+        what = "Gesamtbild" if file == OVERVIEW_JOB else file
         self.set_status(coach=file)
         self.publish("coach", {"file": file, "state": "running"})
-        print(f"[{_stamp()}] KI-Coach: Gesamtbild ...", flush=True)
+        print(f"[{_stamp()}] KI-Coach: {what} ...", flush=True)
         try:
-            rep = coach_overview(con, self.cfg, self.me)
-            with self.build_lock:
-                build_dashboard(con, self.me)
-            self.refresh(con)
-        except Exception as e:
-            msg = str(e) if isinstance(e, CoachError) else f"Fehler: {e}"
-            if os.environ.get("CS2_DEBUG") and not isinstance(e, CoachError):
-                traceback.print_exc()
-            self.log(f"KI-Coach: {msg}")
-            self.publish("coach", {"file": file, "state": "error", "msg": msg})
-        else:
-            self.log(f"KI-Coach: Gesamtbild fertig ({rep['seconds']} s).")
-            self.publish("coach", {"file": file, "state": "done"})
-        finally:
-            self.set_status(coach="")
-
-    def goals_changed(self) -> None:
-        """Ziel angelegt/gelöscht (aus einem HTTP-Thread): Daten neu und an alle Browser."""
-        con = db()
-        try:
-            with self.build_lock:
-                build_dashboard(con, self.me)
-            self.refresh(con)
-        finally:
-            con.close()
-
-    def coach_one(self, con, file: str) -> None:
-        self.set_status(coach=file)
-        self.publish("coach", {"file": file, "state": "running"})
-        print(f"[{_stamp()}] KI-Coach für {file} ...", flush=True)
-        try:
-            _, rep = coach_match(con, self.cfg, self.me, file)
-            with self.build_lock:
-                build_dashboard(con, self.me)
+            rep = (coach_overview(con, self.cfg, self.me) if file == OVERVIEW_JOB
+                   else coach_match(con, self.cfg, self.me, file)[1])
             self.refresh(con)
         except Exception as e:        # CoachError = erwartbar (Server aus, Modell fehlt), alles andere auch abfangen
             msg = str(e) if isinstance(e, CoachError) else f"Fehler: {e}"
@@ -3622,11 +3605,19 @@ class Live:
             self.log(f"KI-Coach: {msg}")
             self.publish("coach", {"file": file, "state": "error", "msg": msg})
         else:
-            self.log(f"KI-Coach fertig ({rep['seconds']} s" + (
+            self.log(f"KI-Coach: {what} fertig ({rep['seconds']} s" + (
                 f", {len(rep['unchecked'])} ungeprüfte Zahlen" if rep["unchecked"] else "") + ").")
             self.publish("coach", {"file": file, "state": "done"})
         finally:
             self.set_status(coach="")
+
+    def goals_changed(self) -> None:
+        """Ziel angelegt/gelöscht (aus einem HTTP-Thread): Daten neu und an alle Browser."""
+        con = db()
+        try:
+            self.refresh(con)
+        finally:
+            con.close()
 
 
 class LiveHandler(BaseHTTPRequestHandler):
@@ -3642,9 +3633,11 @@ class LiveHandler(BaseHTTPRequestHandler):
         port = self.server.server_address[1]
         return (self.headers.get("Host") or "").lower() in (f"127.0.0.1:{port}", f"localhost:{port}")
 
-    def _send(self, code: int, body: bytes, ctype: str = "text/plain; charset=utf-8") -> None:
+    def _send(self, code: int, body: bytes, ctype: str = "text/plain; charset=utf-8", extra: dict | None = None) -> None:
         self.send_response(code)
         self.send_header("Content-Type", ctype)
+        for k, v in (extra or {}).items():
+            self.send_header(k, v)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
@@ -3660,11 +3653,13 @@ class LiveHandler(BaseHTTPRequestHandler):
             return self._send(403, b"Nur lokal erreichbar")
         path = urllib.parse.urlsplit(self.path).path
         if path in ("/", "/index.html"):
-            html = TEMPLATE_PATH.read_text(encoding="utf-8")
-            html = html.replace("/*__LIVE__*/false", "true")
-            return self._send(200, html.encode("utf-8"), "text/html; charset=utf-8")
+            return self._send(200, render_page(None, live=True).encode("utf-8"), "text/html; charset=utf-8")
         if path == "/api/data":
-            return self._send(200, self.live.payload, "application/json; charset=utf-8")
+            with self.live.lock:
+                raw, gz = self.live.payload, self.live.payload_gz
+            if gz and "gzip" in (self.headers.get("Accept-Encoding") or ""):
+                return self._send(200, gz, "application/json; charset=utf-8", {"Content-Encoding": "gzip"})
+            return self._send(200, raw, "application/json; charset=utf-8")
         if path == "/api/status":
             return self._json(self.live.snapshot())
         if path == "/api/events":

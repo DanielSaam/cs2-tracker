@@ -531,9 +531,19 @@ def live_tests(work: Path) -> None:
             q = live.subscribe()
 
             code, html = req("GET", "/")
+            check(b"/*__CONST__*/null" not in html and b'"ALONE_M": 15' in html, "Live: Konstanten fehlen in der Seite")
             check(code == 200 and b"const LIVE = true" in html and b"/*__DATA__*/null" in html,
                   "Live: Seite ohne Live-Kennung oder mit eingebetteten Daten")
+            # gepackt, wenn der Browser es annimmt, sonst roh
+            import gzip as _gz
+            cz = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+            cz.request("GET", "/api/data", headers={"Host": f"127.0.0.1:{port}", "Accept-Encoding": "gzip"})
+            rz = cz.getresponse()
+            packed = rz.read()
+            cz.close()
             code, body = req("GET", "/api/data")
+            check(rz.getheader("Content-Encoding") == "gzip" and _gz.decompress(packed) == body and len(packed) < len(body),
+                  "Live: /api/data nicht gepackt oder Inhalt anders")
             data = json.loads(body)
             check(code == 200 and len(data["matches"]) == COUNT and data["live_version"] == 1,
                   f"Live: /api/data {code}, {len(data.get('matches', []))} Matches")
@@ -901,7 +911,7 @@ def overview_tests(work: Path) -> None:
         pay = t.dashboard_payload(con, ME)
         ov = pay.get("overview") or {}
         check(ov.get("text") == rep["text"] and ov.get("goal") == rep["goal"] and pay["goals"] == []
-              and set(pay["metrics"]) == set(t.METRICS), "dashboard_payload(): Gesamtbild/Ziele fehlen")
+              and "metrics" not in pay, "dashboard_payload(): Gesamtbild/Ziele fehlen")
 
         # Live: Ziel anlegen und löschen, Gesamtbild auf Anfrage
         old = (t.LIVE_SCAN_S, t.cs2_running, t.download_subprocess)
@@ -1081,7 +1091,25 @@ def match_checks(name: str, m: dict, demo: dict, path: Path | None = None) -> No
 
 
 def dashboard_checks(html: str) -> None:
-    check("/*__DATA__*/null" not in html, "Dashboard: Platzhalter nicht ersetzt")
+    check("/*__DATA__*/null" not in html and "/*__CONST__*/null" not in html, "Dashboard: Platzhalter nicht ersetzt")
+    # Konstanten kommen aus Python (eine Quelle für Gesamtbild und „Woran du arbeiten kannst“)
+    start = html.index("const CONST = ") + len("const CONST = ")
+    const = json.JSONDecoder().raw_decode(html.replace("<\\/", "</"), start)[0]
+    pc = t.page_consts()
+    check(const == json.loads(json.dumps(pc)) and set(const["metrics"]) == set(t.METRICS)
+          and all(const["metrics"][k]["ref"] == v[3] and const["metrics"][k]["min"] == v[4] for k, v in t.METRICS.items()),
+          "Dashboard: Konstanten weichen von page_consts() ab")
+    tips = html[html.index("function tips("):html.index("function drawTrend(")]
+    for k in ("hs", "kast", "adr", "entry", "alone", "traded", "over", "first", "moving", "flash_rate", "flash_eff", "cp_v", "cp_h"):
+        check(f'REF("{k}")' in tips, f"tips(): Richtwert {k} nicht aus Python")
+    check(not re.search(r"[<>]=?\s*(0\.4|0\.7|75|0\.45|0\.35|0\.2|0\.15|0\.25|0\.3|1\.5|6)\b", tips.split("const wd")[0]),
+          "tips(): fest eingetragener Richtwert übrig")
+    # metric_values() und coach_stats() zählen gleich
+    con = t.db()
+    ms = t.load_matches(con, ME)
+    con.close()
+    st, mv = t.coach_stats(ms), t.metric_values(ms)
+    check(all(mv[k] == (st[k], st["_n"][k]) for k in t.METRICS), "metric_values(): weicht von coach_stats() ab")
     node = shutil.which("node")
     if not node:
         print("  (node nicht gefunden, JavaScript-Syntax wird nicht geprüft)")
