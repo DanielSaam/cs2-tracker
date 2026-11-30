@@ -240,7 +240,7 @@ def setup_radar(work: Path) -> bytes:
 
 
 def radar_checks(work: Path, html: str, bgra: bytes) -> None:
-    start = html.index("const DATA = ") + len("const DATA = ")
+    start = html.index("let DATA = ") + len("let DATA = ")
     data = json.JSONDecoder().raw_decode(html.replace("<\\/", "</"), start)[0]
     radar = data.get("radar") or {}
     mi, nu = radar.get("de_mirage") or {}, radar.get("de_nuke") or {}
@@ -492,6 +492,135 @@ def nade_checks(p: str, m: dict, demo: dict, path: Path, start: int) -> None:
     check(sum(n["e"][0] for n in got if n["k"] in ("he", "fire")) <= m["util_damage"], p + "Granaten-Schaden über Utility-Schaden")
 
 
+def live_tests(work: Path) -> None:
+    """Live-Ansicht (--serve): Auslieferung, Schutz gegen fremde Seiten, neue Demo im Hintergrund, Download-Steuerung."""
+    import http.client
+    import threading
+
+    def wait(cond, timeout=30.0) -> bool:
+        end = time.time() + timeout
+        while time.time() < end:
+            if cond():
+                return True
+            time.sleep(0.05)
+        return False
+
+    def req(method, path, headers=None, body=None):
+        c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        c.request(method, path, body=body, headers={"Host": f"127.0.0.1:{port}", **(headers or {})})
+        r = c.getresponse()
+        data = r.read()
+        c.close()
+        return r.status, data
+
+    old = (t.LIVE_SCAN_S, t.LIVE_SETTLE_S, t.cs2_running, t.download_subprocess)
+    downloads, cs2 = [], [False]
+    t.LIVE_SCAN_S, t.LIVE_SETTLE_S = 0.2, 0
+    t.cs2_running = lambda: cs2[0]
+    t.download_subprocess = lambda: downloads.append(time.time())
+    cfg = t.load_config()
+    con = t.db()
+    copy = work / "demos" / "live_neu.dem"
+    broken = work / "demos" / "kaputt.dem"
+    buf = io.StringIO()
+    srv = None
+    try:
+        with redirect_stdout(buf):
+            srv, live, port = t.start_live(con, cfg, ME, port=0)
+            threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True).start()
+            q = live.subscribe()
+
+            code, html = req("GET", "/")
+            check(code == 200 and b"const LIVE = true" in html and b"/*__DATA__*/null" in html,
+                  "Live: Seite ohne Live-Kennung oder mit eingebetteten Daten")
+            code, body = req("GET", "/api/data")
+            data = json.loads(body)
+            check(code == 200 and len(data["matches"]) == COUNT and data["live_version"] == 1,
+                  f"Live: /api/data {code}, {len(data.get('matches', []))} Matches")
+            mi = (data.get("radar") or {}).get("de_mirage") or {}
+            code, png = req("GET", "/" + mi.get("img", "maps/-.png"))
+            check(code == 200 and png.startswith(b"\x89PNG"), f"Live: Radar-Bild {mi.get('img')} nicht erreichbar ({code})")
+            rp = next(m["replay"] for m in data["matches"] if m.get("replay"))
+            check(req("GET", "/" + rp)[0] == 200, "Live: Replay nicht erreichbar")
+            check(req("GET", "/replays/../cs2stats.db")[0] == 404 and req("GET", "/replays/x.db")[0] == 404,
+                  "Live: Dateien außerhalb von replays/ und maps/ erreichbar")
+            check(req("GET", "/api/data", {"Host": "evil.example:80"})[0] == 403, "Live: fremder Host nicht abgewiesen")
+            check(req("POST", "/api/check")[0] == 403, "Live: POST ohne Kopfzeile nicht abgewiesen")
+
+            # Server-Sent Events: erste Nachricht ist der Status
+            c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+            c.request("GET", "/api/events", headers={"Host": f"localhost:{port}"})
+            r = c.getresponse()
+            lines = [r.fp.readline().decode().strip() for _ in range(2)]
+            c.close()
+            check(r.status == 200 and lines[0] == "event: status" and json.loads(lines[1][6:]).get("app") == "cs2-tracker",
+                  f"Live: Event-Stream {r.status} {lines}")
+
+            # Neue Demo im Ordner -> automatisch ausgewertet, Browser bekommt "data" mit dem neuen Match
+            src = next(d for d in sorted((work / "demos").iterdir()) if d.name.endswith(".dem"))
+            shutil.copy(src, copy)
+            got = []
+            def data_event():
+                try:
+                    while True:
+                        ev, d = q.get_nowait()
+                        if ev == "data":
+                            got.append(d)
+                except Exception:
+                    pass
+                return bool(got)
+            check(wait(data_event), "Live: neue Demo wurde nicht ausgewertet")
+            check(got and got[0]["version"] == 2 and [n["file"] for n in got[0]["new"]] == [copy.name],
+                  f"Live: Update-Nachricht {got[:1]}")
+            check(len(json.loads(req("GET", "/api/data")[1])["matches"]) == COUNT + 1, "Live: /api/data ohne neues Match")
+            check(copy.name in t.DASHBOARD_PATH.read_text(encoding="utf-8"), "Live: dashboard.html nicht aktualisiert")
+
+            # Kaputte Demo: einmal versuchen, dann nicht alle paar Sekunden erneut
+            broken.write_bytes(b"kein JSON")
+            check(wait(lambda: any(k.startswith(broken.name + "|") for k in live.failed)), "Live: kaputte Demo nicht gemerkt")
+            time.sleep(0.6)
+            check(buf.getvalue().count(broken.name) == 1, "Live: kaputte Demo wird wiederholt ausgewertet")
+
+            # Download: nur auf Anfrage oder mit auto_download, nie bei laufendem CS2
+            cs2[0] = True
+            check(req("POST", "/api/check", {t.LIVE_HEADER: "1"})[0] == 200, "Live: /api/check abgewiesen")
+            check(wait(lambda: "CS2 läuft" in live.snapshot()["msg"]) and not downloads,
+                  "Live: Download trotz laufendem CS2")
+            cs2[0] = False
+            req("POST", "/api/check", {t.LIVE_HEADER: "1"})
+            check(wait(lambda: len(downloads) == 1), "Live: Download auf Anfrage fehlt")
+            body = json.dumps({"auto_download": True}).encode()
+            req("POST", "/api/config", {t.LIVE_HEADER: "1", "Content-Type": "application/json"}, body)
+            check(json.loads(t.CONFIG_PATH.read_text(encoding="utf-8")).get("auto_download") is True
+                  and live.snapshot()["auto_download"], "Live: auto_download nicht gespeichert")
+            # CS2 läuft und wird geschlossen -> Abfrage kurz danach (Wartezeit hier auf 0 gesetzt)
+            t.LIVE_AFTER_CS2_S, after = (0,), t.LIVE_AFTER_CS2_S
+            try:
+                cs2[0] = True
+                wait(lambda: live.snapshot()["cs2"])
+                n = len(downloads)
+                cs2[0] = False
+                check(wait(lambda: len(downloads) > n), "Live: kein Download nach dem Schließen von CS2")
+            finally:
+                t.LIVE_AFTER_CS2_S = after
+    finally:
+        if srv:
+            live.stop.set()
+            srv.shutdown()
+            srv.server_close()
+        t.LIVE_SCAN_S, t.LIVE_SETTLE_S, t.cs2_running, t.download_subprocess = old
+        time.sleep(0.5)    # Hintergrund-Thread beendet seine Runde
+        copy.unlink(missing_ok=True)
+        broken.unlink(missing_ok=True)
+        con.execute("DELETE FROM matches WHERE file=?", (copy.name,))
+        con.execute("DELETE FROM walk WHERE demo_key LIKE ?", (copy.name + "|%",))
+        con.commit()
+        con.close()
+        cfg["auto_download"] = False
+        t.save_config(cfg)
+    check("Fehler im Hintergrund" not in buf.getvalue(), "Live: Fehler im Hintergrund-Thread\n" + buf.getvalue()[-800:])
+
+
 def backup_tests(work: Path) -> None:
     """Sicherung, Wiederherstellung, Aufräumen und automatische Sicherung vor einer neuen Datenversion."""
     import builtins
@@ -650,6 +779,7 @@ def main() -> int:
         dashboard_checks(html)
         radar_checks(work, html, bgra)
         download_tests(work)
+        live_tests(work)
         backup_tests(work)
     finally:
         shutil.rmtree(work, ignore_errors=True)

@@ -17,6 +17,7 @@ import gzip
 import json
 import math
 import os
+import queue
 import re
 import shutil
 import sqlite3
@@ -24,13 +25,16 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import traceback
+import urllib.parse
 import webbrowser
 import zlib
 from collections import Counter, defaultdict
 from contextlib import contextmanager
 from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 BASE = Path(__file__).resolve().parent
@@ -54,6 +58,7 @@ DEFAULT_CONFIG = {
     "open_dashboard": True,
     "auto_download": None,     # None = beim nächsten Start einmal fragen
     "download_folder": "",     # leer = CS2-replays-Ordner (sonst demos/ im Tracker)
+    "live_port": 8730,         # Port der Live-Ansicht (--serve), bei Belegung der nächste freie
 }
 
 
@@ -2576,7 +2581,69 @@ def merged_walk(con) -> dict[str, list]:
     return out
 
 
-def build_dashboard(con, me: str) -> Path:
+def analyze_new(con, me: str, demos: list[Path], rebuild: bool = False, skip: set[str] | None = None,
+                quiet: bool = False) -> list[dict]:
+    """Wertet neue Demos aus (bei rebuild alle vorhandenen) und gibt die neu gespeicherten Matches zurück.
+    skip: demo_keys, die nicht versucht werden. Fehlgeschlagene kommen dazu, damit der Live-Server sie nicht
+    alle paar Sekunden erneut versucht. quiet: keine Zeile, wenn es nichts zu tun gibt."""
+    if rebuild and overwritten_keys(con, me, demos):
+        auto_backup(con, "vor_rebuild")
+    if rebuild:
+        # Nur Demos neu auswerten, die noch existieren. Einträge gelöschter Demos bleiben erhalten.
+        present = [(demo_key(d), me) for d in demos]
+        con.executemany("DELETE FROM matches WHERE demo_key=? AND steamid=?", present)
+        con.executemany("DELETE FROM skipped WHERE demo_key=? AND steamid=?", present)
+        con.commit()
+        kept = con.execute("SELECT COUNT(*) FROM matches WHERE steamid=?", (me,)).fetchone()[0]
+        if kept:
+            print(f"{kept} Matches ohne vorhandene Demo bleiben unverändert gespeichert.")
+    fixed = refresh_dates(con, me, demos)
+    if fixed:
+        print(f"Bei {fixed} Matches wurde das Datum auf das echte Spieldatum korrigiert.")
+    done = known_keys(con, me) | (skip or set())
+    todo = [d for d in demos if demo_key(d) not in done]
+    if not rebuild and overwritten_keys(con, me, todo):
+        # neue Datenversion: alte Auswertungen werden gleich überschrieben
+        auto_backup(con, f"vor_version_{DATA_VERSION}")
+    if todo or not quiet:
+        print(f"{len(todo)} Demos werden ausgewertet (neu oder mit älterer Tracker-Version eingelesen) ...")
+
+    new = []
+    for i, path in enumerate(todo, 1):
+        print(f"  [{i}/{len(todo)}] {path.name} ... ", end="", flush=True)
+        key = demo_key(path)
+        try:
+            res = analyze_demo(path, me)
+        except Exception as e:
+            print(f"Fehler: {e}")
+            if os.environ.get("CS2_DEBUG"):
+                traceback.print_exc()
+            if skip is not None:
+                skip.add(key)
+            continue  # nicht als übersprungen merken -> nächster Lauf versucht es erneut
+        if res is None:
+            con.execute("INSERT OR REPLACE INTO skipped VALUES (?,?,?,?)",
+                        (key, path.name, me, "Spieler nicht gefunden / keine Runden"))
+            print("übersprungen (du bist nicht drin)")
+        else:
+            replay = res.pop("_replay", None)
+            if replay:
+                res["replay"] = write_replay(key, replay)
+            walk = res.pop("_walk", None)
+            if walk:
+                con.execute("INSERT OR REPLACE INTO walk VALUES (?,?,?)", (key, res["map"], json.dumps(walk)))
+            con.execute("INSERT OR REPLACE INTO matches VALUES (?,?,?,?,?)",
+                        (key, path.name, me, json.dumps(res), datetime.now().isoformat()))
+            print(f"{res['map']} {res['rounds_won']}:{res['rounds_lost']}  "
+                  f"{res['kills']}/{res['deaths']}/{res['assists']}  Rating {res['rating']:.2f}")
+            new.append({"file": path.name, "map": res["map"], "won": res["rounds_won"], "lost": res["rounds_lost"],
+                        "k": res["kills"], "d": res["deaths"], "a": res["assists"], "rating": res["rating"]})
+        con.commit()
+    return new
+
+
+def dashboard_payload(con, me: str, img_base: str | None = None) -> dict:
+    """Alle Daten für das Dashboard. img_base: Pfad zu maps/ aus Sicht der Seite (Standard: relativ zu dashboard.html)."""
     rows = con.execute("SELECT file, data FROM matches WHERE steamid=?", (me,)).fetchall()
     matches = []
     for file, data in rows:
@@ -2586,7 +2653,7 @@ def build_dashboard(con, me: str) -> Path:
     matches.sort(key=lambda m: m["date"])
     walk = merged_walk(con)
     radar = radar_infos(sorted({m["map"] for m in matches} | set(walk)))
-    rel = Path(os.path.relpath(RADAR_DIR, DASHBOARD_PATH.parent)).as_posix()   # Bilder relativ zum Dashboard
+    rel = img_base or Path(os.path.relpath(RADAR_DIR, DASHBOARD_PATH.parent)).as_posix()   # Bilder relativ zum Dashboard
     radar = {m: dict(i, img=f"{rel}/{i['img']}", **({"lower": f"{rel}/{i['lower']}"} if i.get("lower") else {}))
              for m, i in radar.items()}
     for m, i in radar.items():
@@ -2602,10 +2669,354 @@ def build_dashboard(con, me: str) -> Path:
         "levels": {m: True for m in LEVELS},
         "radar": radar,
     }
+    return payload
+
+
+def build_dashboard(con, me: str) -> Path:
     html = TEMPLATE_PATH.read_text(encoding="utf-8")
-    blob = json.dumps(payload, ensure_ascii=False).replace("</", "<\\/")
+    blob = json.dumps(dashboard_payload(con, me), ensure_ascii=False).replace("</", "<\\/")
     DASHBOARD_PATH.write_text(html.replace("/*__DATA__*/null", blob), encoding="utf-8")
     return DASHBOARD_PATH
+
+
+# --------------------------------------------------------------------------- Live-Ansicht (--serve)
+LIVE_PORT = 8730             # Standard, falls in config.json kein live_port steht
+LIVE_PORTS = 10              # ist der Port belegt, werden so viele weitere probiert
+LIVE_SCAN_S = 10             # so oft wird nach neuen Demos geschaut
+LIVE_SETTLE_S = 5            # so lange muss eine Demo unverändert sein (Download im Spiel schreibt sonst noch)
+LIVE_DOWNLOAD_S = 20 * 60    # so oft wird bei geschlossenem CS2 bei Steam nachgefragt
+LIVE_AFTER_CS2_S = (15, 5 * 60)   # nach dem Schließen von CS2: Abfragen nach so vielen Sekunden
+                                  # (Steam braucht kurz, Valve stellt die Demo erst nach ein paar Minuten bereit)
+LIVE_PING_S = 15             # Lebenszeichen an den Browser, damit tote Verbindungen auffallen
+LIVE_HEADER = "X-CS2-Tracker"   # Pflicht bei POST: fremde Webseiten können ihn nicht ohne Rückfrage setzen
+LIVE_FILE = re.compile(r"/(replays|maps)/([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*\.(js|png))")
+LIVE_TYPES = {"js": "text/javascript; charset=utf-8", "png": "image/png"}
+
+
+def download_subprocess() -> None:
+    """Steam-Download in einem eigenen Prozess: die Sitzung als CS2 endet sicher mit dem Prozess."""
+    try:
+        subprocess.run([sys.executable, str(Path(__file__).resolve()), "--download-only"],
+                       stdin=subprocess.DEVNULL, timeout=30 * 60)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        print(f"  ! Download-Prozess fehlgeschlagen: {e}")
+
+
+def _stamp() -> str:
+    return datetime.now().strftime("%H:%M:%S")
+
+
+class Live:
+    """Zustand der Live-Ansicht: Hintergrund-Thread (Download, Auswertung), Daten für das Dashboard,
+    Push an alle offenen Browser-Tabs (Server-Sent Events)."""
+
+    def __init__(self, cfg: dict, me: str):
+        self.cfg, self.me = cfg, me
+        self.lock = threading.Lock()
+        self.clients: list[queue.Queue] = []
+        self.jobs: queue.Queue = queue.Queue()
+        self.stop = threading.Event()
+        self.version = 0
+        self.payload = b"null"
+        self.known: set[str] = set()    # ausgewertete oder übersprungene Demos (aktuelle Datenversion)
+        self.failed: set[str] = set()   # mit Fehler abgebrochen -> erst nach Neustart oder geänderter Datei wieder
+        self.download = download_subprocess   # austauschbar für Tests
+        self.cs2_running = cs2_running
+        self.last_dl = time.time()      # main() hat beim Start schon geladen
+        self.dl_at: list[float] = []
+        self.cs2: bool | None = None
+        self.status = {"app": "cs2-tracker", "busy": "", "msg": "", "checked": "", "cs2": False,
+                       "auto_download": bool(cfg.get("auto_download")), "version": 0}
+
+    # --- Push an die Browser
+    def subscribe(self) -> queue.Queue:
+        q: queue.Queue = queue.Queue()
+        with self.lock:
+            self.clients.append(q)
+        return q
+
+    def unsubscribe(self, q: queue.Queue) -> None:
+        with self.lock:
+            if q in self.clients:
+                self.clients.remove(q)
+
+    def publish(self, event: str, data: dict) -> None:
+        with self.lock:
+            for q in self.clients:
+                q.put((event, data))
+
+    def set_status(self, **kw) -> None:
+        with self.lock:
+            self.status.update(kw)
+            snap = dict(self.status)
+        self.publish("status", snap)
+
+    def snapshot(self) -> dict:
+        with self.lock:
+            return dict(self.status)
+
+    def log(self, msg: str) -> None:
+        print(f"[{_stamp()}] {msg}", flush=True)
+        self.set_status(msg=msg)
+
+    # --- Daten
+    def refresh(self, con, new: list[dict] | None = None) -> None:
+        """Daten für /api/data neu bauen und alle Browser benachrichtigen."""
+        payload = dashboard_payload(con, self.me, "maps")
+        known = known_keys(con, self.me)
+        with self.lock:
+            self.version += 1
+            payload["live_version"] = self.version
+            self.payload = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            self.known = known
+            self.status["version"] = self.version
+            version = self.version
+        self.publish("data", {"version": version, "new": new or []})
+
+    # --- Hintergrund-Thread
+    def run(self) -> None:
+        con = db()
+        try:
+            while not self.stop.is_set():
+                try:
+                    job = self.jobs.get(timeout=LIVE_SCAN_S)
+                except queue.Empty:
+                    job = None
+                try:
+                    self.tick(con, job)
+                except Exception as e:   # der Server läuft weiter, egal was schiefgeht
+                    self.log(f"Fehler im Hintergrund: {e}")
+                    if os.environ.get("CS2_DEBUG"):
+                        traceback.print_exc()
+                finally:
+                    if self.status["busy"]:
+                        self.set_status(busy="")
+        finally:
+            con.close()
+
+    def tick(self, con, job: str | None) -> None:
+        now = time.time()
+        running = self.cs2_running()
+        if self.cs2 and not running:
+            self.dl_at = [now + s for s in LIVE_AFTER_CS2_S]
+            if self.cfg.get("auto_download"):
+                self.log("CS2 wurde geschlossen, gleich wird bei Steam nach dem Match gefragt.")
+        if running != self.cs2:
+            self.cs2 = running
+            self.set_status(cs2=running)
+
+        if job == "backup":
+            self.set_status(busy="Sichere Datenbank und Replays …")
+            path = make_backup(con)
+            self.log(f"Gesichert: {path.name}")
+            return
+
+        auto = bool(self.cfg.get("auto_download"))
+        due = auto and (any(t <= now for t in self.dl_at) or now - self.last_dl >= LIVE_DOWNLOAD_S)
+        if job == "check" or due:
+            if running:
+                if job == "check":
+                    self.log("CS2 läuft gerade. Steam lässt den Download erst nach dem Schließen zu.")
+            else:
+                self.dl_at = [t for t in self.dl_at if t > now]
+                self.last_dl = now
+                self.set_status(busy="Frage bei Steam nach neuen Matches …")
+                print(f"[{_stamp()}] ", end="", flush=True)
+                self.download()
+        self.scan(con, rebuild=job == "rebuild", manual=job in ("check", "rebuild"))
+
+    def scan(self, con, rebuild: bool = False, manual: bool = False) -> None:
+        now = time.time()
+        ready, keys = [], set()
+        for d in collect_demos(self.cfg):
+            try:
+                st = d.stat()
+            except OSError:
+                continue
+            if now - st.st_mtime >= LIVE_SETTLE_S:   # wird die Datei noch geschrieben, beim nächsten Mal
+                ready.append(d)
+                keys.add(f"{d.name}|{st.st_size}")
+        with self.lock:
+            todo = keys - self.known - self.failed
+        self.set_status(checked=_stamp())
+        if not todo and not rebuild:
+            if manual:
+                self.log("Keine neuen Demos.")
+            return
+        try:
+            import demoparser2  # noqa: F401
+        except ImportError:
+            self.log(f"demoparser2 fehlt. Bitte den Tracker über {START_CMD} starten.")
+            return
+        self.set_status(busy="Werte alle Demos neu aus …" if rebuild else
+                        f"Werte {len(todo)} neue Demo{'s' if len(todo) > 1 else ''} aus …")
+        print(f"[{_stamp()}] ", end="", flush=True)
+        failed = len(self.failed)
+        new = analyze_new(con, self.me, ready, rebuild=rebuild, skip=self.failed, quiet=True)
+        build_dashboard(con, self.me)      # statische dashboard.html bleibt aktuell
+        self.refresh(con, new)
+        bad = len(self.failed) - failed
+        self.log(f"{len(new)} Match{'es' if len(new) != 1 else ''} ausgewertet"
+                 + (f", {bad} mit Fehler (siehe Konsole)" if bad else "") + ".")
+
+
+class LiveHandler(BaseHTTPRequestHandler):
+    live: Live      # wird in serve() über eine Unterklasse gesetzt
+    server_version = "cs2-tracker"
+
+    def log_message(self, fmt, *args) -> None:
+        if os.environ.get("CS2_DEBUG"):
+            super().log_message(fmt, *args)
+
+    def _host_ok(self) -> bool:
+        """Nur Aufrufe an 127.0.0.1/localhost (schützt gegen DNS-Rebinding fremder Webseiten)."""
+        port = self.server.server_address[1]
+        return (self.headers.get("Host") or "").lower() in (f"127.0.0.1:{port}", f"localhost:{port}")
+
+    def _send(self, code: int, body: bytes, ctype: str = "text/plain; charset=utf-8") -> None:
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def _json(self, obj, code: int = 200) -> None:
+        self._send(code, json.dumps(obj, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
+
+    def do_GET(self) -> None:
+        if not self._host_ok():
+            return self._send(403, b"Nur lokal erreichbar")
+        path = urllib.parse.urlsplit(self.path).path
+        if path in ("/", "/index.html"):
+            html = TEMPLATE_PATH.read_text(encoding="utf-8")
+            html = html.replace("/*__LIVE__*/false", "true")
+            return self._send(200, html.encode("utf-8"), "text/html; charset=utf-8")
+        if path == "/api/data":
+            return self._send(200, self.live.payload, "application/json; charset=utf-8")
+        if path == "/api/status":
+            return self._json(self.live.snapshot())
+        if path == "/api/events":
+            return self._events()
+        m = LIVE_FILE.fullmatch(path)
+        if m:
+            f = (REPLAY_DIR if m.group(1) == "replays" else RADAR_DIR) / m.group(2)
+            if f.is_file():
+                return self._send(200, f.read_bytes(), LIVE_TYPES[m.group(3)])
+        self._send(404, b"Nicht gefunden")
+
+    do_HEAD = do_GET
+
+    def do_POST(self) -> None:
+        if not self._host_ok() or self.headers.get(LIVE_HEADER) != "1":
+            return self._send(403, b"Nicht erlaubt")
+        path = urllib.parse.urlsplit(self.path).path
+        if path in ("/api/check", "/api/backup", "/api/rebuild"):
+            self.live.jobs.put(path.rsplit("/", 1)[1])
+            return self._json({"ok": True})
+        if path == "/api/config":
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(self.rfile.read(n) if 0 < n <= 4096 else b"{}")
+            except (ValueError, OSError):
+                return self._json({"ok": False}, 400)
+            if isinstance(body.get("auto_download"), bool):
+                cfg = self.live.cfg
+                cfg["auto_download"] = body["auto_download"]
+                save_config(cfg)
+                self.live.log(f"Automatischer Download {'an' if cfg['auto_download'] else 'aus'}.")
+                self.live.set_status(auto_download=cfg["auto_download"])
+            return self._json({"ok": True})
+        self._send(404, b"Nicht gefunden")
+
+    def _sse(self, event: str, data: dict) -> None:
+        self.wfile.write(f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n".encode("utf-8"))
+        self.wfile.flush()
+
+    def _events(self) -> None:
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        q = self.live.subscribe()
+        try:
+            self._sse("status", self.live.snapshot())
+            while not self.live.stop.is_set():
+                try:
+                    event, data = q.get(timeout=LIVE_PING_S)
+                except queue.Empty:
+                    self.wfile.write(b": ping\n\n")
+                    self.wfile.flush()
+                    continue
+                self._sse(event, data)
+        except OSError:      # Tab geschlossen (BrokenPipe, ConnectionReset/Aborted unter Windows)
+            pass
+        finally:
+            self.live.unsubscribe(q)
+
+
+class LiveServer(ThreadingHTTPServer):
+    daemon_threads = True
+    # Unter Windows erlaubt SO_REUSEADDR einen zweiten Server auf demselben Port -> dort aus
+    allow_reuse_address = sys.platform != "win32"
+
+
+def live_running(port: int) -> bool:
+    """Läuft auf dem Port schon eine Live-Ansicht des Trackers?"""
+    import urllib.request
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))   # nie über einen Proxy
+    try:
+        with opener.open(f"http://127.0.0.1:{port}/api/status", timeout=2) as r:
+            return json.loads(r.read()).get("app") == "cs2-tracker"
+    except (OSError, ValueError):
+        return False
+
+
+def start_live(con, cfg: dict, me: str, port: int | None = None) -> tuple[LiveServer | None, Live, int]:
+    """Baut die Daten, öffnet den Port und startet den Hintergrund-Thread. Server None = läuft schon (Port)."""
+    live = Live(cfg, me)
+    live.refresh(con)
+    base = int(port if port is not None else cfg.get("live_port") or LIVE_PORT)
+    handler = type("Handler", (LiveHandler,), {"live": live})
+    for p in ([base] if base == 0 else range(base, base + LIVE_PORTS)):
+        try:
+            srv = LiveServer(("127.0.0.1", p), handler)
+        except OSError:
+            if live_running(p):
+                return None, live, p
+            continue
+        threading.Thread(target=live.run, name="live-worker", daemon=True).start()
+        return srv, live, srv.server_address[1]
+    raise OSError(f"Kein freier Port zwischen {base} und {base + LIVE_PORTS - 1}")
+
+
+def serve(con, cfg: dict, me: str, open_browser: bool = True) -> None:
+    try:
+        srv, live, port = start_live(con, cfg, me)
+    except OSError as e:
+        sys.exit(f"Live-Ansicht nicht möglich: {e}. Anderen Port in config.json unter live_port eintragen.")
+    url = f"http://127.0.0.1:{port}/"
+    if srv is None:
+        print(f"\nDie Live-Ansicht läuft schon: {url}")
+        if open_browser:
+            webbrowser.open(url)
+        return
+    dl = "an" if cfg.get("auto_download") else "aus (im Dashboard einschaltbar)"
+    print(f"\nLive-Ansicht: {url}\n"
+          f"  Neue Demos werden alle {LIVE_SCAN_S} s gesucht und sofort ausgewertet.\n"
+          f"  Download von Steam: {dl}. Steam lässt ihn nur bei geschlossenem CS2 zu.\n"
+          f"  Dieses Fenster offen lassen. Beenden mit Strg+C.\n")
+    if open_browser:
+        webbrowser.open(url)
+    try:
+        srv.serve_forever(poll_interval=0.5)
+    except KeyboardInterrupt:
+        print("\nLive-Ansicht beendet.")
+    finally:
+        live.stop.set()
+        srv.server_close()
 
 
 # --------------------------------------------------------------------------- main
@@ -2661,9 +3072,16 @@ def main() -> None:
     ap.add_argument("--backup", action="store_true", help="Datenbank und Replays nach backups/ sichern")
     ap.add_argument("--restore", nargs="?", const="", metavar="ZIP",
                     help="Sicherung zurückspielen (ohne Angabe: Auswahl aus backups/)")
+    ap.add_argument("--serve", action="store_true",
+                    help="danach als Live-Ansicht weiterlaufen: neue Demos automatisch laden und auswerten")
+    ap.add_argument("--download-only", action="store_true", help=argparse.SUPPRESS)   # vom Live-Server genutzt
     args = ap.parse_args()
 
     cfg = load_config()
+    if args.download_only:
+        # Eigener Prozess: die Steam-Sitzung als CS2 endet sicher mit dem Prozess (Live-Server bleibt sauber)
+        download_new_matches(cfg)
+        return
     con = db()
 
     if args.backup:
@@ -2706,59 +3124,18 @@ def main() -> None:
 
         if args.reset and not reset_database(con, demos):
             return
-        if args.rebuild and overwritten_keys(con, me, demos):
-            auto_backup(con, "vor_rebuild")
-        if args.rebuild:
-            # Nur Demos neu auswerten, die noch existieren. Einträge gelöschter Demos bleiben erhalten.
-            present = [(demo_key(d), me) for d in demos]
-            con.executemany("DELETE FROM matches WHERE demo_key=? AND steamid=?", present)
-            con.executemany("DELETE FROM skipped WHERE demo_key=? AND steamid=?", present)
-            con.commit()
-            kept = con.execute("SELECT COUNT(*) FROM matches WHERE steamid=?", (me,)).fetchone()[0]
-            if kept:
-                print(f"{kept} Matches ohne vorhandene Demo bleiben unverändert gespeichert.")
-        fixed = refresh_dates(con, me, demos)
-        if fixed:
-            print(f"Bei {fixed} Matches wurde das Datum auf das echte Spieldatum korrigiert.")
-        done = known_keys(con, me)
-        todo = [d for d in demos if demo_key(d) not in done]
-        if not args.rebuild and overwritten_keys(con, me, todo):
-            # neue Datenversion: alte Auswertungen werden gleich überschrieben
-            auto_backup(con, f"vor_version_{DATA_VERSION}")
-        print(f"{len(todo)} Demos werden ausgewertet (neu oder mit älterer Tracker-Version eingelesen) ...")
-
-        for i, path in enumerate(todo, 1):
-            print(f"  [{i}/{len(todo)}] {path.name} ... ", end="", flush=True)
-            key = demo_key(path)
-            try:
-                res = analyze_demo(path, me)
-            except Exception as e:
-                print(f"Fehler: {e}")
-                if os.environ.get("CS2_DEBUG"):
-                    traceback.print_exc()
-                continue  # nicht als übersprungen merken -> nächster Lauf versucht es erneut
-            if res is None:
-                con.execute("INSERT OR REPLACE INTO skipped VALUES (?,?,?,?)",
-                            (key, path.name, me, "Spieler nicht gefunden / keine Runden"))
-                print("übersprungen (du bist nicht drin)")
-            else:
-                replay = res.pop("_replay", None)
-                if replay:
-                    res["replay"] = write_replay(key, replay)
-                walk = res.pop("_walk", None)
-                if walk:
-                    con.execute("INSERT OR REPLACE INTO walk VALUES (?,?,?)", (key, res["map"], json.dumps(walk)))
-                con.execute("INSERT OR REPLACE INTO matches VALUES (?,?,?,?,?)",
-                            (key, path.name, me, json.dumps(res), datetime.now().isoformat()))
-                print(f"{res['map']} {res['rounds_won']}:{res['rounds_lost']}  "
-                      f"{res['kills']}/{res['deaths']}/{res['assists']}  Rating {res['rating']:.2f}")
-            con.commit()
+        analyze_new(con, me, demos, rebuild=args.rebuild)
     else:
         me = str(cfg.get("steamid64") or "").strip()
 
     out = build_dashboard(con, me)
     print(f"\nDashboard: {out}")
-    if cfg.get("open_dashboard", True) and not args.no_open:
+    show = cfg.get("open_dashboard", True) and not args.no_open
+    if args.serve:
+        if not me:
+            sys.exit("Keine SteamID64 gesetzt. Bitte einmal ohne --serve starten oder in config.json eintragen.")
+        serve(con, cfg, me, open_browser=show)
+    elif show:
         webbrowser.open(out.as_uri())
 
 

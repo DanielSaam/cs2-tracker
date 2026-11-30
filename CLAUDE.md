@@ -33,6 +33,19 @@ Der Tracker soll auch unter Linux laufen: keine Windows-only-APIs ohne `sys.plat
     `SteamInternal_FindOrCreateUserInterface` und die vtable. GC-Anfrage 9141 (RecentUserGames, Account-ID) → Antwort
     9139 (MatchList, Feld 4 = MatchInfo). Protobuf von Hand (`pb_*`), kein Paket. `auto_download` in `config.json`
     (None = einmal fragen, ohne Konsole nie), `--no-download`. Fehler (Steam aus, CS2 läuft) brechen den Lauf nie ab.
+  - Live-Ansicht (`--serve`, `live.bat`/`.sh`, `serve()` → `start_live()`): nach dem normalen Lauf ein
+    `ThreadingHTTPServer` nur auf 127.0.0.1 (`live_port`, Standard 8730, sonst die nächsten 10). `GET /` = Vorlage mit
+    `/*__LIVE__*/false` → `true` (Daten nicht eingebettet), `/api/data` (fertiges JSON aus `dashboard_payload()`, Bilder
+    unter `maps/`), `/api/status`, `/api/events` (Server-Sent Events `status`/`data`), `/replays/*.js`, `/maps/*.png`.
+    POST `/api/check|backup|rebuild|config` nur mit Kopfzeile `X-CS2-Tracker: 1`, alle Anfragen nur mit Host
+    127.0.0.1/localhost (CSRF/DNS-Rebinding). Klasse `Live`: Hintergrund-Thread mit eigener DB-Verbindung, alle
+    `LIVE_SCAN_S` Ordner prüfen (Datei ≥ `LIVE_SETTLE_S` unverändert), `analyze_new()` wie in `main()`, danach
+    `dashboard.html` und Payload neu, Version hoch, Push. Fehlgeschlagene Demos in `failed` (nur einmal pro Lauf).
+    Download nur per `--download-only` im eigenen Prozess (Steam-Sitzung endet sicher), mit `auto_download` nach dem
+    Schließen von CS2 (`LIVE_AFTER_CS2_S`) und alle `LIVE_DOWNLOAD_S`, per „Jetzt prüfen“ auch ohne. Unter Windows
+    `allow_reuse_address` aus (sonst zwei Server auf einem Port). Geprüft mit echten Daten im Browser (Radar, Replay,
+    echter Steam-Abruf im Unterprozess). Dashboard: `show()` baut Kopf/Filter neu (Auswahl bleibt), `liveInit()`,
+    `liveLoad()` leert `sprayRefCache` und `window.__replays`.
 - `dashboard_template.html` – komplettes Dashboard (HTML/CSS/Vanilla-JS, Canvas, keine Libraries).
   Python ersetzt `/*__DATA__*/null` durch die Daten → `dashboard.html`.
   Reiter (`TABS`, `curTab`, Hash in der URL): Alle Reiter werden gerendert, inaktive per CSS versteckt, damit die
@@ -49,9 +62,9 @@ Der Tracker soll auch unter Linux laufen: keine Windows-only-APIs ohne `sys.plat
   älteren Datenversion überschrieben werden (`overwritten_keys()`, pro Version nur einmal). Automatische werden auf
   `BACKUP_KEEP` = 5 gekürzt, `_manuell` nie. Das Dashboard kann nicht sichern (statisch, kennt `walk`/`skipped` nicht).
 - `tests/` – Attrappe von `demoparser2`, Generator für simulierte Demos und Regressionstest `run_tests.py`
-  (`test.bat`, ~45 s, siehe `tests/README.md`).
+  (`test.bat`, ~100 s, siehe `tests/README.md`).
 
-Optionen: `--rebuild`, `--reset`, `--only-dashboard`, `--choose-player`, `--no-open`, Debug mit `CS2_DEBUG=1`.
+Optionen: `--rebuild`, `--reset`, `--only-dashboard`, `--choose-player`, `--no-open`, `--serve`, Debug mit `CS2_DEBUG=1`.
 
 ## Arbeitsweise
 
@@ -172,4 +185,4 @@ Eigenheiten echter Demos:
 ## Ideen für später
 
 Granaten-Flugbahnen im 2D-Replay (fliegende Granaten aller Spieler), Ziele, weitere Tipps aus dem Brainstorming (Map-Pool für den Veto, Crosshair seitlich/vertikal als eigener Tipp,
-Todeszeitpunkt in der Runde, Spray nach Kugel-Nummer, Gegenstrafen im Duell, ungenutzte Granaten), KI-Coach über lokales Ollama, Hintergrunddienst (FastAPI) mit Zugriff vom Handy.
+Todeszeitpunkt in der Runde, Spray nach Kugel-Nummer, Gegenstrafen im Duell, ungenutzte Granaten), KI-Coach über lokales Ollama, Zugriff vom Handy (Live-Server im LAN mit PIN), Game State Integration für Live-Daten im Match.

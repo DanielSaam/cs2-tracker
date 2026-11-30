@@ -165,6 +165,16 @@
   .mini:hover{border-color:var(--accent)}
   .mini.ok{border-color:var(--good);color:var(--good)}
   .toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:10px 16px;z-index:20;font-size:13px;display:none}
+  .live{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;color:var(--muted)}
+  .live[hidden]{display:none}
+  .live .dot{width:9px;height:9px;border-radius:50%;background:var(--good);flex:none}
+  .live .dot.busy{background:var(--accent);animation:livePulse 1s ease-in-out infinite}
+  .live .dot.off{background:var(--bad)}
+  @keyframes livePulse{50%{opacity:.35}}
+  .live #liveMsg{max-width:420px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .live label{display:flex;align-items:center;gap:4px;cursor:pointer;white-space:nowrap}
+  .live .mini:disabled{opacity:.5;cursor:default}
+  @media(max-width:700px){.live #liveMsg{max-width:100%;white-space:normal}}
   .legend{display:flex;gap:14px;font-size:12px;color:var(--muted);margin-top:6px}
   .legend i{display:inline-block;width:10px;height:3px;border-radius:2px;margin-right:5px;vertical-align:middle}
 </style>
@@ -174,6 +184,13 @@
   <div>
     <h1>CS2 <span>Tracker</span> <span id="pname" style="color:var(--text);font-weight:400"></span></h1>
     <div class="sub" id="meta"></div>
+  </div>
+  <div class="live" id="live" hidden>
+    <span class="dot" id="liveDot"></span><span id="liveMsg">Verbinde mit dem Tracker …</span>
+    <button class="mini" id="liveCheck" title="Bei Steam nach neuen Matches fragen und neue Demos auswerten">Jetzt prüfen</button>
+    <button class="mini" id="liveBackup" title="Datenbank und Replays nach backups/ sichern">Sichern</button>
+    <button class="mini" id="liveRebuild" title="Alle vorhandenen Demos neu auswerten (vorher automatische Sicherung)">Neu auswerten</button>
+    <label title="Neue Matches automatisch von Steam laden, sobald CS2 geschlossen ist"><input type="checkbox" id="liveAuto"> Auto-Download</label>
   </div>
   <div class="filters">
     <select id="fMode"></select>
@@ -190,7 +207,8 @@
 <div class="overlay" id="overlay"></div>
 
 <script>
-const DATA = /*__DATA__*/null;
+let DATA = /*__DATA__*/null;
+const LIVE = /*__LIVE__*/false;   // true = vom Live-Server (--serve) ausgeliefert, Daten kommen über /api/data
 
 const $ = s => document.querySelector(s);
 const fmt = (v, d = 2) => (v == null || isNaN(v)) ? "–" : v.toFixed(d);
@@ -2372,24 +2390,104 @@ function drawTrend(ms) {
   };
 }
 
-function init() {
+// Kopf, Filter und Inhalt aus DATA aufbauen. Wird im Live-Modus bei jedem Update erneut aufgerufen,
+// gewählte Filter bleiben dabei erhalten.
+function show() {
   if (!DATA || !DATA.matches.length) {
-    $("#app").innerHTML = `<div class="empty">Noch keine Matches ausgewertet.<br>Lade in CS2 unter „Deine Matches“ Demos herunter und starte <code>start.bat</code>.</div>`;
+    $("#app").innerHTML = LIVE
+      ? `<div class="empty">Noch keine Matches ausgewertet.<br>Der Tracker sucht alle paar Sekunden nach neuen Demos und zeigt sie hier automatisch an.</div>`
+      : `<div class="empty">Noch keine Matches ausgewertet.<br>Lade in CS2 unter „Deine Matches“ Demos herunter und starte <code>start.bat</code>.</div>`;
     return;
   }
   $("#pname").textContent = DATA.player ? "· " + DATA.player : "";
   $("#meta").textContent = `${DATA.matches.length} Matches · Stand ${DATA.generated.replace("T", " ")} · SteamID ${DATA.steamid}`;
+  const keep = (sel, html) => { const v = sel.value; sel.innerHTML = html; if ([...sel.options].some(o => o.value === v)) sel.value = v; };
   const maps = [...new Set(DATA.matches.map(m => m.map))].sort();
-  $("#fMap").innerHTML = `<option value="">Alle Maps</option>` + maps.map(m => `<option value="${m}">${mapName(m)}</option>`).join("");
+  keep($("#fMap"), `<option value="">Alle Maps</option>` + maps.map(m => `<option value="${m}">${mapName(m)}</option>`).join(""));
   const modes = Object.keys(MODES).filter(k => DATA.matches.some(m => modeOf(m) === k));
-  $("#fMode").innerHTML = `<option value="">Alle Modi</option>` + modes.map(k => `<option value="${k}">${MODES[k][0]}</option>`).join("")
-    + (DATA.matches.some(m => !modeOf(m)) ? `<option value="?">Unbekannt</option>` : "");
+  keep($("#fMode"), `<option value="">Alle Modi</option>` + modes.map(k => `<option value="${k}">${MODES[k][0]}</option>`).join("")
+    + (DATA.matches.some(m => !modeOf(m)) ? `<option value="?">Unbekannt</option>` : ""));
   $("#fMode").style.display = modes.length > 1 || DATA.matches.some(m => !modeOf(m)) ? "" : "none";   // nur bei mehreren Modi zeigen
+  render();
+}
+
+function init() {
   $("#fMap").onchange = render; $("#fLast").onchange = render; $("#fMode").onchange = render;
-  window.onresize = () => render();
+  window.onresize = () => { if (DATA && DATA.matches.length) render(); };
   $("#overlay").onclick = e => { if (e.target.id === "overlay") closeMatch(); };
   document.addEventListener("keydown", e => { if (e.key === "Escape") closeMatch(); });
-  render();
+  if (LIVE) liveInit(); else show();
+}
+
+// ---- Live-Ansicht: Daten vom lokalen Server, Updates per Server-Sent Events (/api/events)
+let liveVersion = 0, liveLoading = null;
+
+async function liveLoad(news) {
+  if (liveLoading) return liveLoading;
+  liveLoading = (async () => {
+    try {
+      const r = await fetch("api/data", { cache: "no-store" });
+      if (!r.ok) throw new Error(r.status);
+      const d = await r.json();
+      if (!d) return;
+      const first = !DATA;
+      DATA = d; liveVersion = d.live_version || 0;
+      for (const k in sprayRefCache) delete sprayRefCache[k];   // hängt an allen Matches
+      window.__replays = {};                                      // Replays können neu ausgewertet sein
+      show();
+      if (!first && news && news.length) {
+        const n = news[news.length - 1];
+        toast(news.length > 1 ? `${news.length} neue Matches ausgewertet`
+          : `Neues Match: ${mapName(n.map)} ${n.won}:${n.lost} · ${n.k}/${n.d}/${n.a} · Rating ${n.rating.toFixed(2)}`);
+      }
+    } catch (e) {
+      liveBar({ off: true, msg: "Daten konnten nicht geladen werden, neuer Versuch …" });
+      setTimeout(() => liveLoad(), 5000);
+    } finally { liveLoading = null; }
+  })();
+  return liveLoading;
+}
+
+function liveBar(s) {
+  const dot = $("#liveDot");
+  dot.className = "dot" + (s.off ? " off" : s.busy ? " busy" : "");
+  let msg = s.off ? (s.msg || "Verbindung zum Tracker getrennt. Läuft das Konsolenfenster noch?")
+    : s.busy || [s.msg, s.checked && `zuletzt geprüft ${s.checked}`].filter(Boolean).join(" · ") || "Live";
+  if (!s.off && !s.busy && s.cs2) msg += " · CS2 läuft, Download nach dem Schließen";
+  $("#liveMsg").textContent = msg;
+  $("#liveMsg").title = msg;
+  ["#liveCheck", "#liveBackup", "#liveRebuild"].forEach(id => $(id).disabled = !!(s.off || s.busy));
+  if (s.auto_download != null) $("#liveAuto").checked = s.auto_download;
+}
+
+async function livePost(path, body) {
+  try {
+    const r = await fetch(path, { method: "POST", headers: { "X-CS2-Tracker": "1", "Content-Type": "application/json" },
+      body: JSON.stringify(body || {}) });
+    if (!r.ok) throw new Error(r.status);
+  } catch (e) { toast("Der Tracker antwortet nicht."); }
+}
+
+function liveInit() {
+  $("#live").hidden = false;
+  $("#liveCheck").onclick = () => livePost("api/check");
+  $("#liveBackup").onclick = () => livePost("api/backup");
+  $("#liveRebuild").onclick = () => {
+    if (confirm("Alle vorhandenen Demos neu auswerten? Das kann einige Minuten dauern. Vorher wird automatisch gesichert.")) livePost("api/rebuild");
+  };
+  $("#liveAuto").onchange = e => livePost("api/config", { auto_download: e.target.checked });
+  liveLoad();
+  const es = new EventSource("api/events");
+  es.addEventListener("status", e => {
+    const s = JSON.parse(e.data);
+    liveBar(s);
+    if (s.version && s.version !== liveVersion) liveLoad();   // z. B. nach einer Unterbrechung verpasst
+  });
+  es.addEventListener("data", e => {
+    const d = JSON.parse(e.data);
+    if (d.version !== liveVersion) liveLoad(d.new);
+  });
+  es.onerror = () => liveBar({ off: true });   // EventSource verbindet sich selbst neu
 }
 init();
 </script>

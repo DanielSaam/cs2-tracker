@@ -18,7 +18,7 @@ Es braucht keinen Account und keine API. Alles bleibt auf deinem PC. Läuft unte
 2. Ordner ablegen, im Terminal hineinwechseln und `./start.sh` starten. Beim ersten Start wird `.venv` angelegt
    und `demoparser2` installiert (ca. 150 MB).
 
-Für alle `.bat`-Befehle unten gibt es gleichnamige `.sh`-Skripte: `./start.sh`, `./reset.sh`, `./backup.sh`, `./restore.sh`, `./diagnose.sh`, `./test.sh`.
+Für alle `.bat`-Befehle unten gibt es gleichnamige `.sh`-Skripte: `./start.sh`, `./live.sh`, `./reset.sh`, `./backup.sh`, `./restore.sh`, `./diagnose.sh`, `./test.sh`.
 Optionen funktionieren genauso, z. B. `./start.sh --rebuild`. Der CS2-Ordner wird in den üblichen Steam-Installationen
 gefunden (`~/.local/share/Steam`, `~/.steam/steam`, Flatpak und Snap) samt weiterer Steam-Bibliotheken.
 Liegt der Ordner bei Dual-Boot auf einer gemeinsamen Partition, legt Linux eine eigene Umgebung `.venv-linux` an.
@@ -29,6 +29,20 @@ Liegt der Ordner bei Dual-Boot auf einer gemeinsamen Partition, legt Linux eine 
 2. `start.bat` starten. Der Tracker lädt deine neuen Matches von Steam herunter, liest sie ein und öffnet das Dashboard im Browser.
 
 Die Stats landen in `cs2stats.db`. Du kannst Demos danach löschen, die Werte bleiben gespeichert.
+
+### Live-Ansicht
+
+`live.bat` (oder `start.bat --serve`) macht zuerst dasselbe wie `start.bat` und läuft danach als kleiner Server weiter.
+Das Dashboard öffnet sich unter `http://127.0.0.1:8730/` und aktualisiert sich von selbst:
+
+- Neue Demos im CS2-Ordner (oder in `demo_folders`) werden alle 10 Sekunden gesucht und sofort ausgewertet. Das gilt auch
+  für Demos, die du im Spiel herunterlädst. Ein Hinweis unten im Dashboard zeigt das neue Match.
+- Ist `auto_download` an, fragt der Tracker kurz nach dem Schließen von CS2 und noch einmal 5 Minuten später bei Steam
+  nach neuen Matches, sonst alle 20 Minuten. Während CS2 läuft, lässt Steam keinen Download zu.
+- Oben im Dashboard: Status, **Jetzt prüfen** (Steam fragen und neue Demos auswerten), **Sichern**, **Neu auswerten**
+  und der Schalter für den automatischen Download.
+- Das Konsolenfenster muss offen bleiben. Beenden mit Strg+C. Der Server ist nur auf diesem PC erreichbar.
+- `dashboard.html` wird weiterhin bei jeder Änderung neu geschrieben und funktioniert auch ohne Server.
 
 ### Automatischer Download
 
@@ -56,12 +70,14 @@ Spiel im CS2-Ordner `replays`, inklusive `.dem.info`. CS2 zeigt sie also auch un
 | `open_dashboard` | Dashboard nach dem Lauf automatisch öffnen. |
 | `auto_download` | Neue Matches beim Start von Steam laden (`true`/`false`). `null` = beim nächsten Start einmal fragen. |
 | `download_folder` | Ziel für Downloads. Leer = CS2-Ordner `replays`. |
+| `live_port` | Port der Live-Ansicht (Standard 8730). Ist er belegt, nimmt der Tracker den nächsten freien. |
 
 ## Befehle
 
 Unter Linux jeweils das `.sh`-Skript statt der `.bat`-Datei verwenden.
 
 - `start.bat` liest neue Demos ein und baut das Dashboard.
+- `live.bat` (oder `start.bat --serve`) startet die Live-Ansicht (siehe oben).
 - `start.bat --rebuild` wertet alle noch vorhandenen Demos neu aus (z. B. nach einem Update des Trackers). Matches, deren Demo du gelöscht hast, bleiben dabei unverändert gespeichert.
 - `start.bat --only-dashboard` baut nur das Dashboard neu.
 - `start.bat --choose-player` wählt neu aus, welcher Spieler du bist.
@@ -77,7 +93,7 @@ Unter Linux jeweils das `.sh`-Skript statt der `.bat`-Datei verwenden.
   zurück. Eine ZIP-Datei kannst du auch per Drag & Drop auf `restore.bat` ziehen. Der aktuelle Stand wird vorher gesichert.
 - `diagnose.bat` prüft an deiner neuesten Demo, ob alle Daten, die der Tracker braucht, darin vorhanden sind.
   Eine bestimmte Demo kannst du per Drag & Drop auf `diagnose.bat` ziehen. Das Ergebnis steht auch in `diagnose.txt`.
-- `test.bat` lässt den Tracker über simulierte Demos laufen und prüft die Ergebnisse (für Entwicklung, ca. 45 s).
+- `test.bat` lässt den Tracker über simulierte Demos laufen und prüft die Ergebnisse (für Entwicklung, ca. 100 s).
   Deine eigenen Daten werden dabei nicht angefasst.
 
 Nach einem Update des Trackers werden ältere Einträge automatisch neu ausgewertet, solange die Demo noch existiert.
