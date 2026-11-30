@@ -797,6 +797,175 @@ def coach_tests(work: Path) -> None:
         con.close()
 
 
+
+def overview_tests(work: Path) -> None:
+    """Gesamtbild und Ziele: Kennzahlen gegen Rohsummen, Auswahl der Schwächen, Ziel-Vorschlag, Fortschritt,
+    Speicherung, Live-API (Ziel anlegen/löschen, Gesamtbild erzeugen)."""
+    import http.client
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    con = t.db()
+    ms = t.load_matches(con, ME)
+    mv = t.metric_values(ms)
+    s = lambda k: sum(m.get(k) or 0 for m in ms)
+    check(abs(mv["hs"][0] - s("hs") / s("kills")) < 1e-9 and mv["hs"][1] == s("kills"), f"metric_values(): hs {mv['hs']}")
+    check(abs(mv["kast"][0] - s("kast_rounds") / s("rounds")) < 1e-9 and mv["rating"][1] == len(ms), "metric_values(): kast/rating")
+    ctx = [c for m in ms for c in m.get("death_ctx") or []]
+    known = [c for c in ctx if c[2] is not None and c[2] >= 0]
+    check(mv["alone"] == (sum(1 for c in known if c[2] > t.ALONE_M) / len(known), len(known)), f"metric_values(): alone {mv['alone']}")
+    thrown = sum((m.get("flash") or {}).get("thrown", 0) for m in ms)
+    check(abs(mv["flash_rate"][0] - thrown / sum(m["rounds"] for m in ms if m.get("flash"))) < 1e-9, "metric_values(): flash_rate")
+    check(all(k in mv for k in t.METRICS), "metric_values(): Kennzahl fehlt")
+
+    # Ziel-Vorschlag: halber Weg zum Richtwert, Richtung Richtwert gerundet; nah dran = Richtwert
+    check(t.suggest_goal("alone", 0.50)["target"] == 0.42, f"suggest_goal(alone): {t.suggest_goal('alone', 0.50)}")
+    check(t.suggest_goal("first", 0.105)["target"] == 0.18, f"suggest_goal(first): {t.suggest_goal('first', 0.105)}")
+    check(t.suggest_goal("kast", 0.66)["target"] == 0.70 and t.suggest_goal("cp_v", 4.0)["target"] == 2.7,
+          f"suggest_goal(): {t.suggest_goal('kast', 0.66)} {t.suggest_goal('cp_v', 4.0)}")
+    check(t._de(-0.04, 1) == "0,0" and t._de(-0.4, 1) == "-0,4", "_de(): -0,0")
+
+    fd = t.overview_findings(ms)
+    check(all(r["score"] < 0 for r in fd["weak"]) and all(r["score"] >= t.OVERVIEW_STRONG for r in fd["strong"])
+          and [r["score"] * r["conf"] for r in fd["weak"]] == sorted(r["score"] * r["conf"] for r in fd["weak"]),
+          "overview_findings(): Auswahl/Reihenfolge falsch")
+    check(not fd["weak"] or fd["goal"]["metric"] == fd["weak"][0]["key"], "overview_findings(): Ziel nicht zur größten Schwäche")
+    if len(ms) >= 2 * t.OVERVIEW_TREND_MIN:   # Trend = neuere gegen ältere Hälfte
+        check(fd["mode"] == "hälfte" and len(fd["prev"]) == len(ms) // 2 and any(r["trend"] for r in fd["rows"]),
+              f"overview_findings(): Trend {fd['mode']} {len(fd['prev'])}")
+    else:
+        check(fd["prev"] == [] and not any(r["trend"] for r in fd["rows"]), "overview_findings(): Trend ohne genug Matches")
+    half = t.overview_findings(ms + [dict(m, date=m["date"] + "x") for m in ms])   # doppelt -> genug für Hälften
+    check(half["mode"] == "hälfte" and any(r["trend"] for r in half["rows"]), "overview_findings(): Hälften-Trend fehlt")
+    facts, _ = t.overview_facts(ms)
+    check("## Größte Schwächen" in facts and "## Stärken" in facts and f"die letzten {len(ms)} Matches" in facts
+          and "Achtung: nur" in facts and "None" not in facts, "overview_facts(): Abschnitte fehlen\n" + facts[:300])
+
+    # Ziele: Fortschritt über die Matches nach dem Start
+    start = ms[3]["date"]
+    g = t.goal_progress({"metric": "hs", "target": 0.0, "matches": 2, "start": start}, ms)
+    after = [m for m in ms if m["date"] > start][:2]
+    check(g["done"] == 2 and abs(g["value"] - t.metric_values(after)["hs"][0]) < 1e-9 and g["status"] == "erreicht",
+          f"goal_progress(): {g}")
+    g = t.goal_progress({"metric": "alone", "target": -1.0, "matches": 50, "start": start}, ms)
+    check(g["status"] == "läuft" and not g["on_track"], f"goal_progress(): läuft {g['status']}")
+    check(t.goal_progress({"metric": "hs", "target": 2.0, "matches": 1, "start": ms[-2]["date"]}, ms)["status"] == "verfehlt",
+          "goal_progress(): verfehlt")
+    for bad in (("xyz", 1, 10), ("hs", float("nan"), 10), ("hs", 0.5, 0), ("hs", 0.5, 99)):
+        try:
+            t.add_goal(con, ME, *bad)
+            check(False, f"add_goal(): {bad} angenommen")
+        except ValueError:
+            pass
+    gid = t.add_goal(con, ME, "first", 0.3, 5)
+    gl = t.goals_list(con, ME)
+    check(len(gl) == 1 and gl[0]["id"] == gid and gl[0]["status"] == "läuft" and gl[0]["done"] == 0, f"goals_list(): {gl}")
+    t.delete_goal(con, ME, gid)
+    check(t.goals_list(con, ME) == [], "delete_goal()")
+
+    # Gesamtbild mit Attrappe eines KI-Servers
+    seen: list[str] = []
+
+    class Ai(BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            user = body["messages"][1]["content"]
+            seen.append(user)
+            first = re.search(r"^1\. (.+?): ([\d,]+ ?%?)", user, re.M)
+            text = (f"**Hauptschwerpunkt:** {first.group(1)} liegt bei {first.group(2)}." if first else "**Gut:** alles gut")
+            out = json.dumps({"choices": [{"message": {"content": text}}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(out)))
+            self.end_headers()
+            self.wfile.write(out)
+
+        def log_message(self, *a):
+            pass
+
+    ai = ThreadingHTTPServer(("127.0.0.1", 0), Ai)
+    threading.Thread(target=ai.serve_forever, daemon=True).start()
+    cfg = dict(t.load_config(), coach_model="test-modell", coach_url=f"http://127.0.0.1:{ai.server_address[1]}/v1")
+    old_min = t.OVERVIEW_MIN
+    try:
+        try:
+            t.coach_overview(con, cfg, ME)
+            check(len(ms) >= t.OVERVIEW_MIN, "coach_overview(): zu wenige Matches nicht abgewiesen")
+        except t.CoachError as e:
+            check("mindestens" in str(e), f"coach_overview(): {e}")
+        t.OVERVIEW_MIN = 4
+        check(t.overview_due(con, ME), "overview_due(): ohne Gesamtbild nicht fällig")
+        rep = t.coach_overview(con, cfg, ME)
+        check(rep["unchecked"] == [] and rep["matches"] == len(ms) and rep["total"] == len(ms)
+              and "Hauptschwerpunkt" in rep["text"], f"coach_overview(): {rep['unchecked']} {rep['text'][:80]}")
+        check(not t.overview_due(con, ME), "overview_due(): direkt danach schon wieder fällig")
+        pay = t.dashboard_payload(con, ME)
+        ov = pay.get("overview") or {}
+        check(ov.get("text") == rep["text"] and ov.get("goal") == rep["goal"] and pay["goals"] == []
+              and set(pay["metrics"]) == set(t.METRICS), "dashboard_payload(): Gesamtbild/Ziele fehlen")
+
+        # Live: Ziel anlegen und löschen, Gesamtbild auf Anfrage
+        old = (t.LIVE_SCAN_S, t.cs2_running, t.download_subprocess)
+        t.LIVE_SCAN_S, t.cs2_running, t.download_subprocess = 0.2, (lambda: False), (lambda: None)
+        srv = None
+        buf = io.StringIO()
+        try:
+            with redirect_stdout(buf):
+                srv, live, port = t.start_live(con, cfg, ME, port=0)
+                threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True).start()
+                q = live.subscribe()
+
+                def post(path, obj):
+                    c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+                    c.request("POST", path, body=json.dumps(obj).encode(),
+                              headers={"Host": f"127.0.0.1:{port}", t.LIVE_HEADER: "1", "Content-Type": "application/json"})
+                    r = c.getresponse()
+                    r.read()
+                    c.close()
+                    return r.status
+
+                def wait_event(pred):
+                    end = time.time() + 30
+                    while time.time() < end:
+                        try:
+                            ev, d = q.get(timeout=0.2)
+                        except Exception:
+                            continue
+                        if pred(ev, d):
+                            return True
+                    return False
+
+                v0 = live.version
+                check(post("/api/goal", {"metric": "hs", "target": 0.5, "matches": 3, "coach": True}) == 200
+                      and live.version == v0 + 1, "Live: Ziel anlegen")
+                goals = json.loads(live.payload)["goals"]
+                check(len(goals) == 1 and goals[0]["source"] == "coach" and goals[0]["matches"] == 3, f"Live: Ziele {goals}")
+                check(post("/api/goal", {"metric": "gibtsnicht", "target": 1}) == 400
+                      and post("/api/goal", {"metric": "hs"}) == 400, "Live: ungültiges Ziel angenommen")
+                check(post("/api/goal", {"delete": goals[0]["id"]}) == 200 and json.loads(live.payload)["goals"] == [],
+                      "Live: Ziel löschen")
+                n = len(seen)
+                check(post("/api/overview", {}) == 200 and wait_event(
+                    lambda ev, d: ev == "coach" and d.get("file") == t.OVERVIEW_JOB and d.get("state") == "done")
+                      and len(seen) == n + 1, "Live: Gesamtbild auf Anfrage")
+                check((json.loads(live.payload).get("overview") or {}).get("text"), "Live: /api/data ohne Gesamtbild")
+        finally:
+            if srv:
+                live.stop.set()
+                srv.shutdown()
+                srv.server_close()
+            t.LIVE_SCAN_S, t.cs2_running, t.download_subprocess = old
+            time.sleep(1.2)
+        check("Fehler" not in buf.getvalue(), "Live-Gesamtbild: Fehler\n" + buf.getvalue()[-600:])
+    finally:
+        t.OVERVIEW_MIN = old_min
+        con.execute("DELETE FROM coach_overview")
+        con.execute("DELETE FROM goals")
+        con.commit()
+        con.close()
+        ai.shutdown()
+        ai.server_close()
+
+
 def backup_tests(work: Path) -> None:
     """Sicherung, Wiederherstellung, Aufräumen und automatische Sicherung vor einer neuen Datenversion."""
     import builtins
@@ -957,6 +1126,7 @@ def main() -> int:
         download_tests(work)
         live_tests(work)
         coach_tests(work)
+        overview_tests(work)
         backup_tests(work)
     finally:
         shutil.rmtree(work, ignore_errors=True)

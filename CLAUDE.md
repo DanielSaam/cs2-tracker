@@ -57,6 +57,15 @@ Der Tracker soll auch unter Linux laufen: keine Windows-only-APIs ohne `sys.plat
     Live: eigener Thread `coach_run()`, automatisch für neue Matches (`coach_auto`), bei laufendem CS2 in `coach_wait`
     bis zum Schließen. Event `coach` (running/done/error), Dashboard `coachCard()`/`coachHtml()` (kleines Markdown,
     „Runde N“ → Replay). `--coach [Demo]` für die Konsole, `CS2_DEBUG=1` zeigt das Fakten-Paket.
+  - Gesamtbild und Ziele (`overview_*`, `METRICS`, Tabellen `coach_overview` und `goals`): Python wählt die
+    Schwächen, nicht das Modell. `METRICS` = Kennzahl mit Richtwert (= Schwellen aus `tips()` im Dashboard, dort
+    gleich halten!), Mindestmenge und Richtung. `metric_values()` rechnet wie `agg()`. Bewertung = relativer Abstand
+    zum Richtwert × min(1, Menge/Mindestmenge). Zeitraum letzte `OVERVIEW_WINDOW` = 30, Trend gegen die 30 davor,
+    sonst neuere gegen ältere Hälfte (ab 2 × `OVERVIEW_TREND_MIN`), kleine Änderungen (`TREND_MIN`) = „gleich“.
+    Ziel-Vorschlag = halber Weg zum Richtwert (Richtung Richtwert gerundet), Ziele zählen Matches mit `date` > `start`.
+    Live: `overview_due()` nach `OVERVIEW_EVERY` neuen Matches, Auftrag `OVERVIEW_JOB` im Coach-Thread,
+    POST `/api/overview`, `/api/goal` (anlegen, `{"delete": id}`). Dashboard `overviewCard()`/`bindOverview()` oben
+    im Reiter Übersicht, unabhängig von den Filtern. Mit Gemma geprüft (30.11.2026): 25 s kalt, 6 s mit geladenem Modell.
 - `dashboard_template.html` – komplettes Dashboard (HTML/CSS/Vanilla-JS, Canvas, keine Libraries).
   Python ersetzt `/*__DATA__*/null` durch die Daten → `dashboard.html`.
   Reiter (`TABS`, `curTab`, Hash in der URL): Alle Reiter werden gerendert, inaktive per CSS versteckt, damit die
@@ -75,7 +84,7 @@ Der Tracker soll auch unter Linux laufen: keine Windows-only-APIs ohne `sys.plat
 - `tests/` – Attrappe von `demoparser2`, Generator für simulierte Demos und Regressionstest `run_tests.py`
   (`test.bat`, ~100 s, siehe `tests/README.md`).
 
-Optionen: `--rebuild`, `--reset`, `--only-dashboard`, `--choose-player`, `--no-open`, `--serve`, `--coach [Demo]`, Debug mit `CS2_DEBUG=1`.
+Optionen: `--rebuild`, `--reset`, `--only-dashboard`, `--choose-player`, `--no-open`, `--serve`, `--coach [Demo]`, `--coach-overview`, Debug mit `CS2_DEBUG=1`.
 
 ## Arbeitsweise
 
@@ -196,4 +205,4 @@ Eigenheiten echter Demos:
 ## Ideen für später
 
 Granaten-Flugbahnen im 2D-Replay (fliegende Granaten aller Spieler), Ziele, weitere Tipps aus dem Brainstorming (Map-Pool für den Veto, Crosshair seitlich/vertikal als eigener Tipp,
-Todeszeitpunkt in der Runde, Spray nach Kugel-Nummer, Gegenstrafen im Duell, ungenutzte Granaten), KI-Coach Stufe B (Fragen stellen, Wochen-/Abendbericht), Zugriff vom Handy (Live-Server im LAN mit PIN), Game State Integration für Live-Daten im Match.
+Todeszeitpunkt in der Runde, Spray nach Kugel-Nummer, Gegenstrafen im Duell, ungenutzte Granaten), KI-Coach Stufe B (Fragen stellen, Abendbericht), Schwellen von `tips()` aus `METRICS` liefern statt doppelt, Zugriff vom Handy (Live-Server im LAN mit PIN), Game State Integration für Live-Daten im Match.

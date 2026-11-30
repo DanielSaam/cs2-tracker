@@ -180,7 +180,19 @@
   .coach b{color:var(--text)}
   .rlink{color:var(--accent);cursor:pointer;text-decoration:underline dotted;text-underline-offset:3px}
   .warn{color:var(--bad)}
-  #coachCard h2{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+  #coachCard h2,#ovCard h2{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+  #ovCard .ovGrid{display:grid;grid-template-columns:minmax(0,3fr) minmax(260px,2fr);gap:20px}
+  @media(max-width:900px){#ovCard .ovGrid{grid-template-columns:1fr}}
+  .goal{display:flex;gap:10px;align-items:center;padding:8px 0;border-bottom:1px solid var(--line)}
+  .goal>div{flex:1;min-width:0}
+  .gbar{height:5px;background:var(--panel2);border-radius:3px;margin-top:5px;overflow:hidden}
+  .gbar i{display:block;height:100%;background:var(--accent)}
+  .gstat{font-size:11px;border:1px solid var(--line);border-radius:10px;padding:2px 8px;white-space:nowrap;color:var(--muted)}
+  .gstat.ok{border-color:var(--good);color:var(--good)} .gstat.bad{border-color:var(--bad);color:var(--bad)}
+  .gform{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:10px}
+  .gform select{max-width:100%}
+  .gform input{background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:6px 8px;font:inherit;width:80px}
+  .gsug{background:var(--panel2);border:1px dashed var(--accent);border-radius:10px;padding:10px 12px;margin:8px 0;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
   .legend{display:flex;gap:14px;font-size:12px;color:var(--muted);margin-top:6px}
   .legend i{display:inline-block;width:10px;height:3px;border-radius:2px;margin-right:5px;vertical-align:middle}
 </style>
@@ -709,6 +721,7 @@ function render() {
   <nav class="tabs">${TABS.map(([k, l]) => `<button data-tab="${k}" class="${k === curTab ? "on" : ""}">${l}</button>`).join("")}</nav>
 
   <div class="tab ${curTab === "overview" ? "on" : ""}" data-tab="overview">
+  ${overviewCard()}
   ${weekBlock()}
   <section class="grid2">
     <div class="card">
@@ -928,6 +941,7 @@ function render() {
   setupNades(ms);
   setupSpray(ms);
   renderHighlights(ms);
+  bindOverview();
   drawTrend(ms);
 }
 
@@ -1031,7 +1045,7 @@ const coachBusy = {};    // Datei -> "running" oder Fehlermeldung
 function coachHtml(m, text) {
   const inline = s => s.replace(/\*\*(.+?)\*\*/g, "<b>$1</b>")
     .replace(/(^|[\s(])\*([^*\s][^*]*?)\*(?=[\s.,;:!?)]|$)/g, "$1<i>$2</i>")
-    .replace(/Runde (\d+)/g, (x, n) => m.replay && +n >= 1 && +n <= m.rounds ? `<a class="rlink" data-r="${n - 1}">${x}</a>` : x);
+    .replace(/Runde (\d+)/g, (x, n) => m && m.replay && +n >= 1 && +n <= m.rounds ? `<a class="rlink" data-r="${n - 1}">${x}</a>` : x);
   let html = "", list = false;
   for (const raw of esc(text).split(/\n/)) {
     const l = raw.trim(), li = l.match(/^(?:[-*•]|\d+[.)])\s+(.*)/);
@@ -1067,12 +1081,91 @@ function bindCoach(m) {
 }
 
 function refreshCoachCard(file) {
+  if (file === OVERVIEW_ID) return refreshOverview();
   const card = $("#coachCard");
   if (!card || openFile !== file) return;
   const m = DATA.matches.find(x => x.file === file);
   if (!m) return;
   card.outerHTML = coachCard(m) || "<div></div>";
   bindCoach(m);
+}
+
+// ---- Gesamtbild des Coaches und Ziele (Übersicht, immer über alle Matches, unabhängig von den Filtern)
+const OVERVIEW_ID = "*gesamtbild*";
+function goalFmt(k, v) {
+  const M = (DATA.metrics || {})[k];
+  if (!M || v == null || isNaN(v)) return "–";
+  return M.fmt === "pct" ? pct(v) : M.fmt === "int" ? fmt(v, 0) : M.fmt === "deg" ? fmt(v, 1) + "°" : fmt(v, 2);
+}
+function goalText(g) { const M = DATA.metrics[g.metric]; return `${esc(M.label)} ${M.higher ? "≥" : "≤"} ${goalFmt(g.metric, g.target)}`; }
+function showDay(d) { return d ? d.slice(8, 10) + "." + d.slice(5, 7) + "." + d.slice(0, 4) : ""; }
+
+function goalRow(g) {
+  const st = g.status === "erreicht" ? "ok" : g.status === "verfehlt" ? "bad" : "";
+  const word = g.status !== "läuft" ? g.status : !g.done ? "läuft" : g.on_track ? "auf Kurs" : "noch nicht";
+  return `<div class="goal"><div><b>${goalText(g)}</b>
+      <div class="sub">${g.done} von ${g.matches} Matches · ${g.done ? `bisher <span class="${g.on_track ? "up" : "down"}">${goalFmt(g.metric, g.value)}</span>` : "noch kein Match seit dem Start"} · seit ${esc(g.start.replace("T", " "))}${g.source === "coach" ? " · Vorschlag vom Coach" : ""}</div>
+      <div class="gbar"><i style="width:${Math.min(100, g.done / g.matches * 100)}%"></i></div></div>
+    <span class="gstat ${st}">${word}</span>
+    ${LIVE ? `<button class="mini" data-gdel="${g.id}" title="Ziel löschen">✕</button>` : ""}</div>`;
+}
+
+function overviewCard() {
+  const o = DATA.overview, goals = DATA.goals || [], can = LIVE && coachOn;
+  if (!o && !goals.length && !can) return "";
+  const st = coachBusy[OVERVIEW_ID], running = st === "running";
+  const enough = DATA.matches.length >= (DATA.overview_min || 10);
+  const btn = can && enough ? `<button class="mini" id="ovGo" ${running ? "disabled" : ""}>${running ? "Coach denkt nach …" : o ? "Neu erzeugen" : "Gesamtbild erzeugen"}</button>` : "";
+  const err = st && !running ? `<div class="sub warn">${esc(st)}</div>` : "";
+  const fresh = o ? DATA.matches.length - (o.total || 0) : 0;
+  let left;
+  if (o) {
+    left = `<div class="coach">${coachHtml(null, o.text)}</div>
+      ${o.unchecked && o.unchecked.length ? `<div class="sub warn" style="margin-top:6px">Nicht in den Daten gefunden, mit Vorsicht lesen: ${o.unchecked.map(esc).join(", ")}</div>` : ""}
+      <div class="sub" style="margin-top:6px">Letzte ${o.matches} Matches bis ${esc(showDay(o.until))} · ${esc(o.model || "")} · ${esc((o.created || "").replace("T", " "))}${fresh > 0 ? ` · <span class="warn">${fresh} neue${fresh === 1 ? "s" : ""} Match${fresh === 1 ? "" : "es"} seitdem</span>` : ""} · Schwächen wählt der Tracker, den Text das KI-Modell</div>`;
+  } else if (!enough) {
+    left = `<div class="sub">Das Gesamtbild gibt es ab ${DATA.overview_min || 10} Matches (bisher ${DATA.matches.length}).</div>`;
+  } else {
+    left = `<div class="sub">${running ? "Das lokale Modell schreibt das Gesamtbild, das dauert meist 20–60 s." : "Der Coach fasst deine letzten Matches zusammen: größte Schwächen, Trend und ein Ziel."}</div>`;
+  }
+  const sug = o && o.goal && !goals.some(g => g.status === "läuft" && g.metric === o.goal.metric) ? o.goal : null;
+  const opts = Object.entries(DATA.metrics || {}).map(([k, M]) => `<option value="${k}">${esc(M.label)} (${M.higher ? "≥" : "≤"})</option>`).join("");
+  const right = `<h3 class="sub" style="margin:0 0 4px">Ziele</h3>
+    ${sug ? `<div class="gsug"><div style="flex:1">Vorschlag: <b>${goalText(sug)}</b> in den nächsten ${sug.matches} Matches</div>${LIVE ? `<button class="mini" id="goalTake">Ziel übernehmen</button>` : ""}</div>` : ""}
+    ${goals.length ? goals.slice().reverse().map(goalRow).join("") : `<div class="sub">Noch keine Ziele.${LIVE ? "" : " Ziele legst du in der Live-Ansicht an (live.bat)."}</div>`}
+    ${LIVE ? `<div class="gform"><select id="gMetric">${opts}</select><input id="gTarget" type="number" step="any" title="Zielwert (Prozent als Zahl, z. B. 40)">
+      <input id="gN" type="number" min="1" max="50" value="10" title="Anzahl Matches"><span class="sub">Matches</span><button class="mini" id="goalAdd">Ziel anlegen</button></div>` : ""}`;
+  return `<section class="card" id="ovCard"><h2>Coach: Gesamtbild ${btn}</h2>${err}
+    <div class="ovGrid"><div>${left}</div><div>${right}</div></div></section>`;
+}
+
+function bindOverview() {
+  const card = $("#ovCard");
+  if (!card) return;
+  const go = $("#ovGo");
+  if (go) go.onclick = () => { coachBusy[OVERVIEW_ID] = "running"; refreshOverview(); livePost("api/overview"); };
+  const take = $("#goalTake");
+  if (take) take.onclick = () => { const g = DATA.overview.goal; livePost("api/goal", { metric: g.metric, target: g.target, matches: g.matches, coach: true }); };
+  card.querySelectorAll("[data-gdel]").forEach(b => b.onclick = () => {
+    if (confirm("Dieses Ziel löschen?")) livePost("api/goal", { delete: +b.dataset.gdel });
+  });
+  const sel = $("#gMetric"), inp = $("#gTarget");
+  if (sel) {
+    const pre = () => { const M = DATA.metrics[sel.value]; inp.value = M.fmt === "pct" ? Math.round(M.ref * 100) : M.ref; inp.placeholder = M.fmt === "pct" ? "%" : ""; };
+    sel.onchange = pre; pre();
+    $("#goalAdd").onclick = () => {
+      const M = DATA.metrics[sel.value], v = parseFloat(String(inp.value).replace(",", "."));
+      if (!isFinite(v)) return toast("Bitte einen Zielwert eingeben.");
+      livePost("api/goal", { metric: sel.value, target: M.fmt === "pct" ? v / 100 : v, matches: +$("#gN").value || 10 });
+    };
+  }
+}
+
+function refreshOverview() {
+  const card = $("#ovCard");
+  if (!card) return render();   // Karte gab es noch nicht (z. B. Coach gerade eingeschaltet)
+  card.outerHTML = overviewCard() || "<div></div>";
+  bindOverview();
 }
 
 function coachEvent(d) {
@@ -1083,7 +1176,8 @@ function coachEvent(d) {
     liveLoad().then(() => {
       refreshCoachCard(d.file);
       const m = DATA.matches.find(x => x.file === d.file);
-      if (m && openFile !== d.file) toast(`KI-Coach fertig: ${mapName(m.map)} ${m.rounds_won}:${m.rounds_lost} · im Match öffnen`);
+      if (d.file === OVERVIEW_ID) toast("KI-Coach: Gesamtbild fertig (Übersicht)");
+      else if (m && openFile !== d.file) toast(`KI-Coach fertig: ${mapName(m.map)} ${m.rounds_won}:${m.rounds_lost} · im Match öffnen`);
     });
   } else refreshCoachCard(d.file);
   if (d.state === "error" && openFile !== d.file) toast("KI-Coach: " + (d.msg || "fehlgeschlagen"));
@@ -2532,7 +2626,7 @@ function liveBar(s) {
   $("#liveMsg").title = msg;
   ["#liveCheck", "#liveBackup", "#liveRebuild"].forEach(id => $(id).disabled = !!(s.off || s.busy));
   if (s.auto_download != null) $("#liveAuto").checked = s.auto_download;
-  if (s.coach_model != null && !!s.coach_model !== coachOn) { coachOn = !!s.coach_model; if (openFile) refreshCoachCard(openFile); }
+  if (s.coach_model != null && !!s.coach_model !== coachOn) { coachOn = !!s.coach_model; if (openFile) refreshCoachCard(openFile); if (DATA && DATA.matches.length) refreshOverview(); }
   if (s.coach && coachBusy[s.coach] !== "running") { coachBusy[s.coach] = "running"; refreshCoachCard(s.coach); }
 }
 

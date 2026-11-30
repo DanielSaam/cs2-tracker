@@ -2338,6 +2338,14 @@ CREATE TABLE IF NOT EXISTS coach (
     demo_key TEXT, steamid TEXT, model TEXT, created TEXT, text TEXT, unchecked TEXT, seconds REAL,
     PRIMARY KEY (demo_key, steamid)
 );
+CREATE TABLE IF NOT EXISTS coach_overview (
+    steamid TEXT PRIMARY KEY, model TEXT, created TEXT, text TEXT, unchecked TEXT, matches INTEGER, until TEXT,
+    goal TEXT, total INTEGER
+);
+CREATE TABLE IF NOT EXISTS goals (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, steamid TEXT, metric TEXT, target REAL, matches INTEGER, start TEXT,
+    source TEXT, closed TEXT
+);
 """
 
 
@@ -2679,7 +2687,15 @@ def dashboard_payload(con, me: str, img_base: str | None = None) -> dict:
         "walk_cell": WALK_CELL,
         "levels": {m: True for m in LEVELS},
         "radar": radar,
+        "goals": goals_list(con, me, matches),
+        "metrics": {k: {"label": v[0], "fmt": v[1], "higher": v[2], "ref": v[3]} for k, v in METRICS.items()},
+        "overview_min": OVERVIEW_MIN,
     }
+    row = con.execute("SELECT model, created, text, unchecked, matches, until, goal, total FROM coach_overview "
+                      "WHERE steamid=?", (me,)).fetchone()
+    if row:
+        payload["overview"] = {"model": row[0], "created": row[1], "text": row[2], "unchecked": json.loads(row[3] or "[]"),
+                               "matches": row[4], "until": row[5], "goal": json.loads(row[6] or "null"), "total": row[7]}
     return payload
 
 
@@ -2723,7 +2739,10 @@ class CoachError(RuntimeError):
 
 
 def _de(x: float, d: int = 2) -> str:
-    return f"{x:.{d}f}".replace(".", ",")
+    t = f"{x:.{d}f}"
+    if t.lstrip("-").strip("0.") == "":    # -0,0 -> 0,0
+        t = t.lstrip("-")
+    return t.replace(".", ",")
 
 
 def _pc(x: float) -> str:
@@ -2999,10 +3018,13 @@ def coach_chat(cfg: dict, messages: list[dict]) -> str:
 
 
 def coach_report(cfg: dict, m: dict, history: list[dict]) -> dict:
-    """Bericht für ein Match. Stehen Zahlen in der Antwort, die es nicht gibt, wird einmal nachgefragt."""
-    facts = coach_facts(m, history)
-    msgs = [{"role": "system", "content": COACH_SYSTEM},
-            {"role": "user", "content": "Fakten zu meinem Match:\n\n" + facts}]
+    """Bericht für ein Match."""
+    return coach_generate(cfg, COACH_SYSTEM, "Fakten zu meinem Match", coach_facts(m, history))
+
+
+def coach_generate(cfg: dict, system: str, intro: str, facts: str) -> dict:
+    """Modell fragen. Stehen Zahlen in der Antwort, die es in den Fakten nicht gibt, wird einmal nachgefragt."""
+    msgs = [{"role": "system", "content": system}, {"role": "user", "content": f"{intro}:\n\n{facts}"}]
     t0 = time.time()
     text = coach_chat(cfg, msgs)
     bad = coach_unchecked(text, facts)
@@ -3037,6 +3059,302 @@ def coach_match(con, cfg: dict, me: str, file: str | None = None) -> tuple[dict,
                 (m["_key"], me, rep["model"], rep["created"], rep["text"], json.dumps(rep["unchecked"]), rep["seconds"]))
     con.commit()
     return m, rep
+
+
+# --------------------------------------------------------------------------- KI-Coach: Gesamtbild und Ziele
+# Welche Schwächen wichtig sind, entscheidet Python (Abstand zum Richtwert × Datenmenge), nicht das Modell.
+OVERVIEW_WINDOW = 30        # Gesamtbild über die letzten so vielen Matches
+OVERVIEW_MIN = 10           # darunter kein Gesamtbild
+OVERVIEW_SOLID = 20         # darunter weist das Fakten-Paket auf unsichere Aussagen hin
+OVERVIEW_TREND_MIN = 5      # so viele Matches vor dem Zeitraum braucht ein Trend
+OVERVIEW_EVERY = 5          # Live-Ansicht: nach so vielen neuen Matches automatisch neu
+OVERVIEW_TOP = 4            # so viele Schwächen und Stärken kommen ins Fakten-Paket
+OVERVIEW_STRONG = 0.15      # Stärke = so viel besser als der Richtwert (relativ)
+OVERVIEW_JOB = "*gesamtbild*"   # Auftrag im Coach-Thread
+GOAL_MATCHES = 10           # Standardlänge eines Ziels in Matches
+SESSION_GAP_H, LATE_FROM = 3, 3   # wie sessionAgg() im Dashboard
+TREND_MIN = {"pct": 0.03, "num": 0.05, "int": 3, "deg": 0.5}   # kleinere Änderungen gelten als „gleich“
+
+# Kennzahl: (Bezeichnung, Format, höher besser, Richtwert, Mindestmenge, Menge in Worten).
+# Richtwerte = Schwellen von tips() im Dashboard („Woran du arbeiten kannst“), bei Änderungen dort mitziehen.
+METRICS = {
+    "rating": ("Rating", "num", True, 1.0, 5, "Matches"),
+    "kd": ("K/D", "num", True, 1.0, 50, "Toden"),
+    "adr": ("ADR (Schaden pro Runde)", "int", True, 75, 100, "Runden"),
+    "hs": ("Headshot-Quote", "pct", True, 0.40, 50, "Kills"),
+    "kast": ("KAST", "pct", True, 0.70, 100, "Runden"),
+    "entry": ("Opening-Duelle gewonnen", "pct", True, 0.45, 10, "Opening-Duellen"),
+    "traded": ("Tode, die getradet werden", "pct", True, 0.20, 20, "Toden"),
+    "alone": ("Tode allein (über 15 m vom Team)", "pct", False, 0.35, 20, "Toden"),
+    "over": ("Tode bis 3 s nach eigenem Kill", "pct", False, 0.15, 20, "Toden"),
+    "first": ("Treffer mit dem ersten Schuss", "pct", True, 0.25, 100, "ersten Schüssen"),
+    "moving": ("Schüsse in Bewegung", "pct", False, 0.25, 200, "Schüssen"),
+    "cp_v": ("Fadenkreuz unter Kopfhöhe (Median)", "deg", False, 1.5, 30, "Sichtkontakten"),
+    "cp_h": ("Fadenkreuz seitlich vom Kopf (Median)", "deg", False, 6.0, 30, "Sichtkontakten"),
+    "flash_eff": ("wirksame Flashes", "pct", True, 0.40, 15, "Flashes"),
+    "flash_rate": ("Flashes pro Runde", "num", True, 0.30, 100, "Runden"),
+}
+
+
+def metric_fmt(key: str, v: float | None) -> str:
+    if v is None:
+        return "–"
+    f = METRICS[key][1]
+    return _pc(v) if f == "pct" else _de(v, 0) if f == "int" else _de(v, 1) + "°" if f == "deg" else _de(v, 2)
+
+
+def metric_values(ms: list[dict]) -> dict[str, tuple[float | None, int]]:
+    """Wert und Datenmenge jeder Kennzahl über die Matches."""
+    st = coach_stats(ms)
+    s = lambda k: sum(m.get(k) or 0 for m in ms)
+    aim, fl = Counter(), Counter()
+    for m in ms:
+        aim.update(m.get("aim") or {})
+        fl.update(m.get("flash") or {})
+    ctx = [c for m in ms for c in m.get("death_ctx") or []]
+    cp = sum(len(m.get("cp") or []) for m in ms)
+    fl_rounds = sum(m.get("rounds") or 0 for m in ms if m.get("flash"))
+    n = {"rating": len(ms), "kd": s("deaths"), "adr": s("rounds"), "hs": s("kills"), "kast": s("rounds"),
+         "entry": s("entry_kills") + s("entry_deaths"), "traded": s("deaths"),
+         "alone": sum(1 for c in ctx if c[2] is not None and c[2] >= 0), "over": len(ctx),
+         "first": aim["first_shots"], "moving": aim["speed_known"], "cp_v": cp, "cp_h": cp,
+         "flash_eff": fl["thrown"], "flash_rate": fl_rounds}
+    st["flash_rate"] = fl["thrown"] / fl_rounds if fl_rounds else None
+    return {k: (st[k] if n[k] else None, n[k]) for k in METRICS}
+
+
+def metric_score(key: str, v: float) -> float:
+    """Relativer Abstand zum Richtwert, positiv = besser."""
+    _, _, higher, ref, *_ = METRICS[key]
+    d = (v - ref) / abs(ref)
+    return d if higher else -d
+
+
+def metric_better(key: str, v: float, target: float) -> bool:
+    return v >= target if METRICS[key][2] else v <= target
+
+
+def suggest_goal(key: str, v: float) -> dict:
+    """Ziel für die nächsten GOAL_MATCHES Matches: halber Weg zum Richtwert, bei kleinem Abstand der Richtwert."""
+    _, f, higher, ref, *_ = METRICS[key]
+    target = ref if metric_score(key, v) > -0.15 else (v + ref) / 2
+    step = 0.01 if f == "pct" else 1 if f == "int" else 0.1 if f == "deg" else 0.01
+    q = target / step
+    target = (math.ceil(q) if higher else math.floor(q)) * step   # Richtung Richtwert runden
+    return {"metric": key, "target": round(target, 4), "matches": GOAL_MATCHES}
+
+
+def load_matches(con, me: str) -> list[dict]:
+    ms = []
+    for key, f, data in con.execute("SELECT demo_key, file, data FROM matches WHERE steamid=?", (me,)):
+        m = json.loads(data)
+        m["file"], m["_key"] = f, key
+        ms.append(m)
+    return sorted(ms, key=lambda m: m["date"])
+
+
+def goal_progress(goal: dict, ms: list[dict]) -> dict:
+    """Fortschritt: Matches nach dem Start, die ersten goal['matches'] davon. Status läuft/erreicht/verfehlt."""
+    after = [m for m in ms if m["date"] > goal["start"]][:goal["matches"]]
+    v, n = metric_values(after)[goal["metric"]] if after else (None, 0)
+    done = len(after)
+    ok = v is not None and metric_better(goal["metric"], v, goal["target"])
+    status = "läuft" if done < goal["matches"] else "erreicht" if ok else "verfehlt"
+    return dict(goal, done=done, value=v, n=n, status=status, on_track=ok)
+
+
+def goals_list(con, me: str, ms: list[dict] | None = None) -> list[dict]:
+    rows = con.execute("SELECT id, metric, target, matches, start, source, closed FROM goals WHERE steamid=? "
+                       "ORDER BY id", (me,)).fetchall()
+    ms = load_matches(con, me) if ms is None and rows else ms or []
+    out = []
+    for gid, metric, target, matches, start, source, closed in rows:
+        if metric not in METRICS:
+            continue
+        out.append(goal_progress({"id": gid, "metric": metric, "target": target, "matches": matches,
+                                  "start": start, "source": source, "closed": closed}, ms))
+    return out
+
+
+def add_goal(con, me: str, metric: str, target: float, matches: int, source: str = "manuell") -> int:
+    if metric not in METRICS:
+        raise ValueError(f"unbekannte Kennzahl {metric}")
+    if not 1 <= int(matches) <= 50 or not math.isfinite(float(target)):
+        raise ValueError("ungültiges Ziel")
+    cur = con.execute("INSERT INTO goals (steamid, metric, target, matches, start, source) VALUES (?,?,?,?,?,?)",
+                      (me, metric, float(target), int(matches), datetime.now().isoformat(timespec="minutes"), source))
+    con.commit()
+    return cur.lastrowid
+
+
+def delete_goal(con, me: str, gid: int) -> None:
+    con.execute("DELETE FROM goals WHERE id=? AND steamid=?", (int(gid), me))
+    con.commit()
+
+
+def overview_findings(ms: list[dict]) -> dict:
+    """Zeitraum, Kennzahlen mit Trend, sortierte Schwächen und Stärken, Ziel-Vorschlag."""
+    win = ms[-OVERVIEW_WINDOW:]
+    prev, recent, mode = ms[:-OVERVIEW_WINDOW][-OVERVIEW_WINDOW:], win, "davor"
+    if len(prev) < OVERVIEW_TREND_MIN and len(win) >= 2 * OVERVIEW_TREND_MIN:
+        # Noch kein Zeitraum davor: Trend = neuere gegen ältere Hälfte des Zeitraums
+        half = len(win) // 2
+        prev, recent, mode = win[:half], win[half:], "hälfte"
+    cur = metric_values(win)
+    old = metric_values(prev) if len(prev) >= OVERVIEW_TREND_MIN else {}
+    new = metric_values(recent) if old else {}
+    rows = []
+    for k, (v, n) in cur.items():
+        if v is None:
+            continue
+        label, _, higher, ref, need, unit = METRICS[k]
+        conf = min(1.0, n / need)
+        trend = None
+        if old and old[k][0] is not None and new[k][0] is not None and min(old[k][1], new[k][1]) >= need / 2:
+            d = (new[k][0] - old[k][0]) * (1 if higher else -1)
+            lim = TREND_MIN[METRICS[k][1]]
+            trend = (old[k][0], new[k][0], "besser" if d >= lim else "schlechter" if d <= -lim else "gleich")
+        rows.append({"key": k, "value": v, "n": n, "conf": conf, "score": metric_score(k, v), "trend": trend})
+    weak = sorted((r for r in rows if r["score"] < 0 and r["conf"] >= 0.5), key=lambda r: r["score"] * r["conf"])
+    strong = sorted((r for r in rows if r["score"] >= OVERVIEW_STRONG and r["conf"] >= 1),
+                    key=lambda r: -r["score"])
+    goal = suggest_goal(weak[0]["key"], weak[0]["value"]) if weak else None
+    return {"win": win, "prev": prev if old else [], "recent": recent, "mode": mode, "rows": rows,
+            "weak": weak[:OVERVIEW_TOP], "strong": strong[:OVERVIEW_TOP], "goal": goal}
+
+
+def _metric_line(r: dict, mode: str = "davor") -> str:
+    k = r["key"]
+    label, _, higher, ref, need, unit = METRICS[k]
+    s = (f"{label}: {metric_fmt(k, r['value'])} (Richtwert {'mindestens' if higher else 'höchstens'} "
+         f"{metric_fmt(k, ref)}, aus {r['n']} {unit}")
+    if r["trend"]:
+        old, new, word = r["trend"]
+        s += (f"; davor {metric_fmt(k, old)}, also {word}" if mode == "davor" else
+              f"; ältere Hälfte {metric_fmt(k, old)}, neuere Hälfte {metric_fmt(k, new)}, also {word}")
+    if r["conf"] < 1:
+        s += "; wenige Daten"
+    return s + ")"
+
+
+def overview_facts(ms: list[dict], goals: list[dict] | None = None) -> tuple[str, dict]:
+    """Fakten-Paket für das Gesamtbild und die Auswahl (für Tests und den Ziel-Vorschlag)."""
+    fd = overview_findings(ms)
+    win, prev = fd["win"], fd["prev"]
+    day = lambda m: datetime.fromisoformat(m["date"]).strftime("%d.%m.%Y")
+    trend = ("" if not prev else f", Trend: Vergleich mit den {len(prev)} Matches vor diesem Zeitraum"
+             if fd["mode"] == "davor" else
+             f", Trend: neuere {len(fd['recent'])} gegen ältere {len(prev)} Matches dieses Zeitraums")
+    L = ["## Grundlage", f"Zeitraum: die letzten {len(win)} Matches vom {day(win[0])} bis {day(win[-1])}{trend}"]
+    if len(win) < OVERVIEW_SOLID:
+        L.append(f"Achtung: nur {len(win)} Matches, viele Werte schwanken noch stark. Aussagen vorsichtig formulieren.")
+    st = coach_stats(win)
+    wins = sum(1 for m in win if m.get("result") == "W")
+    losses = sum(1 for m in win if m.get("result") == "L")
+    L.append(f"Gesamt: {wins} Siege, {losses} Niederlagen, Rating {_de(st['rating'])}, K/D {_de(st['kd'])}, "
+             f"ADR {_de(st['adr'], 0)}")
+
+    L += ["", "## Größte Schwächen (vom Tracker nach Abstand zum Richtwert und Datenmenge ausgewählt, wichtigste zuerst)"]
+    L += [f"{i}. {_metric_line(r, fd['mode'])}" for i, r in enumerate(fd["weak"], 1)] or ["keine deutlichen Schwächen"]
+    L += ["", "## Stärken"]
+    L += [f"- {_metric_line(r, fd['mode'])}" for r in fd["strong"]] or ["keine deutlich über dem Richtwert"]
+
+    maps: dict[str, list] = defaultdict(list)
+    for m in win:
+        maps[m["map"]].append(m)
+    mp = [(k.split("_", 1)[-1].capitalize(), v) for k, v in maps.items() if len(v) >= 3]
+    if mp:
+        L += ["", "## Maps (ab 3 Matches)"]
+        for name, v in sorted(mp, key=lambda x: -len(x[1])):
+            w = sum(1 for m in v if m.get("result") == "W")
+            L.append(f"{name}: {len(v)} Matches, {w} gewonnen, Rating {_de(coach_stats(v)['rating'])}")
+    tr, tw = sum(m.get("t_rounds") or 0 for m in win), sum(m.get("t_won") or 0 for m in win)
+    cr, cw = sum(m.get("ct_rounds") or 0 for m in win), sum(m.get("ct_won") or 0 for m in win)
+    if tr and cr:
+        L += ["", "## Seiten", f"T: {tw} von {tr} Runden gewonnen ({_pc(tw / tr)}), "
+                               f"CT: {cw} von {cr} Runden gewonnen ({_pc(cw / cr)})"]
+    # Form am Abend (wie sessionAgg im Dashboard)
+    early, late, prev_m, idx = [], [], None, 0
+    for m in win:
+        same = prev_m and (datetime.fromisoformat(m["date"]) - datetime.fromisoformat(prev_m["date"])).total_seconds() \
+            < SESSION_GAP_H * 3600
+        idx = idx + 1 if same else 1
+        (late if idx >= LATE_FROM else early).append(m)
+        prev_m = m
+    if len(early) >= 3 and len(late) >= 3:
+        L += ["", "## Form am Abend", f"Match 1 und 2 eines Abends: Rating {_de(coach_stats(early)['rating'])} "
+                                       f"({len(early)} Matches), ab dem {LATE_FROM}. Match: Rating "
+                                       f"{_de(coach_stats(late)['rating'])} ({len(late)} Matches)"]
+    dist = [[0, 0] for _ in range(4)]
+    for m in win:
+        for i, b in enumerate((m.get("duels") or [])[:4]):
+            dist[i][0] += b[0]
+            dist[i][1] += b[1]
+    names = ["unter 10 m", "10–20 m", "20–30 m", "ab 30 m"]
+    parts = [f"{names[i]}: {_pc(w / (w + l))} gewonnen ({w + l} Duelle)" for i, (w, l) in enumerate(dist) if w + l >= 10]
+    if parts:
+        L += ["", "## Duelle nach Distanz", ", ".join(parts)]
+    wd: dict[str, list] = defaultdict(lambda: [0, 0])
+    for m in win:
+        for w, v in (m.get("wduels") or {}).items():
+            wd[w][0] += v[0]
+            wd[w][1] += v[1]
+    wl = [(w, a, b) for w, (a, b) in wd.items() if a + b >= 15 and w not in ("Granate/C4", "Messer")]
+    if wl:
+        L += ["", "## Duelle nach deiner Waffe (ab 15)"]
+        L += [f"{w}: {_pc(a / (a + b))} gewonnen ({a + b} Duelle)" for w, a, b in sorted(wl, key=lambda x: -(x[1] + x[2]))]
+    if fd["goal"]:
+        g = fd["goal"]
+        label, _, higher, *_ = METRICS[g["metric"]]
+        cur = next(r for r in fd["rows"] if r["key"] == g["metric"])["value"]
+        L += ["", "## Vorgeschlagenes Ziel",
+              f"{label} in den nächsten {g['matches']} Matches auf {'mindestens' if higher else 'höchstens'} "
+              f"{metric_fmt(g['metric'], g['target'])} (jetzt {metric_fmt(g['metric'], cur)})"]
+    active = [g for g in goals or [] if g["status"] == "läuft"]
+    if active:
+        L += ["", "## Laufende Ziele"]
+        for g in active:
+            label, _, higher, *_ = METRICS[g["metric"]]
+            L.append(f"{label} {'mindestens' if higher else 'höchstens'} {metric_fmt(g['metric'], g['target'])}: "
+                     f"{g['done']} von {g['matches']} Matches gespielt, bisher {metric_fmt(g['metric'], g['value'])}")
+    return "\n".join(L), fd
+
+
+COACH_OVERVIEW_SYSTEM = """Du bist ein erfahrener Counter-Strike-2-Coach und schreibst auf Deutsch ein Gesamtbild über die letzten Matches eines Spielers.
+Regeln:
+- Nutze nur die Fakten aus der Nachricht. Erfinde keine Zahlen, Maps, Orte, Callouts oder Ereignisse.
+- Jede Zahl in deiner Antwort muss genau so in den Fakten stehen. Rechne nichts selbst aus.
+- Die Schwächen sind vom Tracker schon nach Wichtigkeit sortiert. Übernimm diese Reihenfolge.
+- Beginne mit einer Zeile „**Hauptschwerpunkt:** …“ zur wichtigsten Schwäche. Erkläre, wie sie mit anderen Schwächen
+  zusammenhängen kann (z. B. allein sterben und wenige Trades), und gib eine konkrete Übung oder Verhaltensregel.
+- Danach höchstens zwei weitere Schwerpunkte, jeweils mit Überschrift in **fett**, Beobachtung mit Zahlen und Übung.
+- Wenn es einen Trend gibt („besser“/„schlechter“ als davor), nenne ihn in einem Satz.
+- Steht ein vorgeschlagenes Ziel in den Fakten, schreibe eine Zeile „**Ziel:** …“, die es mit den Zahlen aus den Fakten nennt.
+- Zum Schluss eine Zeile „**Gut:** …“ mit den Stärken.
+- Steht in den Fakten „Achtung: nur … Matches“ oder „wenige Daten“, formuliere vorsichtig.
+- Keine Einleitung, keine Tabellen, keine Überschriften mit #, höchstens 260 Wörter. Sprich den Spieler mit „du“ an."""
+
+
+def coach_overview(con, cfg: dict, me: str) -> dict:
+    """Gesamtbild erzeugen und speichern (eins pro Spieler)."""
+    ms = load_matches(con, me)
+    if len(ms) < OVERVIEW_MIN:
+        raise CoachError(f"Für ein Gesamtbild braucht es mindestens {OVERVIEW_MIN} Matches (bisher {len(ms)})")
+    facts, fd = overview_facts(ms, goals_list(con, me, ms))
+    rep = coach_generate(cfg, COACH_OVERVIEW_SYSTEM, "Fakten zu meinen letzten Matches", facts)
+    rep.update(matches=len(fd["win"]), until=ms[-1]["date"], goal=fd["goal"], total=len(ms))
+    con.execute("INSERT OR REPLACE INTO coach_overview VALUES (?,?,?,?,?,?,?,?,?)",
+                (me, rep["model"], rep["created"], rep["text"], json.dumps(rep["unchecked"]), rep["matches"],
+                 rep["until"], json.dumps(rep["goal"]), len(ms)))
+    con.commit()
+    return rep
+
+
+def overview_due(con, me: str) -> bool:
+    """Live-Ansicht: neues Gesamtbild nötig? (keins und genug Matches, oder OVERVIEW_EVERY neue seit dem letzten)"""
+    n = con.execute("SELECT COUNT(*) FROM matches WHERE steamid=?", (me,)).fetchone()[0]
+    row = con.execute("SELECT total FROM coach_overview WHERE steamid=?", (me,)).fetchone()
+    return n >= OVERVIEW_MIN and (row is None or n - row[0] >= OVERVIEW_EVERY)
 
 
 # --------------------------------------------------------------------------- Live-Ansicht (--serve)
@@ -3225,6 +3543,8 @@ class Live:
         if self.cfg.get("coach_model") and self.cfg.get("coach_auto", True) and not rebuild:
             for n in new:
                 self.coach_jobs.put((n["file"], False))
+            if new and overview_due(con, self.me):
+                self.coach_jobs.put((OVERVIEW_JOB, False))
         bad = len(self.failed) - failed
         self.log(f"{len(new)} Match{'es' if len(new) != 1 else ''} ausgewertet"
                  + (f", {bad} mit Fehler (siehe Konsole)" if bad else "") + ".")
@@ -3247,7 +3567,42 @@ class Live:
                     elif file not in self.coach_wait:
                         self.coach_wait.append(file)
                     continue
-                self.coach_one(con, file)
+                if file == OVERVIEW_JOB:
+                    self.overview_one(con)
+                else:
+                    self.coach_one(con, file)
+        finally:
+            con.close()
+
+    def overview_one(self, con) -> None:
+        file = OVERVIEW_JOB
+        self.set_status(coach=file)
+        self.publish("coach", {"file": file, "state": "running"})
+        print(f"[{_stamp()}] KI-Coach: Gesamtbild ...", flush=True)
+        try:
+            rep = coach_overview(con, self.cfg, self.me)
+            with self.build_lock:
+                build_dashboard(con, self.me)
+            self.refresh(con)
+        except Exception as e:
+            msg = str(e) if isinstance(e, CoachError) else f"Fehler: {e}"
+            if os.environ.get("CS2_DEBUG") and not isinstance(e, CoachError):
+                traceback.print_exc()
+            self.log(f"KI-Coach: {msg}")
+            self.publish("coach", {"file": file, "state": "error", "msg": msg})
+        else:
+            self.log(f"KI-Coach: Gesamtbild fertig ({rep['seconds']} s).")
+            self.publish("coach", {"file": file, "state": "done"})
+        finally:
+            self.set_status(coach="")
+
+    def goals_changed(self) -> None:
+        """Ziel angelegt/gelöscht (aus einem HTTP-Thread): Daten neu und an alle Browser."""
+        con = db()
+        try:
+            with self.build_lock:
+                build_dashboard(con, self.me)
+            self.refresh(con)
         finally:
             con.close()
 
@@ -3337,6 +3692,25 @@ class LiveHandler(BaseHTTPRequestHandler):
                 raise ValueError
         except (ValueError, OSError):
             return self._json({"ok": False}, 400)
+        if path == "/api/goal":
+            con = db()
+            try:
+                if "delete" in body:
+                    delete_goal(con, self.live.me, int(body["delete"]))
+                else:
+                    add_goal(con, self.live.me, str(body.get("metric")), float(body.get("target")),
+                             int(body.get("matches") or GOAL_MATCHES), "coach" if body.get("coach") else "manuell")
+            except (TypeError, ValueError) as e:
+                return self._json({"ok": False, "msg": str(e)}, 400)
+            finally:
+                con.close()
+            self.live.goals_changed()
+            return self._json({"ok": True})
+        if path == "/api/overview":
+            if not self.live.cfg.get("coach_model"):
+                return self._json({"ok": False, "msg": "Kein Modell eingestellt (config.json: coach_model)"}, 400)
+            self.live.coach_jobs.put((OVERVIEW_JOB, True))
+            return self._json({"ok": True})
         if path == "/api/coach":
             file = body.get("file")
             if not self.live.cfg.get("coach_model"):
@@ -3500,6 +3874,8 @@ def main() -> None:
     ap.add_argument("--serve", action="store_true",
                     help="danach als Live-Ansicht weiterlaufen: neue Demos automatisch laden und auswerten")
     ap.add_argument("--download-only", action="store_true", help=argparse.SUPPRESS)   # vom Live-Server genutzt
+    ap.add_argument("--coach-overview", action="store_true",
+                    help="KI-Coach: Gesamtbild über die letzten Matches erzeugen und ausgeben")
     ap.add_argument("--coach", nargs="?", const="", metavar="DEMO",
                     help="KI-Coach: Bericht zum neuesten Match (oder zur angegebenen Demo-Datei) erzeugen und ausgeben")
     args = ap.parse_args()
@@ -3511,6 +3887,20 @@ def main() -> None:
         return
     con = db()
 
+    if args.coach_overview:
+        me = str(cfg.get("steamid64") or "").strip()
+        print(f"KI-Coach (Gesamtbild) mit {cfg.get('coach_model') or '?'} ...")
+        try:
+            rep = coach_overview(con, cfg, me)
+        except CoachError as e:
+            sys.exit(f"KI-Coach: {e}")
+        if os.environ.get("CS2_DEBUG"):
+            print("\n--- Fakten ---\n" + rep["facts"] + "\n")
+        print(f"\nGesamtbild über {rep['matches']} Matches · {rep['model']}, {rep['seconds']} s\n\n{rep['text']}")
+        if rep["unchecked"]:
+            print(f"\n! Diese Zahlen stehen nicht in den Daten: {', '.join(rep['unchecked'])}")
+        build_dashboard(con, me)
+        return
     if args.coach is not None:
         me = str(cfg.get("steamid64") or "").strip()
         print(f"KI-Coach mit {cfg.get('coach_model') or '?'} über {cfg.get('coach_url') or COACH_URL} ...")

@@ -58,6 +58,14 @@ Antwort. Steht eine nicht in den Fakten, fragt er einmal nach. Bleibt sie stehen
   damit das Modell dem Spiel keinen Grafikspeicher wegnimmt. In der Match-Ansicht gibt es **Coach fragen** bzw.
   **Neu erzeugen**. Ein Klick auf „Runde N“ im Text startet das 2D-Replay dieser Runde.
 - Ohne Live-Ansicht: `start.bat --coach` (neuestes Match) oder `start.bat --coach <Demo-Datei>`.
+- **Gesamtbild** (Übersicht, ab 10 Matches): Der Tracker bewertet deine letzten 30 Matches anhand fester Richtwerte
+  (dieselben wie bei „Woran du arbeiten kannst“) und der Datenmenge und sortiert die größten Schwächen und Stärken.
+  Der Coach erklärt daraus einen Hauptschwerpunkt, wie die Schwächen zusammenhängen, den Trend und schlägt ein
+  messbares Ziel vor. In der Live-Ansicht entsteht es neu, sobald 5 neue Matches dazugekommen sind, oder per
+  **Neu erzeugen**. Ohne Live-Ansicht: `start.bat --coach-overview`.
+- **Ziele**: Den Vorschlag des Coaches übernimmst du mit einem Klick, eigene Ziele legst du darunter an (Kennzahl,
+  Zielwert, Anzahl Matches). Gezählt werden die Matches nach dem Anlegen. Der Fortschritt aktualisiert sich mit jedem
+  neuen Match („auf Kurs“, am Ende „erreicht“ oder „verfehlt“). Ziele anlegen und löschen geht nur in der Live-Ansicht.
 - Denk-Modelle (Gemma 4, Qwen 3 …) schreiben sonst erst seitenweise Überlegungen. Der Tracker schaltet das mit
   `"coach_reasoning": "none"` ab. Mit Gemma 4 26B auf einer RTX 4080 Super dauert ein Bericht rund 10 s.
 
@@ -101,6 +109,7 @@ Unter Linux jeweils das `.sh`-Skript statt der `.bat`-Datei verwenden.
 - `start.bat` liest neue Demos ein und baut das Dashboard.
 - `live.bat` (oder `start.bat --serve`) startet die Live-Ansicht (siehe oben).
 - `start.bat --coach [Demo]` lässt den KI-Coach das neueste (oder das angegebene) Match analysieren.
+- `start.bat --coach-overview` erzeugt das Gesamtbild über die letzten Matches.
 - `start.bat --rebuild` wertet alle noch vorhandenen Demos neu aus (z. B. nach einem Update des Trackers). Matches, deren Demo du gelöscht hast, bleiben dabei unverändert gespeichert.
 - `start.bat --only-dashboard` baut nur das Dashboard neu.
 - `start.bat --choose-player` wählt neu aus, welcher Spieler du bist.

@@ -27,6 +27,9 @@ darüber laufen und prüft u. a.:
   (Dezimalkomma, Tausenderpunkt, Rundung), Nachfrage bei erfundener Zahl, Speicherung und `dashboard_payload()`,
   Fehlertexte (Modell fehlt, kein Server, kein Modell), im Live-Server von Hand, nicht bei laufendem CS2 und
   automatisch für ein neues Match nach dem Schließen von CS2
+- Gesamtbild und Ziele: Kennzahlen (`metric_values()`) gegen Rohsummen, Reihenfolge der Schwächen, Trend erst ab
+  genug Matches, Ziel-Vorschlag und Rundung, Fortschritt (läuft/erreicht/verfehlt), ungültige Ziele, Gesamtbild mit
+  Attrappen-KI-Server, `overview_due()`, Live-API für Ziele und Gesamtbild
 - die Radar-Karten mit einer künstlichen CS2-Installation (VPK, Übersichtsdatei, LZ4- und ungepacktes Bild):
   Umrechnung, Ebenengrenze, sichtbarer Ausschnitt, Farben im PNG
 - den Kontext deiner Tode gegen die Rohdaten: Nachsetzen nach eigenem Kill, keiner mehr am Leben, Trades
