@@ -3395,6 +3395,41 @@ def _stamp() -> str:
     return datetime.now().strftime("%H:%M:%S")
 
 
+def console_title(text: str) -> None:
+    """Titel des Konsolenfensters (Taskleiste, Tab) setzen, damit man den Live-Server sofort erkennt."""
+    try:
+        if sys.platform == "win32":
+            import ctypes
+            ctypes.windll.kernel32.SetConsoleTitleW(text)
+        elif sys.stdout.isatty():
+            sys.stdout.write(f"\033]0;{text}\007")
+            sys.stdout.flush()
+    except Exception:
+        pass
+
+
+def console_color() -> bool:
+    """Farbige Ausgabe möglich? Unter Windows wird dafür die ANSI-Verarbeitung der Konsole eingeschaltet."""
+    if os.environ.get("NO_COLOR") or not sys.stdout.isatty():
+        return False
+    if sys.platform != "win32":
+        return True
+    try:
+        import ctypes
+        k = ctypes.windll.kernel32
+        h = k.GetStdHandle(-11)                 # STD_OUTPUT_HANDLE
+        mode = ctypes.c_uint32()
+        if not k.GetConsoleMode(h, ctypes.byref(mode)):
+            return False
+        return bool(mode.value & 4 or k.SetConsoleMode(h, mode.value | 4))   # ENABLE_VIRTUAL_TERMINAL_PROCESSING
+    except Exception:
+        return False
+
+
+def paint(text: str, code: str, on: bool) -> str:
+    return f"\033[{code}m{text}\033[0m" if on else text
+
+
 class Live:
     """Zustand der Live-Ansicht: Hintergrund-Thread (Download, Auswertung), Daten für das Dashboard,
     Push an alle offenen Browser-Tabs (Server-Sent Events)."""
@@ -3418,6 +3453,8 @@ class Live:
         self.coach_jobs: queue.Queue = queue.Queue()   # (Datei, von Hand angefordert)
         self.coach_wait: list[str] = []                # automatische Berichte, die auf das Schließen von CS2 warten
         self.build_lock = threading.Lock()             # dashboard.html schreiben zwei Threads
+        self.title = ""                  # Fenstertitel (nur serve()), zeigt zusätzlich, was gerade läuft
+        self.color = False               # farbige Konsolenausgabe
         self.status = {"app": "cs2-tracker", "busy": "", "msg": "", "checked": "", "cs2": False,
                        "auto_download": bool(cfg.get("auto_download")), "version": 0,
                        "coach_model": str(cfg.get("coach_model") or ""), "coach": ""}
@@ -3443,6 +3480,9 @@ class Live:
         with self.lock:
             self.status.update(kw)
             snap = dict(self.status)
+        if self.title and ("busy" in kw or "coach" in kw):
+            doing = snap["busy"] or ("KI-Coach schreibt …" if snap["coach"] else "")
+            console_title(f"{self.title} · {doing}" if doing else self.title)
         self.publish("status", snap)
 
     def snapshot(self) -> dict:
@@ -3450,7 +3490,7 @@ class Live:
             return dict(self.status)
 
     def log(self, msg: str) -> None:
-        print(f"[{_stamp()}] {msg}", flush=True)
+        print(f"{paint(f'[{_stamp()}]', '36', self.color)} {msg}", flush=True)
         self.set_status(msg=msg)
 
     # --- Daten
@@ -3797,18 +3837,23 @@ def serve(con, cfg: dict, me: str, open_browser: bool = True) -> None:
         if open_browser:
             webbrowser.open(url)
         return
+    live.color = c = console_color()
+    live.title = f"CS2-Tracker LIVE-SERVER · 127.0.0.1:{port}"
+    console_title(live.title)
     dl = "an" if cfg.get("auto_download") else "aus (im Dashboard einschaltbar)"
-    print(f"\nLive-Ansicht: {url}\n"
+    print("\n" + paint(f"  CS2-TRACKER LIVE-SERVER  ·  {url}  ", "1;97;42", c) + "\n"
           f"  Neue Demos werden alle {LIVE_SCAN_S} s gesucht und sofort ausgewertet.\n"
           f"  Download von Steam: {dl}. Steam lässt ihn nur bei geschlossenem CS2 zu.\n"
-          f"  Dieses Fenster offen lassen. Beenden mit Strg+C.\n")
+          f"  {paint('Dieses Fenster offen lassen.', '1;32', c)} Beenden mit Strg+C.\n")
     if open_browser:
         webbrowser.open(url)
     try:
         srv.serve_forever(poll_interval=0.5)
     except KeyboardInterrupt:
-        print("\nLive-Ansicht beendet.")
+        print("\n" + paint("Live-Ansicht beendet.", "1;31", c))
     finally:
+        live.title = ""
+        console_title("CS2-Tracker · Live-Server beendet")
         live.stop.set()
         srv.server_close()
 
@@ -3874,6 +3919,8 @@ def main() -> None:
     ap.add_argument("--coach", nargs="?", const="", metavar="DEMO",
                     help="KI-Coach: Bericht zum neuesten Match (oder zur angegebenen Demo-Datei) erzeugen und ausgeben")
     args = ap.parse_args()
+    if args.serve:
+        console_title("CS2-Tracker LIVE-SERVER · startet …")
 
     cfg = load_config()
     if args.download_only:
