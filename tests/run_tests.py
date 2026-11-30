@@ -1052,6 +1052,17 @@ def match_checks(name: str, m: dict, demo: dict, path: Path | None = None) -> No
     check(m["t_rounds"] + m["ct_rounds"] == n and m["t_kills"] + m["ct_kills"] == m["kills"], p + "T/CT-Summen")
     check(m["hs"] <= m["kills"] and m["kast_rounds"] <= n, p + "HS/KAST über Maximum")
     check(sum(r["k"] for r in m["rounds_detail"]) == m["kills"], p + "Kills in rounds_detail")
+    # Rundenausgang und Bombe (ab Datenversion 21): aus den Roh-Events nachgerechnet
+    raw_ends = sorted((e for e in ev["round_end"] if e["tick"] >= start), key=lambda e: e["tick"])
+    want = [{"bomb_exploded": "explode", "bomb_defused": "defuse", "t_killed": "elim", "ct_killed": "elim",
+             "target_saved": "time", "time_ran_out": "time"}.get(e.get("reason"), "") for e in raw_ends]
+    check([r.get("o") for r in m["rounds_detail"]] == want, p + "Rundenausgang (o) passt nicht zu round_end.reason")
+    check([t.round_outcome(v) for v in (7, 1.0, "CT_Killed", "time_ran_out", None, "draw")]
+          == ["defuse", "explode", "elim", "time", "", ""], p + "round_outcome(): Zahlen-/Textcodes falsch übersetzt")
+    bounds = sorted({e["tick"] for e in ev["round_officially_ended"] if e["tick"] >= start})
+    want_pl = {sum(b < e["tick"] for b in bounds) for e in ev["bomb_planted"] if e["tick"] >= start}
+    check({i for i, r in enumerate(m["rounds_detail"]) if r.get("pl")} == want_pl & set(range(n)),
+          p + "Runden mit gelegter Bombe (pl)")
     check(m["entry_k_won"] <= m["entry_kills"] and m["entry_d_won"] <= m["entry_deaths"], p + "Opening-Siege")
     check(m["traded_deaths"] <= m["deaths"], p + "mehr getradete Tode als Tode")
     dw, dl = (sum(b[i] for b in m["duels"]) for i in (0, 1))

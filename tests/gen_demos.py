@@ -96,14 +96,17 @@ def make(seed, skill):
                     ev.setdefault("bullet_damage", []).append({"tick": t0 + i * 6, "attacker_steamid": ME,
                                                                "victim_steamid": target, "recoil_index": float(i)})
         teams_alive = {team(s) for s in alive}
-        winner = teams_alive.pop() if len(teams_alive) == 1 else rnd.choice([2, 3])
+        elim = len(teams_alive) == 1
+        winner = teams_alive.pop() if elim else rnd.choice([2, 3])
+        # Grund wie in echten Demos (Text), ohne zusätzlichen Zufall, damit die übrigen Testdaten gleich bleiben
+        reason = ("ct_killed" if winner == 2 else "t_killed") if elim else ("bomb_exploded" if winner == 2 else "target_saved")
         score[winner] += 1
         end = t + 200
         if rnd.random() < 0.5:
             bx, by = point(rnd, HOT)
             ev["bomb_planted"].append({"tick": tick + 2600, "user_steamid": rnd.choice(list(players)), "user_X": bx, "user_Y": by, "user_Z": 0, "site": 1})
             ev["bomb_exploded" if rnd.random() < .5 else "bomb_defused"].append({"tick": tick + 2600 + 2560, "user_steamid": None})
-        ev["round_end"].append({"tick": end, "winner": "CT" if winner == 3 else "T"})
+        ev["round_end"].append({"tick": end, "winner": "CT" if winner == 3 else "T", "reason": reason})
         # Wie in echten CS2-Demos: round_officially_ended kommt doppelt mit gleichem Tick
         ev["round_officially_ended"] += [{"tick": end + 448}, {"tick": end + 448}]
         tick = end + 448; r += 1

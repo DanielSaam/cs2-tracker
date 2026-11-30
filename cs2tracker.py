@@ -600,6 +600,19 @@ def sid(v) -> str:
     return s[:-2] if s.endswith(".0") else s
 
 
+# Rundenausgang: echte Demos liefern round_end.reason als Text, ältere Parser als Zahl (Valves RoundEndReason)
+OUTCOMES = {"bomb_exploded": "explode", "bomb_defused": "defuse", "t_killed": "elim", "ct_killed": "elim",
+            "target_saved": "time", "time_ran_out": "time", "1": "explode", "7": "defuse", "8": "elim", "9": "elim", "12": "time"}
+
+
+def round_outcome(v) -> str:
+    """explode / defuse / elim / time, sonst "" (z. B. Aufgabe, Unentschieden)."""
+    if v is None:
+        return ""
+    s = str(int(v)) if isinstance(v, (int, float)) and not isinstance(v, bool) else str(v).strip().lower()
+    return OUTCOMES.get(s, "")
+
+
 def norm_team(v) -> int:
     mapping = {"T": 2, "TERRORIST": 2, "CT": 3, "2": 2, "3": 3}
     if isinstance(v, str):
@@ -902,7 +915,7 @@ def ensure_levels(map_name: str) -> None:
 LEVELS = {"de_nuke": -495, "de_vertigo": 11700, "de_train": -50}
 WALK_CELL = 24            # Rastergröße (Units) für den Map-Grundriss
 WALK_EVERY = 64           # jede wievielte Tick-Position (1 s) für den Grundriss gesammelt wird
-DATA_VERSION = 20  # erhöhen, wenn neue Stats dazukommen -> alte Einträge werden neu ausgewertet
+DATA_VERSION = 21  # erhöhen, wenn neue Stats dazukommen -> alte Einträge werden neu ausgewertet
 MOVING_SPEED = 100        # ab dieser Geschwindigkeit (Units/s) gilt ein Schuss als "in Bewegung"
 FIRST_SHOT_GAP = 32       # Ticks Pause (0,5 s), nach denen ein Schuss als "erster Schuss" zählt
 HIT_WINDOW = 2            # Ticks zwischen Schuss und Treffer-Event
@@ -2253,10 +2266,13 @@ def analyze_demo(path: Path, me: str) -> dict | None:
         econ, buys = econ_stats(parser, me, n_rounds, round_of, my_team, won,
                                 kills_per_round, died_round, dmg_round)
 
+        # Rundenausgang aus round_end.reason und ob die Bombe gelegt wurde (für den Runden-Zeitstrahl)
+        planted = {round_of(int(e["tick"])) for e in ev(parser, "bomb_planted")}
         rounds_detail = [{
             "w": won[r], "s": "CT" if my_team[r] == 3 else "T" if my_team[r] == 2 else "?",
             "k": kills_per_round[r], "d": died_round[r], "dmg": dmg_round[r],
             "e": entry_round[r], "c": clutch_round[r],
+            "o": round_outcome(round_ends[r][1].get("reason")), "pl": r in planted,
             **({"b": buys[r]["b"], "eq": buys[r]["eq"]} if buys[r] else {}),
         } for r in range(n_rounds)]
 

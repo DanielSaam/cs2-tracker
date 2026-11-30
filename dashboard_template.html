@@ -119,12 +119,37 @@
   .modal .top{display:flex;justify-content:space-between;align-items:center;gap:12px}
   .modal h2{margin:0;font:600 20px var(--hud);letter-spacing:1px}
   .close{background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:3px;padding:6px 12px;cursor:pointer;font:inherit}
-  .strip{display:flex;flex-wrap:wrap;gap:4px}
-  .rd{width:34px;border-radius:6px;padding:4px 0 3px;text-align:center;font-size:11px;line-height:1.25;background:var(--panel2);border-bottom:3px solid var(--bad)}
+  /* Runden-Zeitstrahl: Hintergrund in Seitenfarbe (--sc), unten Ergebnis, oben Icons für Ausgang und Highlights */
+  .strip{display:flex;flex-wrap:wrap;gap:4px;align-items:flex-end}
+  .rd{width:40px;padding:3px 0 3px;text-align:center;font-size:11px;line-height:1.25;font-family:var(--hud);
+    background:linear-gradient(180deg,color-mix(in srgb,var(--sc) 18%,var(--panel2)),var(--panel2));
+    border-top:2px solid color-mix(in srgb,var(--sc) 70%,transparent);border-bottom:3px solid var(--bad)}
   .rd.w{border-bottom-color:var(--good)}
   .rd .no{color:var(--muted);font-size:10px}
-  .rd .kk{font-weight:700;font-size:13px}
-  .rd.half{margin-left:10px}
+  .rd .kk{font-weight:700;font-size:15px}
+  .rd .ri{display:flex;justify-content:center;gap:1px;height:14px;margin-top:1px}
+  .rd .ri .ico{width:13px;height:13px;stroke-width:2}
+  .rd.rhl{box-shadow:0 0 0 1px var(--k) inset,0 0 10px -2px var(--k)}
+  .rd.half{margin-left:14px;position:relative}
+  .rd.half::before{content:"";position:absolute;left:-9px;top:-4px;bottom:-4px;border-left:1px dashed var(--muted);opacity:.5}
+  .rlegend{display:flex;flex-wrap:wrap;gap:6px 14px;margin-top:10px;font-size:11px;color:var(--muted)}
+  .rlegend .ico{width:13px;height:13px;margin-right:3px}
+  /* Kopf des Match-Fensters: Map-Radar und Map-Farbe, großes Ergebnis, Hälften in T-/CT-Farben */
+  .mhead{position:relative;overflow:hidden;margin:-20px -20px 0;padding:22px 20px 18px;border-bottom:1px solid var(--line);
+    background:linear-gradient(100deg,color-mix(in srgb,var(--mc) 24%,var(--panel)),var(--panel) 62%)}
+  .mhead .rad{position:absolute;right:-40px;top:50%;width:440px;height:440px;transform:translateY(-50%) rotate(-6deg);
+    background:center/contain no-repeat;opacity:.22;filter:grayscale(1) sepia(1) hue-rotate(185deg) saturate(2);pointer-events:none;
+    -webkit-mask-image:linear-gradient(90deg,transparent 5%,#000 60%);mask-image:linear-gradient(90deg,transparent 5%,#000 60%)}
+  .mhead .row{position:relative;display:flex;flex-wrap:wrap;align-items:flex-end;gap:10px 28px}
+  .mhead .mn{font:700 36px/1 var(--hud);letter-spacing:4px;text-transform:uppercase;color:var(--mc)}
+  .mhead .score{font:700 56px/0.9 var(--hud);font-variant-numeric:tabular-nums;letter-spacing:1px}
+  .mhead .score .sep{color:var(--muted);margin:0 6px;font-weight:400}
+  .mhead .score small{display:block;font:500 10px var(--hud);letter-spacing:1.5px;color:var(--muted);text-transform:uppercase;margin-top:6px}
+  .mhead .halves{display:flex;gap:8px;font:600 14px var(--hud);letter-spacing:.5px}
+  .mhead .halves span{padding:3px 9px;border:1px solid color-mix(in srgb,var(--sc) 50%,transparent);
+    background:color-mix(in srgb,var(--sc) 14%,transparent);color:var(--sc)}
+  .mhead .meta{position:relative;margin-top:12px;display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center}
+  .mhead .close{position:absolute;right:16px;top:16px;z-index:1}
   .tag{display:inline-block;font-size:10px;padding:0 5px;border-radius:2px;background:#262b33;color:#a9a597;border:1px solid #323844}
   .split{display:grid;grid-template-columns:1fr 1fr;gap:16px}
   .split>*{min-width:0;overflow-x:auto}   /* breite Tabellen scrollen in ihrer Spalte statt die Seite zu verbreitern */
@@ -278,6 +303,39 @@
   .tro.on:hover{box-shadow:0 0 0 1px var(--tc) inset}
   .tbar{display:block;height:4px;background:rgba(255,255,255,.07);margin:5px 0 2px}
   .tbar i{display:block;height:100%;background:var(--tc);opacity:.6}
+  /* Spieler-Profil im Kopf (über alle Matches) */
+  .profile{display:flex;flex-wrap:wrap;gap:6px;margin-top:9px}
+  .pchip{display:inline-flex;align-items:center;gap:6px;font:500 12px var(--hud);letter-spacing:.4px;padding:3px 9px;
+    border:1px solid color-mix(in srgb,var(--pc) 45%,transparent);background:color-mix(in srgb,var(--pc) 12%,rgba(14,16,19,.6))}
+  .pchip small{color:var(--muted);font-size:11px}
+  .pchip .ico{color:var(--pc);width:14px;height:14px}
+  .pchip.style{color:var(--pc);text-transform:uppercase;letter-spacing:1.3px;font-weight:600}
+  /* Bewegung: dezent, beim Filterwechsel/Laden und Reiterwechsel; abschaltbar über die Systemeinstellung */
+  .tile,.mapc,.rec,.tro,.form .fm,.card{transition:transform .18s ease,border-color .18s ease,background-color .18s ease}
+  .tile:hover,.mapc:hover,.rec:hover,.tro.on:hover{transform:translateY(-2px)}
+  .tile:hover{border-color:color-mix(in srgb,var(--ic,var(--accent)) 55%,var(--line))}
+  .tile:hover>.ico.big{opacity:.32;transition:opacity .2s}
+  .form .fm:hover{transform:translateY(-2px)}
+  .tab.enter{animation:tabIn .28s ease-out}
+  @keyframes tabIn{from{opacity:0;transform:translateY(8px)}}
+  .tiles.enter .tile,.form.enter .fm{animation:popIn .35s ease-out both}
+  .tiles.enter .tile:nth-child(2),.form.enter .fm:nth-child(3){animation-delay:.03s}
+  .tiles.enter .tile:nth-child(3),.form.enter .fm:nth-child(4){animation-delay:.06s}
+  .tiles.enter .tile:nth-child(4),.form.enter .fm:nth-child(5){animation-delay:.09s}
+  .tiles.enter .tile:nth-child(5),.form.enter .fm:nth-child(6){animation-delay:.12s}
+  .tiles.enter .tile:nth-child(6),.form.enter .fm:nth-child(7){animation-delay:.15s}
+  .tiles.enter .tile:nth-child(7),.form.enter .fm:nth-child(8){animation-delay:.18s}
+  .tiles.enter .tile:nth-child(8),.form.enter .fm:nth-child(9){animation-delay:.21s}
+  .tiles.enter .tile:nth-child(9),.form.enter .fm:nth-child(10){animation-delay:.24s}
+  .form.enter .fm:nth-child(11){animation-delay:.27s}
+  @keyframes popIn{from{opacity:0;transform:translateY(10px) scale(.97)}}
+  .overlay.open{animation:fadeIn .2s ease-out}
+  .overlay.open .modal{animation:modalIn .25s ease-out}
+  @keyframes fadeIn{from{opacity:0}}
+  @keyframes modalIn{from{opacity:0;transform:translateY(16px) scale(.985)}}
+  .toast{animation:toastIn .3s ease-out}
+  @keyframes toastIn{from{opacity:0;transform:translate(-50%,12px)}}
+  @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
   /* Mini-Verlauf (letzte 10 Matches) unten in den Kacheln */
   .spark{display:block;width:100%;height:22px;margin-top:4px;overflow:visible}
   .spark polyline{fill:none;stroke:var(--ic);stroke-width:1.6;vector-effect:non-scaling-stroke;stroke-linejoin:round}
@@ -318,6 +376,7 @@
   <div>
     <h1>CS2 <span>Tracker</span> <span id="pname" style="color:var(--text);font-weight:400"></span></h1>
     <div class="sub" id="meta"></div>
+    <div class="profile" id="profile"></div>
   </div>
   <div class="live" id="live" hidden>
     <span class="dot" id="liveDot"></span><span id="liveMsg">Verbinde mit dem Tracker …</span>
@@ -755,6 +814,9 @@ const ICONS = {
   knife: `<path d="M4 20l6.5-6.5M10.5 13.5L20 3c.5 3-1 7.5-5 10.5l-2 .5z"/>`,
   jump: `<path d="M12 18V5M6.5 10.5L12 5l5.5 5.5M5 21h14"/>`,
   lock: `<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>`,
+  bomb: `<rect x="3" y="8" width="18" height="11" rx="1.5"/><path d="M7 8V5.5h5V8M14 12.5h4M14 15.5h4"/><circle class="f" cx="8.5" cy="14" r="1.6"/>`,
+  defuse: `<circle cx="6" cy="18" r="2.6"/><circle cx="18" cy="18" r="2.6"/><path d="M7.9 16.1L18.5 4M16.1 16.1L5.5 4"/>`,
+  clock: `<circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3.2 2"/>`,
 };
 const ico = (k, cls = "") => ICONS[k] ? `<svg class="ico ${cls}" viewBox="0 0 24 24" aria-hidden="true">${ICONS[k]}</svg>` : "";
 // Icon vor Kartentiteln: erstes passendes Stichwort gewinnt
@@ -905,6 +967,76 @@ function weekBlock() {
   </section>`;
 }
 function weekGo(ws) { weekSel = ws; const box = $("#weekBox"); if (box) box.outerHTML = weekBlock(); }
+
+// ---------------- Spieler-Profil im Kopf: über alle Matches. Die Spielstil-Schwellen sind reine Anzeige-Regeln
+// (keine METRICS-Kennzahl), deshalb stehen sie hier.
+const STYLE_RULES = [
+  // [Name, Farbe, Bedingung, Erklärung]
+  ["Entry-Spieler", "#ff9640", p => p.openPerRound >= 0.25, p => `${fmt(p.openPerRound * 100, 0)} Opening-Duelle pro 100 Runden (üblich ~20)`],
+  ["AWPer", "#5ec8ff", p => p.awpShare >= 0.25, p => `${pct(p.awpShare)} deiner Kills mit der AWP`],
+  ["Lurker", "#a08cff", p => p.aloneShare >= 0.45 && p.openPerRound < 0.25, p => `${pct(p.aloneShare)} deiner Tode allein (über ${ALONE_M} m vom Team)`],
+  ["Clutch-Spieler", "#b98cff", p => p.clA >= 5 && p.clW / p.clA >= 0.3, p => `${p.clW} von ${p.clA} Clutches gewonnen`],
+  ["Support", "#3fd0b0", p => p.faPerMatch >= 1 || p.udr >= 8, p => `${fmt(p.faPerMatch, 1)} Flash-Assists pro Match, ${fmt(p.udr, 1)} Utility-Schaden pro Runde`],
+  ["Headhunter", "#ff5fa2", p => p.hs >= 0.55, p => `${pct(p.hs)} Headshots`],
+  ["Rifler", "#e8b23a", p => p.rifleShare >= 0.5, p => `${pct(p.rifleShare)} deiner Kills mit Gewehren`],
+];
+const RIFLES = ["ak47", "m4a1", "m4a1_silencer", "famas", "galilar", "aug", "sg556"];
+function profileHtml() {
+  const ms = DATA.matches;
+  if (!ms.length) return "";
+  const a = agg(ms), w = {};
+  ms.forEach(m => Object.entries(m.weapons || {}).forEach(([k, v]) => w[k] = (w[k] || 0) + v));
+  const wk = Object.values(w).reduce((x, y) => x + y, 0) || 1;
+  const fav = Object.entries(w).sort((x, y) => y[1] - x[1])[0];
+  const byMap = {};
+  ms.forEach(m => (byMap[m.map] ||= []).push(m));
+  const most = Object.entries(byMap).sort((x, y) => y[1].length - x[1].length)[0];
+  const best = Object.entries(byMap).filter(([, v]) => v.length >= 2)
+    .map(([k, v]) => [k, v.filter(m => m.result === "W").length / v.length, v.length]).sort((x, y) => y[1] - x[1] || y[2] - x[2])[0];
+  const tW = a.t.r ? a.t.w / a.t.r : NaN, ctW = a.ct.r ? a.ct.w / a.ct.r : NaN;
+  const p = {
+    openPerRound: a.rounds ? (a.entryK + a.entryD) / a.rounds : 0, awpShare: (w.awp || 0) / wk,
+    aloneShare: a.dctx.known >= 10 ? a.dctx.alone / a.dctx.known : 0, clA: a.clA, clW: a.clW,
+    faPerMatch: a.fa / ms.length, udr: a.udr || 0, hs: a.kills >= 30 ? a.hs : 0,
+    rifleShare: RIFLES.reduce((s, k) => s + (w[k] || 0), 0) / wk,
+  };
+  const styles = a.rounds >= 100 ? STYLE_RULES.filter(([, , f]) => f(p)).slice(0, 2) : [];
+  const chip = (c, icon, label, val, tip) => `<span class="pchip" style="--pc:${c}" title="${esc(tip)}">${ico(icon)}<small>${label}</small>${val}</span>`;
+  return [
+    ...styles.map(([n, c, , why]) => `<span class="pchip style" style="--pc:${c}" title="Spielstil aus deinen Daten: ${esc(why(p))}">${ico("bolt")}${n}</span>`),
+    fav ? chip("#ff6b5a", "gun", "Waffe", esc(wName(fav[0])), `${fav[1]} Kills (${pct(fav[1] / wk)})`) : "",
+    most ? chip(mapColor(most[0]), "map", "Meistgespielt", esc(mapName(most[0])), `${most[1].length} Matches`) : "",
+    best ? chip(mapColor(best[0]), "trophy", "Beste Map", esc(mapName(best[0])), `${pct(best[1])} Siege in ${best[2]} Matches`) : "",
+    isFinite(tW) && isFinite(ctW) ? chip(tW >= ctW ? "var(--t)" : "var(--ct)", "shield", "Stärkere Seite", tW >= ctW ? "T" : "CT",
+      `Runden gewonnen: T ${pct(tW)} · CT ${pct(ctW)}`) : "",
+  ].join("");
+}
+
+// ---------------- Bewegung: Zahlen hochzählen, Kacheln einblenden, Reiter einschieben (nicht bei jedem Neuzeichnen)
+let animNext = "data";   // "data" = nach Laden/Filterwechsel, "tab" = Reiterwechsel, null = ohne
+const noMotion = () => window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches;
+function countUp(el) {
+  if (el.children.length) return;   // z. B. CS-Rating-Abzeichen
+  const txt = el.textContent, mt = txt.match(/^([^\d-]*)(-?\d+(?:\.\d+)?)(.*)$/);
+  if (!mt) return;
+  const to = +mt[2], dec = (mt[2].split(".")[1] || "").length, t0 = performance.now(), dur = 650;
+  const step = now => {
+    const k = Math.min(1, (now - t0) / dur), e = 1 - Math.pow(1 - k, 3);
+    el.textContent = k < 1 ? mt[1] + (to * e).toFixed(dec) + mt[3] : txt;
+    if (k < 1) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+function playAnim(root) {
+  const kind = animNext;
+  animNext = null;
+  if (!kind || noMotion()) return;
+  const on = root.querySelector(".tab.on");
+  if (on) on.classList.add("enter");
+  if (kind !== "data") return;
+  root.querySelectorAll(".tiles, .form").forEach(x => x.classList.add("enter"));
+  root.querySelectorAll(":scope > .tiles .tile .val").forEach(countUp);
+}
 
 // ---------------- Trophäen und Rekorde: über alle Matches (unabhängig vom Filter), in zeitlicher Reihenfolge.
 // Eine Trophäe gehört dem ersten Match, in dem sie erreicht wurde.
@@ -1326,6 +1458,7 @@ function render() {
   document.querySelectorAll(".tabs button").forEach(b => b.onclick = () => {
     curTab = b.dataset.tab;
     history.replaceState(null, "", "#" + curTab);
+    animNext = "tab";
     render();
   });
   $("#metric").onchange = e => { chartMetric = e.target.value; drawTrend(ms); };
@@ -1336,10 +1469,12 @@ function render() {
   document.querySelectorAll(".mapc").forEach(el => el.onclick = () => {
     const f = $("#fMap");
     f.value = f.value === el.dataset.map ? "" : el.dataset.map;
+    animNext = "data";
     render();
   });
   decorateTitles(app);
   setBgArt(ms);
+  playAnim(app);
   setupHeatmap(ms);
   setupNades(ms);
   setupSpray(ms);
@@ -1395,9 +1530,19 @@ function openMatch(file) {
   const m = DATA.matches.find(x => x.file === file);
   if (!m) return;
   const box = $("#overlay");
-  const head = `<div class="top"><div><h2><span class="mname" style="--mc:${mapColor(m.map)};font-size:20px">${mapName(m.map)}</span> <span class="${m.result}">${m.rounds_won}:${m.rounds_lost}</span>${modePill(m)}</h2>
-      <div class="sub">${showDate(m)} · ${esc(m.file)}</div>
-      ${m.cs ? `<div style="margin-top:8px">${csFlow(m.cs)}</div>` : ""}</div><button class="close" id="close">Schließen ✕</button></div>`;
+  // Kopf: Radar und Farbe der Map, großes Ergebnis, Runden pro Seite (T gold, CT blau)
+  const rd = m.rounds_detail || [];
+  const sideRes = s => { const x = rd.filter(r => r.s === s); return x.length ? [x.filter(r => r.w).length, x.filter(r => !r.w).length] : null; };
+  const sides = [...new Set(rd.map(r => r.s))].filter(s => s === "T" || s === "CT").map(s => [s, sideRes(s)]);
+  const resCol = m.result === "W" ? "var(--good)" : m.result === "L" ? "var(--bad)" : "var(--muted)";
+  const head = `<div class="mhead" style="--mc:${mapColor(m.map)}">
+      ${radarSrc(m.map) ? `<div class="rad" style="background-image:url('${radarSrc(m.map)}')"></div>` : ""}
+      <button class="close" id="close">Schließen ✕</button>
+      <div class="row"><div><div class="mn">${mapName(m.map)}</div><div class="sub" style="margin-top:6px">${showDate(m)}</div></div>
+        <div class="score"><span style="color:${resCol}">${m.rounds_won}</span><span class="sep">:</span><span>${m.rounds_lost}</span>
+          <small>${m.result === "W" ? "Sieg" : m.result === "L" ? "Niederlage" : "Unentschieden"}</small></div>
+        ${sides.length ? `<div class="halves">${sides.map(([s, v]) => `<span style="--sc:var(--${s.toLowerCase()})" title="Runden auf der ${s}-Seite: gewonnen / verloren">${s} ${v[0]}:${v[1]}</span>`).join("")}</div>` : ""}</div>
+      <div class="meta">${modePill(m)}${m.cs ? csFlow(m.cs) : ""}<span class="sub">${esc(m.file)}</span></div></div>`;
   const mine = `<div class="tiles">
       ${tile("Rating", fmt(m.rating), null)}${tile("K / D / A", `${m.kills} / ${m.deaths} / ${m.assists}`, null)}
       ${tile("ADR", fmt(m.damage / m.rounds, 0), null)}${tile("HS %", pct(m.kills ? m.hs / m.kills : NaN), null)}
@@ -1415,15 +1560,38 @@ function openMatch(file) {
       und die Demo nicht mehr vorhanden ist.</div>`;
   } else {
     const half = m.rounds_detail.findIndex((r, i) => i > 0 && r.s !== m.rounds_detail[i - 1].s);
-    const strip = m.rounds_detail.map((r, i) => `<div class="rd ${r.w ? "w" : ""} ${i === half ? "half" : ""} ${m.replay ? "click" : ""}" data-r="${i}"
-        title="Runde ${i + 1} (${r.s}) · ${r.w ? "gewonnen" : "verloren"} · ${r.k} Kills · ${r.dmg} Schaden${r.d ? " · gestorben" : ""}${r.e === 1 ? " · Opening-Kill" : r.e === -1 ? " · Opening-Tod" : ""}${r.c ? " · Clutch " + r.c : ""}${r.b ? ` · ${BUY_KINDS.find(x => x[0] === r.b)[1]} ($${r.eq[0]} gegen $${r.eq[1]})` : ""}">
-        <div class="no">${i + 1}</div><div class="kk">${r.k || "·"}</div><div>${r.d ? "✝" : "♥"}</div>
-        ${r.c ? `<span class="tag">${r.c}</span>` : r.e ? `<span class="tag">${r.e > 0 ? "OK" : "OT"}</span>` : ""}</div>`).join("");
+    // Bestes Highlight pro Runde (Farbe nach Art wie in der Highlight-Liste)
+    const hlBy = {};
+    (m.highlights || []).forEach(h => { if (!hlBy[h.r] || h.score > hlBy[h.r].score) hlBy[h.r] = h; });
+    const hlKind = h => /\bACE\b/.test(h.title) ? ["ace", "#ffd24a"] : /\b4K\b/.test(h.title) ? ["k4", "#f0803c"]
+      : h.title.includes("Clutch") ? ["clutch", "#b98cff"] : /\b3K\b/.test(h.title) ? ["k3", "#6f9be0"] : ["", "#ff5fa2"];
+    const OUT = { explode: ["bomb", "#ff6b5a", "Bombe explodiert"], defuse: ["defuse", "#6f9be0", "Bombe entschärft"],
+      time: ["clock", "#8f8c82", "Zeit abgelaufen"] };
+    const strip = m.rounds_detail.map((r, i) => {
+      const h = hlBy[i], hk = h ? hlKind(h) : null, o = OUT[r.o];
+      const icons = [o ? `<span style="color:${o[1]}">${ico(o[0])}</span>` : "",
+        r.pl && r.o !== "explode" && r.o !== "defuse" ? `<span style="color:#e0a53a" title="Bombe gelegt">${ico("bomb")}</span>` : "",
+        h ? `<span style="color:${hk[1]}">${ico("star")}</span>` : ""].join("");
+      const tip = [`Runde ${i + 1} (${r.s})`, r.w ? "gewonnen" : "verloren",
+        r.o === "elim" ? (r.w ? "Gegner ausgeschaltet" : "dein Team ausgeschaltet") : o ? o[2] : "", r.pl ? "Bombe gelegt" : "",
+        `${r.k} Kills`, `${r.dmg} Schaden`, r.d ? "gestorben" : "überlebt", r.e === 1 ? "Opening-Kill" : r.e === -1 ? "Opening-Tod" : "",
+        r.c ? "Clutch " + r.c : "", h ? `Highlight: ${h.title} (${h.score} Pkt.)` : "",
+        r.b ? `${BUY_KINDS.find(x => x[0] === r.b)[1]} ($${r.eq[0]} gegen $${r.eq[1]})` : ""].filter(Boolean).join(" · ");
+      return `<div class="rd ${r.w ? "w" : ""} ${i === half ? "half" : ""} ${m.replay ? "click" : ""} ${h ? "rhl" : ""}" data-r="${i}"
+        style="--sc:var(--${r.s === "T" ? "t" : r.s === "CT" ? "ct" : "muted"})${h ? ";--k:" + hk[1] : ""}" title="${esc(tip)}">
+        <div class="no">${i + 1}${r.b === "pistol" ? " P" : ""}</div><div class="kk">${r.k || "·"}</div><div>${r.d ? "✝" : "♥"}</div>
+        <div class="ri">${icons}</div>
+        ${r.c ? `<span class="tag">${r.c}</span>` : r.e ? `<span class="tag">${r.e > 0 ? "OK" : "OT"}</span>` : ""}</div>`;
+    }).join("");
+    const legend = `<div class="rlegend"><span><b style="color:var(--t)">T</b> / <b style="color:var(--ct)">CT</b> = deine Seite (Farbe oben)</span>
+      <span><span style="color:#ff6b5a">${ico("bomb")}</span>explodiert</span><span><span style="color:#6f9be0">${ico("defuse")}</span>entschärft</span>
+      <span><span style="color:#e0a53a">${ico("bomb")}</span>gelegt</span><span>${ico("clock")}Zeit abgelaufen</span>
+      <span><span style="color:#ffd24a">${ico("star")}</span>Highlight</span><span>P = Pistolenrunde</span></div>`;
     const sbTable = (title, list) => `<div><h2>${title}</h2><table><thead><tr><th>Spieler</th><th>K</th><th>D</th><th>A</th><th>ADR</th><th>HS %</th><th>Rating</th><th>CS Rating</th></tr></thead><tbody>
       ${list.map(p => `<tr class="${p.id === DATA.steamid ? "me" : ""}"><td>${esc(p.name)}</td><td>${p.k}</td><td>${p.d}</td><td>${p.a}</td>
         <td>${fmt(p.adr, 0)}</td><td>${pct(p.k ? p.hs / p.k : NaN)}</td><td>${fmt(p.rating)}</td><td>${rankCell(p.cs)}</td></tr>`).join("")}</tbody></table></div>`;
     body = `<div class="card"><h2>Runden <span class="sub">Zahl = deine Kills · ♥ überlebt · ✝ gestorben · OK/OT = Opening-Kill/-Tod${m.replay ? " · Klick auf eine Runde startet das Replay" : ""}</span>
-        ${m.replay ? `<button class="btn" id="rpOpen">▶ 2D-Replay</button>` : ""}</h2><div class="strip">${strip}</div></div>
+        ${m.replay ? `<button class="btn" id="rpOpen">▶ 2D-Replay</button>` : ""}</h2><div class="strip">${strip}</div>${legend}</div>
       ${m.highlights && m.highlights.length ? `<div class="card"><h2>Highlights in diesem Match</h2>${m.highlights.map(h => hlRow(m, h, false)).join("")}</div>` : ""}
       <div class="card split">${sbTable("Dein Team", m.scoreboard.filter(p => p.mate))}${sbTable("Gegner", m.scoreboard.filter(p => !p.mate))}</div>`;
   }
@@ -2994,6 +3162,8 @@ function show() {
     return;
   }
   $("#pname").textContent = DATA.player ? "· " + DATA.player : "";
+  $("#profile").innerHTML = profileHtml();
+  animNext = "data";
   $("#meta").textContent = `${DATA.matches.length} Matches · Stand ${DATA.generated.replace("T", " ")} · SteamID ${DATA.steamid}`;
   const keep = (sel, html) => { const v = sel.value; sel.innerHTML = html; if ([...sel.options].some(o => o.value === v)) sel.value = v; };
   const maps = [...new Set(DATA.matches.map(m => m.map))].sort();
@@ -3007,7 +3177,8 @@ function show() {
 
 function init() {
   $("h1").insertAdjacentHTML("afterbegin", ico("aim"));
-  $("#fMap").onchange = render; $("#fLast").onchange = render; $("#fMode").onchange = render;
+  const refilter = () => { animNext = "data"; render(); };
+  $("#fMap").onchange = refilter; $("#fLast").onchange = refilter; $("#fMode").onchange = refilter;
   window.onresize = () => { if (DATA && DATA.matches.length) render(); };
   $("#overlay").onclick = e => { if (e.target.id === "overlay") closeMatch(); };
   document.addEventListener("keydown", e => { if (e.key === "Escape") closeMatch(); });

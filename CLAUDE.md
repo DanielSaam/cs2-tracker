@@ -92,6 +92,12 @@ Der Tracker soll auch unter Linux laufen: keine Windows-only-APIs ohne `sys.plat
   Wert (Rating 1,50 = `fmt`). Clutches und Spezial-Kills aus den Highlights (Titel „Clutch 1vN“, Tags). Live:
   `trophyState()` vor/nach `liveLoad()`, `trophyNews()` → Hinweis. Geprüft 30.11.2026 mit 10 echten Matches: alle
   freigeschalteten Trophäen und Rekorde mit Python aus der DB nachgerechnet, gleiche Matches.
+  Match-Fenster: Kopf `.mhead` (Radar, Map-Farbe, großes Ergebnis, Runden pro Seite T/CT), Runden-Zeitstrahl mit
+  Seitenfarbe, Icons für Ausgang (`o`) und gelegte Bombe (`pl`), Highlight-Runden leuchten (Klasse `rhl`, nicht `hl` –
+  die gehört der Highlight-Liste). Spieler-Profil im Kopf (`profileHtml()`, über alle Matches): Lieblingswaffe,
+  meistgespielte/beste Map, stärkere Seite, Spielstil aus `STYLE_RULES` (Anzeige-Regeln, erst ab 100 Runden).
+  Bewegung: `animNext` ("data" bei Laden/Filter, "tab" bei Reiterwechsel, sonst keine), `playAnim()` (Hochzählen per
+  `countUp()`, Kacheln/Form einblenden, Reiter einschieben), Hover-Anheben; alles aus bei `prefers-reduced-motion`.
 - `start.bat` – legt `.venv` über den `py`-Starter an, installiert `demoparser2`, startet den Tracker.
   `start.sh` macht dasselbe unter Linux (`.venv-linux`, falls schon eine Windows-`.venv` im Ordner liegt).
   `.gitattributes` erzwingt LF für `.sh` und CRLF für `.bat`; `.sh` sind in Git ausführbar (`git update-index --chmod=+x`).
@@ -160,6 +166,11 @@ Eigenheiten echter Demos:
   tiefer (Rückstoß), deshalb nie mit allen Headshots kalibrieren. Rund 20 % der Kills haben keinen Sichtkontakt
   davor (Smoke, Wallbang, nur teilweise sichtbar, Markierung erst im Kill-Tick) – das ist so gewollt.
   Abfrage alle 2 Ticks im Rundenfenster dauert ~2 s pro Match (Attrappe deutlich langsamer).
+- Rundenausgang (`round_outcome()`, Felder `o` und `pl` in `rounds_detail`, ab Datenversion 21): `round_end.reason`
+  kommt in echten Demos als Text: `bomb_exploded`, `bomb_defused`, `t_killed`, `ct_killed`, `time_ran_out`
+  (`target_saved` und Zahlencodes als Rückfall) → explode/defuse/elim/time. `pl` = `bomb_planted` in der Runde.
+  Geprüft 30.11.2026 mit 10 echten Demos: alle 211 Runden (176 elim, 27 defuse, 7 explode, 1 time) und alle
+  gelegten Bomben stimmen mit den Events überein, Runden pro Seite = `t_won`/`ct_won`.
 - Für spätere Features sind auch die Tick-Props `balance`, `armor_value` und `is_alive` vorhanden.
   Die Tick-Prop `velocity_X` ist unbrauchbar (riesige Werte, oft leer).
 - CS Rating: Event `rank_update` am Matchende, ein Eintrag pro Spieler (`rank_old`, `rank_new`, `rank_change`,
