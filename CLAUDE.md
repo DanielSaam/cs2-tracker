@@ -86,6 +86,12 @@ Der Tracker soll auch unter Linux laufen: keine Windows-only-APIs ohne `sys.plat
   (`csNextTier()`, Rekord über alle Matches), Verlauf mit Stufen-Bändern bei „CS Rating“. Map-Farben in `MAP_COLORS`
   (`mapColor()`, unbekannte Maps aus dem Namen), Match-Zeilen mit Ergebnis-Streifen und Mini-Radar (`mapThumb()`),
   Maps als Kacheln (`mapCard()`, Klick setzt/löscht den Map-Filter).
+  Reiter „Trophäen“ (nur Dashboard, über alle Matches, unabhängig vom Filter): `TROPHIES` (Gruppen `TROPHY_GROUPS`,
+  `f(m)` = in einem Match erreicht, `sum`+`goal` = Summe, `streak` = Siege am Stück) und `RECORDS`, `trophyScan()`
+  geht die Matches zeitlich durch (Trophäe gehört dem ersten Match). Schwellen vergleichen den angezeigten, gerundeten
+  Wert (Rating 1,50 = `fmt`). Clutches und Spezial-Kills aus den Highlights (Titel „Clutch 1vN“, Tags). Live:
+  `trophyState()` vor/nach `liveLoad()`, `trophyNews()` → Hinweis. Geprüft 30.11.2026 mit 10 echten Matches: alle
+  freigeschalteten Trophäen und Rekorde mit Python aus der DB nachgerechnet, gleiche Matches.
 - `start.bat` – legt `.venv` über den `py`-Starter an, installiert `demoparser2`, startet den Tracker.
   `start.sh` macht dasselbe unter Linux (`.venv-linux`, falls schon eine Windows-`.venv` im Ordner liegt).
   `.gitattributes` erzwingt LF für `.sh` und CRLF für `.bat`; `.sh` sind in Git ausführbar (`git update-index --chmod=+x`).

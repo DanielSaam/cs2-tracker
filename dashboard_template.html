@@ -80,7 +80,7 @@
   .card>h2 .ht{display:inline-flex;align-items:center;gap:7px} .card>h2 .ht .ico{color:var(--sec)}
   :root{--sec:var(--accent)}
   [data-tab=overview]{--sec:#e8b23a} [data-tab=aim]{--sec:#ff6b5a} [data-tab=duels]{--sec:#ff9640} [data-tab=utility]{--sec:#3fd0b0}
-  [data-tab=nades]{--sec:#8ad04a} [data-tab=heatmap]{--sec:#ff5fa2} [data-tab=spray]{--sec:#5ec8ff} [data-tab=matches]{--sec:#a08cff}
+  [data-tab=nades]{--sec:#8ad04a} [data-tab=heatmap]{--sec:#ff5fa2} [data-tab=spray]{--sec:#5ec8ff} [data-tab=matches]{--sec:#a08cff} [data-tab=trophies]{--sec:#f7d354}
   .card h2 select,.card h2 .mini,.card h2 .sub,.card h2 label{font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;letter-spacing:0;text-transform:none}
   .card h2 select{padding:4px 8px;font-size:12px}
   canvas{width:100%;display:block}
@@ -255,6 +255,29 @@
   .gsug{background:var(--panel2);border:1px dashed var(--accent);border-radius:10px;padding:10px 12px;margin:8px 0;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
   .legend{display:flex;gap:14px;font-size:12px;color:var(--muted);margin-top:6px}
   .legend i{display:inline-block;width:10px;height:3px;border-radius:2px;margin-right:5px;vertical-align:middle}
+  /* Trophäen und Rekorde */
+  .recs{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:10px}
+  .rec{position:relative;cursor:pointer;padding:12px 14px;border:1px solid var(--line);border-left:3px solid var(--ic);
+    background:linear-gradient(135deg,color-mix(in srgb,var(--ic) 14%,var(--panel2)),rgba(22,25,30,.92) 60%)}
+  .rec:hover{border-color:color-mix(in srgb,var(--ic) 60%,var(--line))}
+  .rec .lbl{font:500 12px var(--hud);letter-spacing:1.2px;text-transform:uppercase;color:var(--muted)}
+  .rec .lbl .ico{color:var(--ic);margin-right:5px;width:15px;height:15px}
+  .rec .val{font:600 28px/1.15 var(--hud);margin:4px 0 2px;color:var(--text)}
+  .rec>.ico.big{position:absolute;right:10px;top:12px;width:40px;height:40px;color:var(--ic);opacity:.16;stroke-width:1.4}
+  .tsum{height:8px;background:rgba(255,255,255,.07);margin:2px 0 6px}
+  .tsum i{display:block;height:100%;background:linear-gradient(90deg,#e8b23a,#ffd24a)}
+  .tgrp{margin:18px 0 8px;font:600 13px var(--hud);letter-spacing:1.3px;text-transform:uppercase;color:var(--tc)}
+  .tros{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:8px}
+  .tro{display:flex;gap:10px;align-items:flex-start;padding:9px 11px;border:1px dashed #343944;color:var(--muted);background:rgba(255,255,255,.015)}
+  .tro .ico{width:26px;height:26px;flex:none;opacity:.45}
+  .tro b{display:block;font:600 14px var(--hud);letter-spacing:.5px}
+  .tro span{display:block;font-size:11px;line-height:1.35}
+  .tro.on{cursor:pointer;border:1px solid color-mix(in srgb,var(--tc) 55%,transparent);color:var(--text);
+    background:linear-gradient(135deg,color-mix(in srgb,var(--tc) 20%,transparent),rgba(22,25,30,.85) 70%)}
+  .tro.on .ico{opacity:1;color:var(--tc)} .tro.on b{color:var(--tc)} .tro.on span{color:var(--muted)}
+  .tro.on:hover{box-shadow:0 0 0 1px var(--tc) inset}
+  .tbar{display:block;height:4px;background:rgba(255,255,255,.07);margin:5px 0 2px}
+  .tbar i{display:block;height:100%;background:var(--tc);opacity:.6}
   /* Mini-Verlauf (letzte 10 Matches) unten in den Kacheln */
   .spark{display:block;width:100%;height:22px;margin-top:4px;overflow:visible}
   .spark polyline{fill:none;stroke:var(--ic);stroke-width:1.6;vector-effect:non-scaling-stroke;stroke-linejoin:round}
@@ -697,7 +720,7 @@ const perMatch = {
 };
 
 const TABS = [["overview", "Übersicht"], ["aim", "Aim"], ["duels", "Duelle"], ["utility", "Utility & Wirtschaft"], ["nades", "Granaten"],
-  ["heatmap", "Heatmap"], ["spray", "Spray"], ["matches", "Matches & Mitspieler"]];
+  ["heatmap", "Heatmap"], ["spray", "Spray"], ["matches", "Matches & Mitspieler"], ["trophies", "Trophäen"]];
 
 // Eigene Icons (24er-Raster, Linien in currentColor, Klasse "f" = gefüllt)
 const ICONS = {
@@ -729,10 +752,14 @@ const ICONS = {
   coin: `<circle cx="12" cy="12" r="8.5"/><path d="M14.8 8.8c-.6-.9-1.6-1.3-2.8-1.3-1.7 0-2.8.9-2.8 2.2 0 3 5.8 1.6 5.8 4.6 0 1.3-1.2 2.2-3 2.2-1.3 0-2.4-.5-3-1.4M12 5.5v2M12 16.5v2"/>`,
   people: `<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c0-3.6 2.9-6 6.5-6s6.5 2.4 6.5 6"/><circle cx="17" cy="9" r="2.5"/><path d="M16.5 14.2c3 .3 5 2.3 5 5.3"/>`,
   film: `<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M10 9.5v5l4.5-2.5z"/>`,
+  knife: `<path d="M4 20l6.5-6.5M10.5 13.5L20 3c.5 3-1 7.5-5 10.5l-2 .5z"/>`,
+  jump: `<path d="M12 18V5M6.5 10.5L12 5l5.5 5.5M5 21h14"/>`,
+  lock: `<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>`,
 };
 const ico = (k, cls = "") => ICONS[k] ? `<svg class="ico ${cls}" viewBox="0 0 24 24" aria-hidden="true">${ICONS[k]}</svg>` : "";
 // Icon vor Kartentiteln: erstes passendes Stichwort gewinnt
-const H2_ICONS = [[/coach|gesamtbild/i, "coach"], [/woche/i, "calendar"], [/verlauf/i, "chart"], [/arbeiten|tipp/i, "bulb"],
+ICONS.trophies = ICONS.trophy;
+const H2_ICONS = [[/rekord|troph/i, "trophy"], [/coach|gesamtbild/i, "coach"], [/woche/i, "calendar"], [/verlauf/i, "chart"], [/arbeiten|tipp/i, "bulb"],
   [/highlight/i, "star"], [/^maps?\b|karte/i, "map"], [/waffe/i, "gun"], [/fadenkreuz|crosshair|aim/i, "aim"],
   [/flash/i, "flash"], [/granate|utility|smoke/i, "nades"], [/wirtschaft|eco|kauf/i, "coin"], [/stirbst|tod|tode/i, "skull"],
   [/duell|impact|opening|clutch/i, "duels"], [/seite/i, "shield"], [/spray|salve|rückstoß/i, "spray"],
@@ -878,6 +905,120 @@ function weekBlock() {
   </section>`;
 }
 function weekGo(ws) { weekSel = ws; const box = $("#weekBox"); if (box) box.outerHTML = weekBlock(); }
+
+// ---------------- Trophäen und Rekorde: über alle Matches (unabhängig vom Filter), in zeitlicher Reihenfolge.
+// Eine Trophäe gehört dem ersten Match, in dem sie erreicht wurde.
+const clutchMax = m => Math.max(0, ...(m.highlights || []).map(h => +((h.title.match(/Clutch 1v(\d)/) || [])[1] || 0)));
+const hasTag = (m, t) => (m.highlights || []).some(h => (h.tags || []).includes(t));
+const mAdr = m => m.rounds ? m.damage / m.rounds : 0;
+const TROPHY_GROUPS = [["multi", "Multikills und Clutches", "#ffd24a"], ["match", "Match-Leistung", "#ff9640"],
+  ["special", "Besondere Kills", "#ff5fa2"], ["series", "Serien und Meilensteine", "#3fd0b0"], ["rank", "CS Rating", "#b98cff"]];
+// g = Gruppe, k = Schlüssel, t = Name, d = Bedingung, ic = Icon; f(m) = in einem Match erreicht,
+// sum(m) + goal = Summe über alle Matches, streak = Siege am Stück
+const TROPHIES = [
+  { g: "multi", k: "k3", t: "Triple", d: "3 Kills in einer Runde", ic: "skull", f: m => (m.k3 || 0) + (m.k4 || 0) + (m.k5 || 0) > 0 },
+  { g: "multi", k: "k4", t: "Quadra", d: "4 Kills in einer Runde", ic: "skull", f: m => (m.k4 || 0) + (m.k5 || 0) > 0 },
+  { g: "multi", k: "ace", t: "Ace", d: "Das ganze Gegnerteam in einer Runde", ic: "skull", f: m => (m.k5 || 0) > 0 },
+  ...[2, 3, 4, 5].map(n => ({ g: "multi", k: "c" + n, t: `Clutch 1v${n}`, d: `1v${n} gewonnen`, ic: "shield", f: m => clutchMax(m) >= n })),
+  { g: "match", k: "kills30", t: "Kill-Maschine", d: "30 Kills in einem Match", ic: "skull", f: m => m.kills >= 30 },
+  { g: "match", k: "r15", t: "Topform", d: "Rating 1,50 in einem Match", ic: "star", f: m => +fmt(m.rating) >= 1.5 },
+  { g: "match", k: "r20", t: "Überragend", d: "Rating 2,00 in einem Match", ic: "star", f: m => +fmt(m.rating) >= 2 },
+  { g: "match", k: "adr100", t: "Schadensbringer", d: "ADR 100 in einem Match", ic: "burst", f: m => Math.round(mAdr(m)) >= 100 },
+  { g: "match", k: "adr150", t: "Abrissbirne", d: "ADR 150 in einem Match", ic: "burst", f: m => Math.round(mAdr(m)) >= 150 },
+  { g: "match", k: "hs70", t: "Kopfjäger", d: "70 % Headshots bei mindestens 10 Kills", ic: "head", f: m => m.kills >= 10 && Math.round(m.hs / m.kills * 100) >= 70 },
+  { g: "match", k: "entry5", t: "Türöffner", d: "5 Opening-Kills in einem Match", ic: "duels", f: m => (m.entry_kills || 0) >= 5 },
+  { g: "match", k: "fa3", t: "Flash-Meister", d: "3 Flash-Assists in einem Match", ic: "flash", f: m => (m.flash_assists || 0) >= 3 },
+  { g: "match", k: "rout", t: "Abfuhr", d: "Sieg mit 10 Runden Vorsprung", ic: "trophy", f: m => m.result === "W" && m.rounds_won - m.rounds_lost >= 10 },
+  ...[["Messer-Kill", "knife"], ["Zeus-Kill", "bolt"], ["Noscope", "aim"], ["Wallbang", "burst"], ["Durch Smoke", "smoke"],
+    ["Geblendet", "flash"], ["Im Sprung", "jump"]].map(([tag, ic]) =>
+    ({ g: "special", k: "tag_" + tag, t: tag, d: tag === "Geblendet" ? "Kill, während du geblendet bist" : `${tag} geschafft`, ic, f: m => hasTag(m, tag) })),
+  ...[3, 5, 8].map(n => ({ g: "series", k: "streak" + n, t: `${n} Siege am Stück`, d: `${n} Matches in Folge gewonnen`, ic: "bolt", streak: n })),
+  ...[25, 50, 100, 250].map(n => ({ g: "series", k: "m" + n, t: `${n} Matches`, d: `${n} Matches ausgewertet`, ic: "list", sum: () => 1, goal: n })),
+  ...[500, 1000, 2500].map(n => ({ g: "series", k: "kill" + n, t: `${n.toLocaleString("de-DE")} Kills`, d: `${n.toLocaleString("de-DE")} Kills insgesamt`, ic: "skull", sum: m => m.kills || 0, goal: n })),
+  ...CS_TIERS.filter(([lo]) => lo > 0).reverse().map(([lo, c]) =>
+    ({ g: "rank", k: "cs" + lo, t: lo.toLocaleString("de-DE"), d: `CS Rating ${lo.toLocaleString("de-DE")} erreicht`, ic: "rank", c,
+       f: m => isPremier(m.cs) && m.cs.new >= lo })),
+];
+// Rekorde: höchster Wert über alle Matches, bei Gleichstand das frühere Match
+const RECORDS = [
+  { k: "kills", t: "Meiste Kills", ic: "skull", c: "#ff6b5a", v: m => m.kills, s: v => v },
+  { k: "rating", t: "Bestes Rating", ic: "star", c: "#ffd24a", v: m => m.rating, s: v => fmt(v) },
+  { k: "adr", t: "Höchste ADR", ic: "burst", c: "#ff9640", v: mAdr, s: v => fmt(v, 0) },
+  { k: "hs", t: "Meiste Headshots", ic: "head", c: "#ff5fa2", v: m => m.hs, s: v => v },
+  { k: "hl", t: "Bestes Highlight", ic: "star", c: "#e8b23a", v: m => (m.highlights || []).length ? Math.max(...m.highlights.map(h => h.score)) : -Infinity,
+    s: v => v + " Pkt.", x: m => { const h = (m.highlights || []).reduce((a, b) => b.score > a.score ? b : a); return `${esc(h.title)} · Runde ${h.r + 1}`; } },
+  { k: "win", t: "Höchster Sieg", ic: "trophy", c: "#4fbf74", v: m => m.result === "W" ? m.rounds_won - m.rounds_lost : -Infinity, s: (v, m) => `${m.rounds_won}:${m.rounds_lost}` },
+  { k: "csr", t: "Höchstes CS Rating", ic: "rank", c: "#b98cff", v: m => isPremier(m.cs) && m.cs.new ? m.cs.new : -Infinity, s: v => csBadge(v) },
+];
+
+function trophyScan() {
+  const ms = DATA.matches.slice().sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : 0);
+  const got = {}, prog = {}, sums = {}, rec = {};
+  let streak = 0, best = { v: 0 };
+  for (const m of ms) {
+    streak = m.result === "W" ? streak + 1 : 0;
+    if (streak > best.v) best = { v: streak, m };
+    for (const T of TROPHIES) {
+      if (got[T.k]) continue;
+      if (T.f) { if (T.f(m)) got[T.k] = m; continue; }
+      const v = T.sum ? (sums[T.k] = (sums[T.k] || 0) + T.sum(m)) : streak;
+      prog[T.k] = Math.max(prog[T.k] || 0, v);
+      if (v >= (T.goal || T.streak)) got[T.k] = m;
+    }
+    for (const R of RECORDS) {
+      const v = R.v(m);
+      if (isFinite(v) && (!rec[R.k] || v > rec[R.k].v)) rec[R.k] = { v, m };
+    }
+  }
+  if (best.m) rec.streak = best;
+  return { got, prog, rec };
+}
+
+function trophyCards() {
+  if (!DATA.matches.length) return "";
+  const S = trophyScan(), n = Object.keys(S.got).length;
+  const when = m => `${esc(mapName(m.map))} · ${esc(showDate(m).slice(0, 10))}`;
+  const recs = [...RECORDS, { k: "streak", t: "Längste Siegesserie", ic: "bolt", c: "#3fd0b0", s: v => `${v} Siege` }]
+    .filter(R => S.rec[R.k]).map(R => {
+      const { v, m } = S.rec[R.k];
+      return `<div class="rec" style="--ic:${R.c}" data-file="${esc(m.file)}" title="Match öffnen">${ico(R.ic, "big")}
+        <div class="lbl">${ico(R.ic)}${R.t}</div><div class="val">${R.s(v, m)}</div>
+        <div class="sub">${R.x ? R.x(m) + " · " : ""}${R.k === "streak" ? "bis " : ""}${when(m)}</div></div>`;
+    }).join("");
+  const groups = TROPHY_GROUPS.map(([g, label, gc]) => {
+    const ts = TROPHIES.filter(T => T.g === g);
+    const items = ts.map(T => {
+      const m = S.got[T.k], c = T.c || gc;
+      if (m) return `<div class="tro on" style="--tc:${c}" data-file="${esc(m.file)}" title="${esc(T.d)} · Match öffnen">
+        ${ico(T.ic)}<div><b>${esc(T.t)}</b><span>${when(m)}</span></div></div>`;
+      const goal = T.goal || T.streak, p = S.prog[T.k] || 0;
+      return `<div class="tro" style="--tc:${c}" title="Noch offen">${ico("lock")}<div><b>${esc(T.t)}</b><span>${esc(T.d)}</span>
+        ${goal ? `<i class="tbar"><i style="width:${Math.min(100, p / goal * 100).toFixed(0)}%"></i></i><span>${p.toLocaleString("de-DE")} / ${goal.toLocaleString("de-DE")}</span>` : ""}</div></div>`;
+    }).join("");
+    return `<h3 class="tgrp" style="--tc:${gc}">${label} <span class="sub">${ts.filter(T => S.got[T.k]).length} / ${ts.length}</span></h3><div class="tros">${items}</div>`;
+  }).join("");
+  return `<section class="card"><h2>Rekorde <span class="sub">über alle ${DATA.matches.length} Matches, unabhängig vom Filter · Klick öffnet das Match</span></h2>
+      <div class="recs">${recs}</div></section>
+    <section class="card"><h2>Trophäen <span class="sub">${n} von ${TROPHIES.length} freigeschaltet</span></h2>
+      <div class="tsum"><i style="width:${(n / TROPHIES.length * 100).toFixed(0)}%"></i></div>${groups}</section>`;
+}
+
+// Für die Live-Ansicht: was ist seit dem letzten Stand neu dazugekommen?
+function trophyState() {
+  if (!DATA || !DATA.matches.length) return null;
+  const S = trophyScan();
+  return { got: new Set(Object.keys(S.got)), rec: Object.fromEntries(Object.entries(S.rec).map(([k, r]) => [k, r.v])) };
+}
+function trophyNews(a, b) {
+  if (!a || !b) return [];
+  const tr = TROPHIES.filter(T => b.got.has(T.k) && !a.got.has(T.k)).map(T => T.t);
+  const names = Object.fromEntries([...RECORDS, { k: "streak", t: "Längste Siegesserie" }].map(R => [R.k, R.t]));
+  const rc = Object.keys(b.rec).filter(k => k in a.rec && b.rec[k] > a.rec[k]).map(k => names[k]);
+  const out = [];
+  if (tr.length) out.push((tr.length > 1 ? "Neue Trophäen: " : "Neue Trophäe: ") + tr.join(", "));
+  if (rc.length) out.push((rc.length > 1 ? "Neue Rekorde: " : "Neuer Rekord: ") + rc.join(", "));
+  return out;
+}
 
 // Bewertung eines Werts gegen den Richtwert aus METRICS (Python): erreicht = gut, bis QUAL_MEH relativ
 // darunter = knapp, sonst schwach. Reine Anzeige-Farbe, die Richtwerte selbst stehen nur in Python.
@@ -1175,6 +1316,10 @@ function render() {
     <h2>Mitspieler <span class="sub">ab 2 gemeinsamen Matches</span></h2>
     ${duoCard(ms)}
   </section>
+  </div>
+
+  <div class="tab ${curTab === "trophies" ? "on" : ""}" data-tab="trophies">
+  ${trophyCards()}
   </div>`;
 
   // Reiter: neu rendern, damit Canvas-Grafiken (Verlauf, Heatmap) beim Sichtbarwerden ihre Breite bekommen
@@ -1187,7 +1332,7 @@ function render() {
   document.querySelectorAll("#mt th").forEach(th => th.onclick = () => {
     const k = th.dataset.k; sortDir = sortKey === k ? -sortDir : -1; sortKey = k; render();
   });
-  document.querySelectorAll("#mt tbody tr, .form .fm").forEach(el => el.onclick = () => openMatch(el.dataset.file));
+  document.querySelectorAll("#mt tbody tr, .form .fm, .rec, .tro.on").forEach(el => el.onclick = () => openMatch(el.dataset.file));
   document.querySelectorAll(".mapc").forEach(el => el.onclick = () => {
     const f = $("#fMap");
     f.value = f.value === el.dataset.map ? "" : el.dataset.map;
@@ -2658,11 +2803,11 @@ function copyText(text, btn) {
   else fallback();
 }
 
-function toast(msg) {
+function toast(msg, ms = 2500) {
   let t = $("#toast");
   if (!t) { t = document.createElement("div"); t.id = "toast"; t.className = "toast"; document.body.appendChild(t); }
   t.textContent = msg; t.style.display = "block";
-  clearTimeout(t._h); t._h = setTimeout(() => t.style.display = "none", 2500);
+  clearTimeout(t._h); t._h = setTimeout(() => t.style.display = "none", ms);
 }
 
 function duelBlock(x) {
@@ -2880,7 +3025,7 @@ async function liveLoad(news) {
       if (!r.ok) throw new Error(r.status);
       const d = await r.json();
       if (!d) return;
-      const first = !DATA;
+      const first = !DATA, before = first ? null : trophyState();
       DATA = d; liveVersion = d.live_version || 0;
       for (const k in sprayRefCache) delete sprayRefCache[k];   // hängt an allen Matches
       window.__replays = {};                                      // Replays können neu ausgewertet sein
@@ -2889,6 +3034,8 @@ async function liveLoad(news) {
         const n = news[news.length - 1];
         toast(news.length > 1 ? `${news.length} neue Matches ausgewertet`
           : `Neues Match: ${mapName(n.map)} ${n.won}:${n.lost} · ${n.k}/${n.d}/${n.a} · Rating ${n.rating.toFixed(2)}`);
+        const tn = trophyNews(before, trophyState());   // neue Trophäen/Rekorde nach der Match-Meldung zeigen
+        if (tn.length) setTimeout(() => toast(tn.join(" · "), 7000), 2600);
       }
     } catch (e) {
       liveBar({ off: true, msg: "Daten konnten nicht geladen werden, neuer Versuch …" });
