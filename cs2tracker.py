@@ -2379,6 +2379,9 @@ def reset_database(con, demos: list[Path]) -> bool:
     if answer != "ja":
         print("  Abgebrochen, nichts wurde gelöscht.\n")
         return False
+    if total and not auto_backup(con, "vor_reset"):
+        print("  Ohne Sicherung wird nichts gelöscht.\n")
+        return False
     con.execute("DELETE FROM matches")
     con.execute("DELETE FROM walk")
     shutil.rmtree(REPLAY_DIR, ignore_errors=True)
@@ -2386,6 +2389,178 @@ def reset_database(con, demos: list[Path]) -> bool:
     con.commit()
     con.execute("VACUUM")
     print("  Datenbank geleert.\n")
+    return True
+
+
+# --------------------------------------------------------------------------- backup
+BACKUP_DIR = BASE / "backups"
+BACKUP_KEEP = 5            # so viele automatische Sicherungen bleiben, manuelle werden nie gelöscht
+BACKUP_DB = "cs2stats.db"  # Name der Datenbank in der ZIP-Datei
+
+
+def make_backup(con, reason: str = "manuell") -> Path:
+    """Sichert Datenbank und Replays als ZIP nach backups/. Gibt den Pfad der Sicherung zurück."""
+    import zipfile
+
+    BACKUP_DIR.mkdir(exist_ok=True)
+    stamp = datetime.now().strftime("%Y-%m-%d_%H%M%S")
+    path = BACKUP_DIR / f"cs2tracker_{stamp}_{reason}.zip"
+    n = 1
+    while path.exists():   # mehrere Sicherungen in derselben Sekunde
+        n += 1
+        path = BACKUP_DIR / f"cs2tracker_{stamp}-{n}_{reason}.zip"
+    fd, tmp = tempfile.mkstemp(suffix=".db")
+    os.close(fd)   # unter Windows sonst gesperrt
+    try:
+        dst = sqlite3.connect(tmp)
+        con.commit()
+        con.backup(dst)    # konsistente Kopie, auch während die Datenbank offen ist
+        info = {
+            "created": datetime.now().isoformat(timespec="seconds"),
+            "reason": reason,
+            "data_version": DATA_VERSION,
+            "matches": dst.execute("SELECT COUNT(*) FROM matches").fetchone()[0],
+        }
+        dst.close()
+        part = path.with_suffix(".part")
+        with zipfile.ZipFile(part, "w", zipfile.ZIP_DEFLATED) as z:
+            z.write(tmp, BACKUP_DB)
+            if REPLAY_DIR.is_dir():
+                for f in sorted(REPLAY_DIR.iterdir()):
+                    if f.is_file():
+                        z.write(f, f"replays/{f.name}")
+            z.writestr("info.json", json.dumps(info, indent=2, ensure_ascii=False))
+        part.replace(path)   # erst fertige Dateien tragen die Endung .zip
+    finally:
+        Path(tmp).unlink(missing_ok=True)
+    return path
+
+
+def list_backups() -> list[Path]:
+    """Sicherungen, älteste zuerst."""
+    if not BACKUP_DIR.is_dir():
+        return []
+    return sorted(BACKUP_DIR.glob("cs2tracker_*.zip"), key=lambda p: (p.stat().st_mtime, p.name))
+
+
+def prune_backups(keep: int = BACKUP_KEEP) -> None:
+    """Löscht die ältesten automatischen Sicherungen, manuelle bleiben."""
+    auto = [p for p in list_backups() if not p.stem.endswith("_manuell")]
+    for p in auto[:-keep] if keep else auto:
+        p.unlink(missing_ok=True)
+
+
+def auto_backup(con, reason: str) -> Path | None:
+    """Sicherung vor Änderungen, die gespeicherte Daten überschreiben. Fehler brechen den Lauf nicht ab."""
+    if reason.startswith("vor_version") and any(p.stem.endswith("_" + reason) for p in list_backups()):
+        # schon gesichert (z. B. eine Demo scheitert bei jedem Lauf) -> die Sicherung vor dem Update nicht verdrängen
+        return None
+    try:
+        path = make_backup(con, reason)
+        prune_backups()
+    except Exception as e:
+        print(f"  WARNUNG: Sicherung fehlgeschlagen ({e}).")
+        return None
+    print(f"  Sicherung angelegt: {path.relative_to(BASE) if path.is_relative_to(BASE) else path}")
+    return path
+
+
+def overwritten_keys(con, me: str, todo: list[Path]) -> int:
+    """Wie viele gespeicherte Matches der Lauf überschreibt (ältere Datenversion, Demo noch vorhanden)."""
+    stored = {k for (k,) in con.execute("SELECT demo_key FROM matches WHERE steamid=?", (me,))}
+    return sum(1 for d in todo if demo_key(d) in stored)
+
+
+def backup_info(path: Path) -> dict:
+    import zipfile
+
+    with zipfile.ZipFile(path) as z:
+        return json.loads(z.read("info.json")) if "info.json" in z.namelist() else {}
+
+
+def restore_backup(con, path: Path) -> int:
+    """Spielt eine Sicherung zurück: Datenbank komplett ersetzen, replays/ ersetzen. Gibt die Anzahl Matches zurück."""
+    import zipfile
+
+    with zipfile.ZipFile(path) as z:
+        names = z.namelist()
+        if BACKUP_DB not in names:
+            raise ValueError(f"{path.name} enthält keine Datenbank")
+        fd, tmp = tempfile.mkstemp(suffix=".db")
+        os.close(fd)
+        try:
+            Path(tmp).write_bytes(z.read(BACKUP_DB))
+            src = sqlite3.connect(tmp)
+            try:
+                if src.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                    raise ValueError(f"Datenbank in {path.name} ist beschädigt")
+                count = src.execute("SELECT COUNT(*) FROM matches").fetchone()[0]
+                con.commit()
+                src.backup(con)   # ersetzt den Inhalt der offenen Datenbank vollständig
+            finally:
+                src.close()
+        finally:
+            Path(tmp).unlink(missing_ok=True)
+        con.executescript(SCHEMA)   # falls die Sicherung älter ist als eine neue Tabelle
+        shutil.rmtree(REPLAY_DIR, ignore_errors=True)
+        replays = [n for n in names if n.startswith("replays/") and not n.endswith("/")]
+        if replays:
+            REPLAY_DIR.mkdir(exist_ok=True)
+            for n in replays:
+                (REPLAY_DIR / Path(n).name).write_bytes(z.read(n))
+    return count
+
+
+def choose_and_restore(con, arg: str) -> bool:
+    """--restore [datei]: Sicherung auswählen, nach Rückfrage zurückspielen. True = zurückgespielt."""
+    if arg:
+        path = Path(arg)
+        if not path.exists() and (BACKUP_DIR / arg).exists():
+            path = BACKUP_DIR / arg
+        if not path.exists():
+            print(f"  Sicherung nicht gefunden: {arg}")
+            return False
+    else:
+        found = list_backups()[::-1]   # neueste zuerst
+        if not found:
+            print(f"  Keine Sicherungen in {BACKUP_DIR} gefunden.")
+            return False
+        print("\n  SICHERUNG ZURÜCKSPIELEN")
+        for i, p in enumerate(found, 1):
+            try:
+                inf = backup_info(p)
+            except Exception:
+                inf = {"reason": "beschädigt?"}
+            print(f"    {i:>2}) {inf.get('created', '?').replace('T', ' '):<19}  {inf.get('matches', '?'):>4} Matches  "
+                  f"Version {inf.get('data_version', '?'):<3} {inf.get('reason', '')}")
+        try:
+            choice = input("  Nummer eingeben (leer = abbrechen): ").strip()
+        except EOFError:
+            choice = ""
+        if not (choice.isdigit() and 1 <= int(choice) <= len(found)):
+            print("  Abgebrochen.\n")
+            return False
+        path = found[int(choice) - 1]
+    now = con.execute("SELECT COUNT(*) FROM matches").fetchone()[0]
+    print(f"  Die aktuelle Datenbank ({now} Matches) und replays/ werden durch {path.name} ersetzt.")
+    print("  Vorher wird der aktuelle Stand automatisch gesichert.")
+    try:
+        answer = input("  Wirklich zurückspielen? Zum Bestätigen 'ja' eingeben: ").strip().lower()
+    except EOFError:
+        answer = ""
+    if answer != "ja":
+        print("  Abgebrochen, nichts wurde geändert.\n")
+        return False
+    if now and not auto_backup(con, "vor_wiederherstellung"):
+        print("  Ohne Sicherung des aktuellen Stands wird nichts ersetzt.\n")
+        return False
+    count = restore_backup(con, path)
+    print(f"  Zurückgespielt: {count} Matches.")
+    ver = backup_info(path).get("data_version")
+    if ver and ver < DATA_VERSION:
+        print(f"  Hinweis: Die Sicherung stammt von Datenversion {ver}, der Tracker ist bei {DATA_VERSION}.")
+        print(f"  Beim nächsten normalen Start werden Matches, deren Demo noch existiert, neu ausgewertet.")
+    print()
     return True
 
 
@@ -2483,10 +2658,27 @@ def main() -> None:
     ap.add_argument("--choose-player", action="store_true", help="Spieler (SteamID) neu auswählen")
     ap.add_argument("--no-open", action="store_true", help="Dashboard nicht im Browser öffnen")
     ap.add_argument("--no-download", action="store_true", help="diesmal keine neuen Matches von Steam laden")
+    ap.add_argument("--backup", action="store_true", help="Datenbank und Replays nach backups/ sichern")
+    ap.add_argument("--restore", nargs="?", const="", metavar="ZIP",
+                    help="Sicherung zurückspielen (ohne Angabe: Auswahl aus backups/)")
     args = ap.parse_args()
 
     cfg = load_config()
     con = db()
+
+    if args.backup:
+        path = make_backup(con)
+        n = backup_info(path).get("matches", 0)
+        print(f"Gesichert: {n} Matches in {path}")
+        return
+    if args.restore is not None:
+        if choose_and_restore(con, args.restore):
+            me = str(cfg.get("steamid64") or "").strip()
+            out = build_dashboard(con, me)
+            print(f"Dashboard: {out}")
+            if cfg.get("open_dashboard", True) and not args.no_open:
+                webbrowser.open(out.as_uri())
+        return
 
     if not args.only_dashboard:
         try:
@@ -2514,6 +2706,8 @@ def main() -> None:
 
         if args.reset and not reset_database(con, demos):
             return
+        if args.rebuild and overwritten_keys(con, me, demos):
+            auto_backup(con, "vor_rebuild")
         if args.rebuild:
             # Nur Demos neu auswerten, die noch existieren. Einträge gelöschter Demos bleiben erhalten.
             present = [(demo_key(d), me) for d in demos]
@@ -2528,6 +2722,9 @@ def main() -> None:
             print(f"Bei {fixed} Matches wurde das Datum auf das echte Spieldatum korrigiert.")
         done = known_keys(con, me)
         todo = [d for d in demos if demo_key(d) not in done]
+        if not args.rebuild and overwritten_keys(con, me, todo):
+            # neue Datenversion: alte Auswertungen werden gleich überschrieben
+            auto_backup(con, f"vor_version_{DATA_VERSION}")
         print(f"{len(todo)} Demos werden ausgewertet (neu oder mit älterer Tracker-Version eingelesen) ...")
 
         for i, path in enumerate(todo, 1):

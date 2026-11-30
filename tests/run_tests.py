@@ -107,6 +107,7 @@ def run_tracker(work: Path) -> str:
     """Tracker mit Ausgabeordner im Temp-Verzeichnis laufen lassen, Konsolenausgabe zurückgeben."""
     t.CONFIG_PATH, t.DB_PATH = work / "config.json", work / "cs2stats.db"
     t.DASHBOARD_PATH, t.REPLAY_DIR = work / "dashboard.html", work / "replays"
+    t.BACKUP_DIR = work / "backups"
     t.CONFIG_PATH.write_text(json.dumps({"auto_detect_cs2_replays": False, "demo_folders": [str(work / "demos")],
                                          "steamid64": ME, "open_dashboard": False, "auto_download": False}),
                             encoding="utf-8")
@@ -491,6 +492,63 @@ def nade_checks(p: str, m: dict, demo: dict, path: Path, start: int) -> None:
     check(sum(n["e"][0] for n in got if n["k"] in ("he", "fire")) <= m["util_damage"], p + "Granaten-Schaden über Utility-Schaden")
 
 
+def backup_tests(work: Path) -> None:
+    """Sicherung, Wiederherstellung, Aufräumen und automatische Sicherung vor einer neuen Datenversion."""
+    import builtins
+    import zipfile
+
+    con = t.db()
+    snap = lambda: sorted(con.execute("SELECT * FROM matches")) + sorted(con.execute("SELECT * FROM walk"))
+    files = lambda: {f.name: f.read_bytes() for f in t.REPLAY_DIR.iterdir()} if t.REPLAY_DIR.is_dir() else {}
+    before, rp = snap(), files()
+    path = t.make_backup(con)
+    with zipfile.ZipFile(path) as z:
+        names = z.namelist()
+    check(t.backup_info(path).get("matches") == COUNT and len([n for n in names if n.startswith("replays/")]) == len(rp) > 0,
+          f"make_backup(): {t.backup_info(path)}, {len(names)} Dateien")
+    # Daten verlieren und zurückspielen
+    con.execute("DELETE FROM matches")
+    con.execute("DELETE FROM walk")
+    con.commit()
+    victim = sorted(rp)[0]
+    (t.REPLAY_DIR / victim).unlink()
+    (t.REPLAY_DIR / "fremd.js").write_text("x", encoding="utf-8")
+    check(t.restore_backup(con, path) == COUNT and snap() == before and files() == rp, "restore_backup(): Stand nicht gleich")
+    # Interaktiv: Auswahl 1 (neueste) + 'ja' -> vorher automatische Sicherung des aktuellen Stands
+    answers = iter(["1", "ja"])
+    old_input = builtins.input
+    builtins.input = lambda *_: next(answers)
+    try:
+        with redirect_stdout(io.StringIO()):
+            ok = t.choose_and_restore(con, "")
+    finally:
+        builtins.input = old_input
+    check(ok and any(p.stem.endswith("_vor_wiederherstellung") for p in t.list_backups()) and snap() == before,
+          "choose_and_restore(): keine Sicherung vorher oder Stand falsch")
+    # Aufräumen: nur automatische Sicherungen, die neuesten bleiben
+    for _ in range(t.BACKUP_KEEP + 2):
+        t.make_backup(con, "vor_test")
+    t.prune_backups()
+    left = t.list_backups()
+    check(sum(1 for p in left if not p.stem.endswith("_manuell")) == t.BACKUP_KEEP
+          and any(p == path for p in left), f"prune_backups(): {[p.name for p in left]}")
+    # Neue Datenversion: vor dem Überschreiben sichern, aber nur einmal
+    old = con.execute("SELECT demo_key, data FROM matches ORDER BY demo_key LIMIT 1").fetchone()
+    for _ in range(2):
+        m = json.loads(con.execute("SELECT data FROM matches WHERE demo_key=?", (old[0],)).fetchone()[0])
+        m["v"] = t.DATA_VERSION - 1
+        con.execute("UPDATE matches SET data=? WHERE demo_key=?", (json.dumps(m), old[0]))
+        con.commit()
+        run_tracker(work)
+    con.close()
+    con = t.db()
+    tag = f"_vor_version_{t.DATA_VERSION}"
+    m = json.loads(con.execute("SELECT data FROM matches WHERE demo_key=?", (old[0],)).fetchone()[0])
+    check(sum(1 for p in t.list_backups() if p.stem.endswith(tag)) == 1 and m.get("v") == t.DATA_VERSION,
+          f"Sicherung vor neuer Datenversion: {[p.name for p in t.list_backups()]}")
+    con.close()
+
+
 def match_checks(name: str, m: dict, demo: dict, path: Path | None = None) -> None:
     ev = demo["events"]
     p = f"{name}: "
@@ -592,6 +650,7 @@ def main() -> int:
         dashboard_checks(html)
         radar_checks(work, html, bgra)
         download_tests(work)
+        backup_tests(work)
     finally:
         shutil.rmtree(work, ignore_errors=True)
     print(f"\n{checks} Prüfungen in {time.time() - t0:.0f} s")

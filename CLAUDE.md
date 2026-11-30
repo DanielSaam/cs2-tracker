@@ -42,6 +42,12 @@ Der Tracker soll auch unter Linux laufen: keine Windows-only-APIs ohne `sys.plat
   `start.sh` macht dasselbe unter Linux (`.venv-linux`, falls schon eine Windows-`.venv` im Ordner liegt).
   `.gitattributes` erzwingt LF für `.sh` und CRLF für `.bat`; `.sh` sind in Git ausführbar (`git update-index --chmod=+x`).
 - `reset.bat` → `start.bat --reset` (Rückfrage, leert DB und `replays/`).
+- Sicherung (`make_backup()`, `restore_backup()`): ZIP in `backups/` mit `cs2stats.db` (über `con.backup()`, konsistent
+  bei offener DB), `replays/*` und `info.json` (Datum, Grund, `DATA_VERSION`, Anzahl Matches). `backup.bat`/`.sh` =
+  `--backup`, `restore.bat`/`.sh` = `--restore [zip]` (Auswahl, Rückfrage, vorher Sicherung des aktuellen Stands, danach
+  nur Dashboard, keine Auswertung). Automatisch (`auto_backup()`) vor `--reset`, `--rebuild` und bevor Einträge einer
+  älteren Datenversion überschrieben werden (`overwritten_keys()`, pro Version nur einmal). Automatische werden auf
+  `BACKUP_KEEP` = 5 gekürzt, `_manuell` nie. Das Dashboard kann nicht sichern (statisch, kennt `walk`/`skipped` nicht).
 - `tests/` – Attrappe von `demoparser2`, Generator für simulierte Demos und Regressionstest `run_tests.py`
   (`test.bat`, ~45 s, siehe `tests/README.md`).
 

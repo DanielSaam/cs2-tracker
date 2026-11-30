@@ -3,6 +3,7 @@ config.json
 cs2stats.db
 dashboard.html
 replays/
+backups/
 demos/
 maps/
 tests/demos/

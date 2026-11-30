@@ -18,7 +18,7 @@ Es braucht keinen Account und keine API. Alles bleibt auf deinem PC. Läuft unte
 2. Ordner ablegen, im Terminal hineinwechseln und `./start.sh` starten. Beim ersten Start wird `.venv` angelegt
    und `demoparser2` installiert (ca. 150 MB).
 
-Für alle `.bat`-Befehle unten gibt es gleichnamige `.sh`-Skripte: `./start.sh`, `./reset.sh`, `./diagnose.sh`, `./test.sh`.
+Für alle `.bat`-Befehle unten gibt es gleichnamige `.sh`-Skripte: `./start.sh`, `./reset.sh`, `./backup.sh`, `./restore.sh`, `./diagnose.sh`, `./test.sh`.
 Optionen funktionieren genauso, z. B. `./start.sh --rebuild`. Der CS2-Ordner wird in den üblichen Steam-Installationen
 gefunden (`~/.local/share/Steam`, `~/.steam/steam`, Flatpak und Snap) samt weiterer Steam-Bibliotheken.
 Liegt der Ordner bei Dual-Boot auf einer gemeinsamen Partition, legt Linux eine eigene Umgebung `.venv-linux` an.
@@ -69,7 +69,12 @@ Unter Linux jeweils das `.sh`-Skript statt der `.bat`-Datei verwenden.
 - `diagnose_download.bat` zeigt, welche Matches Steam gerade anbietet und ob die Links noch gehen, ohne etwas herunterzuladen.
   Das Ergebnis steht auch in `diagnose_download.txt`.
 - `reset.bat` (oder `start.bat --reset`) leert die Datenbank komplett und liest alle vorhandenen Demos neu ein.
-  Vorher kommt eine Rückfrage. Matches, deren Demo du gelöscht hast, sind danach endgültig weg.
+  Vorher kommt eine Rückfrage, danach wird automatisch eine Sicherung angelegt (siehe unten).
+- `backup.bat` (oder `start.bat --backup`) sichert Datenbank und Replays als ZIP-Datei in den Ordner `backups/`.
+  Automatisch gesichert wird außerdem vor `--reset`, vor `--rebuild` und bevor ein Tracker-Update alte Auswertungen
+  überschreibt. Von den automatischen Sicherungen bleiben die letzten 5, deine eigenen werden nie gelöscht.
+- `restore.bat` (oder `start.bat --restore`) zeigt die Sicherungen zur Auswahl und spielt eine davon nach Rückfrage
+  zurück. Eine ZIP-Datei kannst du auch per Drag & Drop auf `restore.bat` ziehen. Der aktuelle Stand wird vorher gesichert.
 - `diagnose.bat` prüft an deiner neuesten Demo, ob alle Daten, die der Tracker braucht, darin vorhanden sind.
   Eine bestimmte Demo kannst du per Drag & Drop auf `diagnose.bat` ziehen. Das Ergebnis steht auch in `diagnose.txt`.
 - `test.bat` lässt den Tracker über simulierte Demos laufen und prüft die Ergebnisse (für Entwicklung, ca. 45 s).
