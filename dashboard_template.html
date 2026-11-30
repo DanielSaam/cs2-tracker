@@ -66,7 +66,7 @@
   .tile.hero .csr.big{font-size:30px}
   .tile.hero{--q:var(--accent);background:linear-gradient(120deg,rgba(150,90,230,.22),rgba(22,25,30,.92) 65%)}
   .tile .lbl .ico{color:var(--ic);margin-right:5px;width:15px;height:15px}
-  .tile>.ico.big{position:absolute;right:10px;bottom:12px;width:44px;height:44px;color:var(--ic);opacity:.16;stroke-width:1.4}
+  .tile>.ico.big{position:absolute;right:10px;top:30px;width:44px;height:44px;color:var(--ic);opacity:.16;stroke-width:1.4}
   @media(min-width:1000px){.tiles .tile.hero{grid-column:span 2}}
   .up{color:var(--good)} .down{color:var(--bad)} .flat{color:var(--muted)}
   .grid2{display:grid;grid-template-columns:2fr 1fr;gap:16px}
@@ -87,7 +87,7 @@
   table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
   th,td{padding:7px 8px;text-align:right;border-bottom:1px solid var(--line);white-space:nowrap}
   th{color:var(--muted);font:500 12px var(--hud);letter-spacing:.8px;text-transform:uppercase;cursor:pointer;user-select:none}
-  th:first-child,td:first-child,#mt th:nth-child(2),#mt td:nth-child(2){text-align:left}
+  th:first-child,td:first-child,#mt th:nth-child(2),#mt td:nth-child(2),#mt th:nth-child(3),#mt td:nth-child(3){text-align:left}
   tbody tr:hover{background:var(--panel2)}
   .scroll{max-height:520px;overflow:auto}
   .W{color:var(--good);font-weight:600}.L{color:var(--bad);font-weight:600}.D{color:var(--muted);font-weight:600}
@@ -255,6 +255,39 @@
   .gsug{background:var(--panel2);border:1px dashed var(--accent);border-radius:10px;padding:10px 12px;margin:8px 0;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
   .legend{display:flex;gap:14px;font-size:12px;color:var(--muted);margin-top:6px}
   .legend i{display:inline-block;width:10px;height:3px;border-radius:2px;margin-right:5px;vertical-align:middle}
+  /* Mini-Verlauf (letzte 10 Matches) unten in den Kacheln */
+  .spark{display:block;width:100%;height:22px;margin-top:4px;overflow:visible}
+  .spark polyline{fill:none;stroke:var(--ic);stroke-width:1.6;vector-effect:non-scaling-stroke;stroke-linejoin:round}
+  .spark polygon{fill:color-mix(in srgb,var(--ic) 14%,transparent);stroke:none}
+  /* CS Rating: Fortschritt zur nächsten Farbstufe */
+  .tier{height:6px;background:rgba(255,255,255,.07);margin-top:8px;position:relative}
+  .tier i{display:block;height:100%;background:var(--c0)}
+  .tier b{position:absolute;right:0;top:-3px;width:2px;height:12px;background:var(--c1)}
+  .tiertxt{font-size:11px;color:var(--muted);margin-top:4px;font-variant-numeric:tabular-nums}
+  /* Map-Farben (--mc): Match-Zeilen mit Ergebnis-Streifen und Mini-Radar, Map-Kacheln */
+  .mname{font:600 13px var(--hud);letter-spacing:1px;text-transform:uppercase;color:var(--mc)}
+  #mt tbody tr{background:linear-gradient(90deg,color-mix(in srgb,var(--mc) 13%,transparent),transparent 40%)}
+  #mt tbody tr:hover{background:linear-gradient(90deg,color-mix(in srgb,var(--mc) 24%,transparent),var(--panel2) 50%)}
+  #mt tbody td:first-child{box-shadow:inset 4px 0 0 var(--res);padding-left:12px}
+  .mcell{display:inline-flex;align-items:center;gap:8px;vertical-align:middle}
+  .mthumb{width:28px;height:28px;object-fit:cover;border-radius:3px;background:#0b0d11;border:1px solid color-mix(in srgb,var(--mc) 45%,transparent)}
+  .form .fm{border-bottom:2px solid var(--mc,var(--line))}
+  .maps{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:10px}
+  .mapc{position:relative;overflow:hidden;background:linear-gradient(110deg,color-mix(in srgb,var(--mc) 16%,var(--panel2)),rgba(22,25,30,.95) 60%);
+    border:1px solid var(--line);border-top:3px solid var(--mc);padding:12px;cursor:pointer;display:grid;grid-template-columns:1fr 64px;gap:4px 10px}
+  .mapc:hover{border-color:color-mix(in srgb,var(--mc) 60%,var(--line))}
+  .mapc.sel{box-shadow:0 0 0 1px var(--mc) inset}
+  .mapc .rad{position:absolute;right:-30px;bottom:-40px;width:170px;height:170px;background:center/contain no-repeat;opacity:.13;
+    filter:grayscale(1);pointer-events:none}
+  .mapc .mname{font-size:17px;grid-column:1}
+  .mapc .sub{grid-column:1}
+  .mapc .ring{grid-column:2;grid-row:1/4;width:64px;height:64px;position:relative}
+  .mapc .ring svg{width:64px;height:64px;transform:rotate(-90deg)}
+  .mapc .ring span{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;font:600 15px/1 var(--hud)}
+  .mapc .ring small{font:500 9px var(--hud);letter-spacing:1px;color:var(--muted);margin-top:2px}
+  .mapc .mst{grid-column:1/3;display:grid;grid-template-columns:repeat(5,1fr);gap:4px;margin-top:6px;position:relative}
+  .mapc .mst div{font:600 14px var(--hud);font-variant-numeric:tabular-nums}
+  .mapc .mst small{display:block;font:500 10px var(--hud);letter-spacing:.8px;color:var(--muted)}
 </style>
 </head>
 <body>
@@ -582,6 +615,37 @@ const RANK_MODES = { 11: "Premier", 12: "Competitive", 7: "Wingman" };
 const CS_TIERS = [[30000, "#ffd700"], [25000, "#eb4b4b"], [20000, "#d32ce6"], [15000, "#8847ff"],
   [10000, "#4b69ff"], [5000, "#5e98d9"], [0, "#b0c3d9"]];
 const csColor = v => CS_TIERS.find(([lo]) => v >= lo)[1];
+// Fortschritt zur nächsten Farbstufe: [Untergrenze, Farbe] der aktuellen und der nächsten Stufe
+function csNextTier(v) {
+  const i = CS_TIERS.findIndex(([lo]) => v >= lo);
+  return i > 0 ? { cur: CS_TIERS[i], next: CS_TIERS[i - 1] } : null;
+}
+
+// Feste Farbe pro Map (Stimmung der Map), unbekannte Maps bekommen eine Farbe aus dem Namen
+const MAP_COLORS = { de_mirage: "#f0a050", de_dust2: "#e6c878", de_inferno: "#ec6450", de_nuke: "#4fc3f7",
+  de_anubis: "#3fd0b0", de_ancient: "#86c35a", de_vertigo: "#9aa8ff", de_overpass: "#8fc0a8", de_train: "#c98e5e",
+  de_cache: "#7fa6d6", de_cbble: "#c4a072", cs_italy: "#ea7f96", cs_office: "#a8cbe8", de_basalt: "#b58cd9",
+  de_edin: "#d98cb0", de_palais: "#e0b0e0", de_whistle: "#a0d0a0" };
+function mapColor(map) {
+  if (MAP_COLORS[map]) return MAP_COLORS[map];
+  let h = 0;
+  for (const c of String(map)) h = (h * 31 + c.charCodeAt(0)) % 360;
+  return `hsl(${h} 60% 65%)`;
+}
+const radarSrc = map => ((DATA.radar || {})[map] || {}).img || "";
+const mapThumb = map => radarSrc(map) ? `<img class="mthumb" src="${radarSrc(map)}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">` : "";
+
+// Mini-Verlauf als SVG (Linie, Fläche darunter, Punkt am letzten Wert); Farbe kommt über --ic der Kachel
+function sparkSvg(vals) {
+  const v = vals.filter(isFinite);
+  if (v.length < 2) return "";
+  let lo = Math.min(...v), hi = Math.max(...v);
+  if (lo === hi) { lo -= 1; hi += 1; }
+  const pts = v.map((y, i) => [i / (v.length - 1) * 100, 21 - (y - lo) / (hi - lo) * 19]);
+  const line = pts.map(p => p[0].toFixed(1) + "," + p[1].toFixed(1)).join(" ");
+  return `<svg class="spark" viewBox="0 0 100 24" preserveAspectRatio="none" aria-hidden="true">
+    <polygon points="0,24 ${line} 100,24"/><polyline points="${line}"/></svg>`;
+}
 const isPremier = cs => cs && cs.type === RANK_PREMIER;
 function csBadge(v, big = false) {
   if (!v) return `<span class="csr none ${big ? "big" : ""}" title="Kein sichtbares Rating (Platzierungsspiele)"><span>– – –</span></span>`;
@@ -605,9 +669,18 @@ function csTile(ms) {
   if (!pm.length) return "";
   const last = pm[pm.length - 1].cs.new, peak = Math.max(...pm.map(m => m.cs.new));
   const sum = pm.reduce((a, m) => a + (m.cs.change || 0), 0);
-  return `<div class="tile hero" style="--ic:#b98cff">${ico("rank", "big")}<div class="lbl"><span>${ico("rank")}CS Rating</span></div><div class="val" style="margin-top:6px">${csBadge(last, true)}</div>
-    <div class="delta ${sum > 0 ? "up" : sum < 0 ? "down" : "flat"}" title="Summe der Änderungen in den ${pm.length} gefilterten Premier-Matches · Höchstwert ${peak.toLocaleString("de-DE")}">
-    ${sum > 0 ? "▲" : sum < 0 ? "▼" : "±"} ${Math.abs(sum).toLocaleString("de-DE")} in ${pm.length} Matches</div></div>`;
+  // Rekord über alle Matches, nicht nur den Filter
+  const best = Math.max(...DATA.matches.filter(m => isPremier(m.cs) && m.cs.new).map(m => m.cs.new));
+  const de = v => v.toLocaleString("de-DE");
+  const nt = csNextTier(last);
+  const tier = nt ? `<div class="tier" style="--c0:${nt.cur[1]};--c1:${nt.next[1]}" title="Stufe ${de(nt.cur[0])} bis ${de(nt.next[0])}">
+      <i style="width:${Math.round((last - nt.cur[0]) / (nt.next[0] - nt.cur[0]) * 100)}%"></i><b></b></div>
+    <div class="tiertxt">noch <b style="color:${nt.next[1]}">${de(nt.next[0] - last)}</b> bis ${de(nt.next[0])} · Rekord ${de(best)}${last >= best ? " (jetzt)" : ""}</div>`
+    : `<div class="tiertxt">Höchste Stufe · Rekord ${de(best)}</div>`;
+  return `<div class="tile hero" style="--ic:${csColor(last)}">${ico("rank", "big")}<div class="lbl"><span>${ico("rank")}CS Rating</span>
+    <span class="delta ${sum > 0 ? "up" : sum < 0 ? "down" : "flat"}" style="margin:0;letter-spacing:0" title="Summe der Änderungen in den ${pm.length} gefilterten Premier-Matches · Höchstwert im Filter ${de(peak)}">
+    ${sum > 0 ? "▲" : sum < 0 ? "▼" : "±"} ${de(Math.abs(sum))} in ${pm.length}</span></div>
+    <div class="val" style="margin-top:6px">${csBadge(last, true)}</div>${tier}${sparkSvg(pm.slice(-10).map(m => m.cs.new))}</div>`;
 }
 
 const perMatch = {
@@ -822,7 +895,24 @@ const TILE_ICONS = { "Matches": ["list", "#a08cff"], "Winrate": ["trophy", "#e8b
   "K/D": ["skull", "#ff6b5a"], "ADR": ["burst", "#ff9640"], "HS %": ["head", "#ff5fa2"], "KAST": ["shield", "#3fd0b0"],
   "CS Rating": ["rank", "#b98cff"] };
 // q = Schlüssel in METRICS: Kante und Zahl werden nach dem Richtwert eingefärbt
-function tile(label, val, delta, d, unit = "", q = null, v = null) {
+// Map-Kachel: Radar im Hintergrund, Winrate als Ring (grün ab 50 %), darunter die Grundwerte
+function mapCard(r) {
+  const wr = isFinite(r.winrate) ? r.winrate : 0, C = 2 * Math.PI * 26;
+  const wc = wr > 0.5 ? "var(--good)" : wr < 0.5 ? "var(--bad)" : "var(--meh)";
+  const sel = $("#fMap").value === r.map;
+  const st = (l, v) => `<div><small>${l}</small>${v}</div>`;
+  return `<div class="mapc ${sel ? "sel" : ""}" data-map="${esc(r.map)}" style="--mc:${mapColor(r.map)}" title="${sel ? "Filter aufheben" : "Nur " + esc(mapName(r.map)) + " zeigen"}">
+    ${radarSrc(r.map) ? `<div class="rad" style="background-image:url('${radarSrc(r.map)}')"></div>` : ""}
+    <div class="mname">${mapName(r.map)}</div>
+    <div class="sub">${r.n} ${r.n === 1 ? "Match" : "Matches"} · ${r.rounds} Runden</div>
+    <div class="ring"><svg viewBox="0 0 64 64"><circle cx="32" cy="32" r="26" fill="none" stroke="rgba(255,255,255,.08)" stroke-width="6"/>
+      <circle cx="32" cy="32" r="26" fill="none" stroke="var(--mc)" stroke-width="6" stroke-dasharray="${(wr * C).toFixed(1)} ${C.toFixed(1)}"/></svg>
+      <span style="color:${wc}">${pct(r.winrate)}<small>SIEGE</small></span></div>
+    <div class="mst">${st("Rating", fmt(r.rating))}${st("K/D", fmt(r.kd))}${st("ADR", fmt(r.adr, 0))}${st("HS", pct(r.hs))}${st("KAST", pct(r.kast))}</div></div>`;
+}
+
+// spark = Werte der letzten Matches für den Mini-Verlauf (optional)
+function tile(label, val, delta, d, unit = "", q = null, v = null, spark = null) {
   let cls = "flat", txt = "± 0";
   if (delta != null && !isNaN(delta) && +Math.abs(delta).toFixed(d) > 0) {
     const good = delta > 0;
@@ -834,7 +924,7 @@ function tile(label, val, delta, d, unit = "", q = null, v = null) {
   const ti = TILE_ICONS[label];
   return `<div class="tile ${ql ? "q-" + ql : ""}" ${ti ? `style="--ic:${ti[1]}"` : ""}>${ti ? ico(ti[0], "big") : ""}
     <div class="lbl"><span>${ti ? ico(ti[0]) : ""}${label}</span>${ref}</div><div class="val">${val}</div>
-    <div class="delta ${cls}" title="Letzte 10 Matches im Vergleich zu den 10 davor">${txt ? txt + " vs. davor" : "&nbsp;"}</div></div>`;
+    <div class="delta ${cls}" title="Letzte 10 Matches im Vergleich zu den 10 davor">${txt ? txt + " vs. davor" : "&nbsp;"}</div>${spark ? sparkSvg(spark) : ""}</div>`;
 }
 
 // Form: die letzten 10 Matches des Filters, Kante = Ergebnis, darunter das Rating (Klick öffnet das Match)
@@ -842,7 +932,7 @@ function formStrip(ms) {
   const last = ms.slice(-10);
   const col = r => r === "W" ? "var(--good)" : r === "L" ? "var(--bad)" : "var(--muted)";
   return `<section class="form"><span class="fl">${ico("bolt")}Form</span>${last.map(m =>
-    `<div class="fm" style="--q:${col(m.result)}" data-file="${esc(m.file)}" title="${esc(mapName(m.map))} · ${esc(showDate(m))} · ${m.rounds_won}:${m.rounds_lost} · Rating ${fmt(m.rating)}">
+    `<div class="fm" style="--q:${col(m.result)};--mc:${mapColor(m.map)}" data-file="${esc(m.file)}" title="${esc(mapName(m.map))} · ${esc(showDate(m))} · ${m.rounds_won}:${m.rounds_lost} · Rating ${fmt(m.rating)}">
       <b>${m.result === "W" ? "S" : m.result === "L" ? "N" : "U"}</b><span>${fmt(m.rating)}</span></div>`).join("")}</section>`;
 }
 
@@ -855,6 +945,7 @@ function render() {
   const recent = agg(ms.slice(-10)), before = agg(ms.slice(-20, -10));
   const hasCmp = ms.length >= 20;
   const dlt = k => hasCmp ? recent[k] - before[k] : null;
+  const sp = k => ms.slice(-10).map(perMatch[k].f);   // Mini-Verlauf der Kacheln
 
   // Map-Tabelle
   const byMap = {};
@@ -873,11 +964,11 @@ function render() {
     ${csTile(ms)}
     ${tile("Matches", a.n, null)}
     ${tile("Winrate", pct(a.winrate), hasCmp ? dlt("winrate") * 100 : null, 0, " %-Pkt.")}
-    ${tile("Rating", fmt(a.rating), dlt("rating"), 2, "", "rating", a.rating)}
-    ${tile("K/D", fmt(a.kd), dlt("kd"), 2, "", "kd", a.kd)}
-    ${tile("ADR", fmt(a.adr, 0), dlt("adr"), 1, "", "adr", a.adr)}
-    ${tile("HS %", pct(a.hs), hasCmp ? dlt("hs") * 100 : null, 0, " %-Pkt.", "hs", a.hs)}
-    ${tile("KAST", pct(a.kast), hasCmp ? dlt("kast") * 100 : null, 0, " %-Pkt.", "kast", a.kast)}
+    ${tile("Rating", fmt(a.rating), dlt("rating"), 2, "", "rating", a.rating, sp("rating"))}
+    ${tile("K/D", fmt(a.kd), dlt("kd"), 2, "", "kd", a.kd, sp("kd"))}
+    ${tile("ADR", fmt(a.adr, 0), dlt("adr"), 1, "", "adr", a.adr, sp("adr"))}
+    ${tile("HS %", pct(a.hs), hasCmp ? dlt("hs") * 100 : null, 0, " %-Pkt.", "hs", a.hs, sp("hs"))}
+    ${tile("KAST", pct(a.kast), hasCmp ? dlt("kast") * 100 : null, 0, " %-Pkt.", "kast", a.kast, sp("kast"))}
   </section>
 
   <nav class="tabs">${TABS.map(([k, l]) => `<button data-tab="${k}" class="${k === curTab ? "on" : ""}">${ico(k)}${l}</button>`).join("")}</nav>
@@ -912,10 +1003,8 @@ function render() {
   </section>
 
   <section class="card">
-    <h2>Maps</h2>
-    <table><thead><tr><th>Map</th><th>Matches</th><th>Winrate</th><th>Rating</th><th>K/D</th><th>ADR</th><th>HS %</th><th>KAST</th></tr></thead>
-    <tbody>${mapRows.map(r => `<tr><td>${mapName(r.map)}</td><td>${r.n}</td><td>${pct(r.winrate)}</td><td>${fmt(r.rating)}</td>
-      <td>${fmt(r.kd)}</td><td>${fmt(r.adr, 0)}</td><td>${pct(r.hs)}</td><td>${pct(r.kast)}</td></tr>`).join("")}</tbody></table>
+    <h2>Maps <span class="sub">Klick filtert auf die Map, erneuter Klick hebt den Filter auf</span></h2>
+    <div class="maps">${mapRows.map(mapCard).join("")}</div>
   </section>
   </div>
 
@@ -1099,6 +1188,11 @@ function render() {
     const k = th.dataset.k; sortDir = sortKey === k ? -sortDir : -1; sortKey = k; render();
   });
   document.querySelectorAll("#mt tbody tr, .form .fm").forEach(el => el.onclick = () => openMatch(el.dataset.file));
+  document.querySelectorAll(".mapc").forEach(el => el.onclick = () => {
+    const f = $("#fMap");
+    f.value = f.value === el.dataset.map ? "" : el.dataset.map;
+    render();
+  });
   decorateTitles(app);
   setBgArt(ms);
   setupHeatmap(ms);
@@ -1156,7 +1250,7 @@ function openMatch(file) {
   const m = DATA.matches.find(x => x.file === file);
   if (!m) return;
   const box = $("#overlay");
-  const head = `<div class="top"><div><h2>${mapName(m.map)} <span class="${m.result}">${m.rounds_won}:${m.rounds_lost}</span>${modePill(m)}</h2>
+  const head = `<div class="top"><div><h2><span class="mname" style="--mc:${mapColor(m.map)};font-size:20px">${mapName(m.map)}</span> <span class="${m.result}">${m.rounds_won}:${m.rounds_lost}</span>${modePill(m)}</h2>
       <div class="sub">${showDate(m)} · ${esc(m.file)}</div>
       ${m.cs ? `<div style="margin-top:8px">${csFlow(m.cs)}</div>` : ""}</div><button class="close" id="close">Schließen ✕</button></div>`;
   const mine = `<div class="tiles">
@@ -2620,8 +2714,9 @@ function matchRows(ms) {
     modeName: modeOf(m) ? MODES[modeOf(m)][0] : "~",
   }));
   rows.sort((x, y) => (x[sortKey] > y[sortKey] ? 1 : x[sortKey] < y[sortKey] ? -1 : 0) * sortDir);
-  return rows.map(m => `<tr class="click" data-file="${esc(m.file)}" title="${esc(m.file)}">
-    <td>${showDate(m)}</td><td>${modePill(m)}</td><td>${mapName(m.map)}</td>
+  const res = r => r === "W" ? "var(--good)" : r === "L" ? "var(--bad)" : "var(--muted)";
+  return rows.map(m => `<tr class="click" data-file="${esc(m.file)}" title="${esc(m.file)}" style="--mc:${mapColor(m.map)};--res:${res(m.result)}">
+    <td>${showDate(m)}</td><td>${modePill(m)}</td><td><span class="mcell">${mapThumb(m.map)}<span class="mname">${mapName(m.map)}</span></span></td>
     <td><span class="${m.result}">${m.rounds_won}:${m.rounds_lost}</span></td>
     <td>${m.kills}</td><td>${m.deaths}</td><td>${m.assists}</td><td>${fmt(m.adr, 0)}</td>
     <td>${pct(m.hsp)}</td><td>${pct(m.kastp)}</td><td>${fmt(m.rating)}</td><td>${rankCell(m.cs)}</td></tr>`).join("");
@@ -2704,6 +2799,19 @@ function drawTrend(ms) {
   const x = i => pad.l + (ms.length === 1 ? (W - pad.l - pad.r) / 2 : i / (ms.length - 1) * (W - pad.l - pad.r));
   const y = v => pad.t + (1 - (v - lo) / (hi - lo)) * (H - pad.t - pad.b);
   const css = getComputedStyle(document.documentElement);
+  // CS Rating: Farbstufen als Bänder im Hintergrund, Stufengrenze beschriftet
+  if (chartMetric === "csr") {
+    CS_TIERS.forEach(([from, col], i) => {
+      const to = i ? CS_TIERS[i - 1][0] : Infinity;
+      const a = Math.max(from, lo), b = Math.min(to, hi);
+      if (a >= b) return;
+      g.fillStyle = col + "1a"; g.fillRect(pad.l, y(b), W - pad.l - pad.r, y(a) - y(b));
+      if (from > lo) {
+        g.strokeStyle = col + "88"; g.setLineDash([2, 4]); g.beginPath(); g.moveTo(pad.l, y(from)); g.lineTo(W - pad.r, y(from)); g.stroke(); g.setLineDash([]);
+        g.fillStyle = col; g.font = "600 11px " + css.getPropertyValue("--hud"); g.fillText(from.toLocaleString("de-DE"), W - pad.r - 44, y(from) - 4);
+      }
+    });
+  }
   g.font = "11px system-ui"; g.fillStyle = css.getPropertyValue("--muted"); g.strokeStyle = css.getPropertyValue("--line");
   for (let i = 0; i <= 4; i++) {
     const v = lo + (hi - lo) * i / 4, yy = y(v);
@@ -2714,6 +2822,11 @@ function drawTrend(ms) {
     g.setLineDash([4, 4]); g.strokeStyle = "#555c6b"; g.beginPath(); g.moveTo(pad.l, y(1)); g.lineTo(W - pad.r, y(1)); g.stroke(); g.setLineDash([]);
   }
   const line = (arr, color, w) => { g.strokeStyle = color; g.lineWidth = w; g.beginPath(); arr.forEach((v, i) => i ? g.lineTo(x(i), y(v)) : g.moveTo(x(i), y(v))); g.stroke(); };
+  // Fläche unter dem Schnitt der letzten 10, nach unten ausgeblendet
+  const acc = css.getPropertyValue("--accent").trim(), grd = g.createLinearGradient(0, pad.t, 0, H - pad.b);
+  grd.addColorStop(0, acc + "40"); grd.addColorStop(1, acc + "00");
+  g.fillStyle = grd; g.beginPath(); g.moveTo(x(0), H - pad.b);
+  avg.forEach((v, i) => g.lineTo(x(i), y(v))); g.lineTo(x(avg.length - 1), H - pad.b); g.closePath(); g.fill();
   line(ys, "#5d6475", 1.2);
   ms.forEach((m, i) => { g.fillStyle = m.result === "W" ? css.getPropertyValue("--good") : m.result === "L" ? css.getPropertyValue("--bad") : "#888"; g.beginPath(); g.arc(x(i), y(ys[i]), 3, 0, 7); g.fill(); });
   line(avg, css.getPropertyValue("--accent"), 2.5);

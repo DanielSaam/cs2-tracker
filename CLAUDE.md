@@ -82,6 +82,10 @@ Der Tracker soll auch unter Linux laufen: keine Windows-only-APIs ohne `sys.plat
   Matches, Highlights farbig nach Art (Ace/4K/Clutch/3K). Farbe pro Reiter über `--sec` (`[data-tab=…]`), eigene
   SVG-Icons in `ICONS` (`ico()`, Kartentitel automatisch über `H2_ICONS`/`decorateTitles()`), `#bgArt` = Radar der
   gewählten bzw. meistgespielten Map als Hintergrund rechts (`setBgArt()`, nur wenn das Bild unter `maps/` lädt).
+  Kacheln mit Mini-Verlauf (`sparkSvg()`, letzte 10 Werte aus `perMatch`), CS Rating mit Fortschritt zur nächsten Stufe
+  (`csNextTier()`, Rekord über alle Matches), Verlauf mit Stufen-Bändern bei „CS Rating“. Map-Farben in `MAP_COLORS`
+  (`mapColor()`, unbekannte Maps aus dem Namen), Match-Zeilen mit Ergebnis-Streifen und Mini-Radar (`mapThumb()`),
+  Maps als Kacheln (`mapCard()`, Klick setzt/löscht den Map-Filter).
 - `start.bat` – legt `.venv` über den `py`-Starter an, installiert `demoparser2`, startet den Tracker.
   `start.sh` macht dasselbe unter Linux (`.venv-linux`, falls schon eine Windows-`.venv` im Ordner liegt).
   `.gitattributes` erzwingt LF für `.sh` und CRLF für `.bat`; `.sh` sind in Git ausführbar (`git update-index --chmod=+x`).
