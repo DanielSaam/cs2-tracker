@@ -915,7 +915,7 @@ def ensure_levels(map_name: str) -> None:
 LEVELS = {"de_nuke": -495, "de_vertigo": 11700, "de_train": -50}
 WALK_CELL = 24            # Rastergröße (Units) für den Map-Grundriss
 WALK_EVERY = 64           # jede wievielte Tick-Position (1 s) für den Grundriss gesammelt wird
-DATA_VERSION = 21  # erhöhen, wenn neue Stats dazukommen -> alte Einträge werden neu ausgewertet
+DATA_VERSION = 22 # erhöhen, wenn neue Stats dazukommen -> alte Einträge werden neu ausgewertet
 MOVING_SPEED = 100        # ab dieser Geschwindigkeit (Units/s) gilt ein Schuss als "in Bewegung"
 FIRST_SHOT_GAP = 32       # Ticks Pause (0,5 s), nach denen ein Schuss als "erster Schuss" zählt
 HIT_WINDOW = 2            # Ticks zwischen Schuss und Treffer-Event
@@ -1043,8 +1043,8 @@ def walk_grid(parser, map_name: str, start_tick: int, end_tick: int) -> dict[str
 
 REPLAY_STEP = 16          # Ticks zwischen zwei Replay-Bildern (64 Tick -> 4 Bilder pro Sekunde)
 REPLAY_TAIL = 3 * TICKRATE  # nach Rundenende noch 3 s zeigen
-GRENADES = {  # Event -> (Typ, Dauer in Ticks falls kein Ende-Event, Ende-Event)
-    "smokegrenade_detonate": ("smoke", 18 * TICKRATE, "smokegrenade_expired"),
+GRENADES = {  # Event -> (Typ, Dauer in Ticks falls kein Ende-Event, Ende-Event); Smoke in echten Demos 22,06 s
+    "smokegrenade_detonate": ("smoke", 22 * TICKRATE, "smokegrenade_expired"),
     "inferno_startburn": ("fire", 7 * TICKRATE, "inferno_expire"),
     "flashbang_detonate": ("flash", TICKRATE // 2, None),
     "hegrenade_detonate": ("he", TICKRATE // 2, None),
@@ -1053,8 +1053,9 @@ GRENADES = {  # Event -> (Typ, Dauer in Ticks falls kein Ende-Event, Ende-Event)
 
 
 def build_replay(parser, map_name, me, start_tick, end_ticks, boundaries, round_teams,
-                 names, deaths, winners, round_of) -> dict | None:
-    """Daten für das 2D-Replay: Positionen, Blickrichtung und Leben aller Spieler pro Runde."""
+                 names, deaths, winners, round_of, throws=()) -> dict | None:
+    """Daten für das 2D-Replay: Positionen, Blickrichtung und Leben aller Spieler pro Runde,
+    Granaten (Wirkung von t bis e) mit Flugbahnen aller Spieler (throws aus nade_throws())."""
     n_rounds = len(end_ticks)
     freeze = {}
     for e in ev(parser, "round_freeze_end"):
@@ -1108,18 +1109,18 @@ def build_replay(parser, map_name, me, start_tick, end_ticks, boundaries, round_
     # Granaten und Bombe
     nades = []
     for name, (kind, dur, end_name) in GRENADES.items():
-        ends = {}
+        ends = defaultdict(list)   # entityid -> Ende-Ticks (entityids werden über Runden wiederverwendet)
         if end_name:
             for e in ev(parser, end_name):
-                ends.setdefault(e.get("entityid"), int(e["tick"]))
+                ends[e.get("entityid")].append(int(e["tick"]))
         for e in ev(parser, name):
             t = int(e["tick"])
             r = round_of(t)
             x, y = num(e.get("x", e.get("X"))), num(e.get("y", e.get("Y")))
             if r < 0 or x is None or y is None:
                 continue
-            end = ends.get(e.get("entityid"))
-            end = end if end and end > t else t + dur
+            # erstes Ende danach, aber nicht das einer späteren Granate mit derselben entityid
+            end = min((te for te in ends.get(e.get("entityid"), ()) if t < te <= t + 2 * dur), default=t + dur)
             nades.append({"r": r, "t": t, "e": end, "k": kind, "x": round(x), "y": round(y),
                           "l": level_of(map_name, e.get("z", e.get("Z"))),
                           "p": idx.get(sid(e.get("user_steamid")), -1)})
@@ -1141,6 +1142,7 @@ def build_replay(parser, map_name, me, start_tick, end_ticks, boundaries, round_
         r = round_of(t)
         if r >= 0 and p is not None and yaw is not None:
             shots[r].append([t, p, round(yaw, 1)])
+    flights = nade_flights(throws, idx, round_of, map_name)
 
     rounds = []
     for r, (s, e, ts) in enumerate(windows):
@@ -1160,6 +1162,7 @@ def build_replay(parser, map_name, me, start_tick, end_ticks, boundaries, round_
             "nades": [{k: v for k, v in n.items() if k != "r"} for n in nades if n["r"] == r],
             "bomb": [{k: v for k, v in b.items() if k != "r"} for b in bomb if b["r"] == r],
             "shots": sorted(shots[r]),
+            "fly": flights.get(r, []),
         })
     return {
         "v": 1, "map": map_name, "tickrate": TICKRATE, "step": REPLAY_STEP, "stride": stride,
@@ -1377,12 +1380,118 @@ def simplify_path(pts: list[tuple[float, float]], eps: float) -> list[int]:
     return sorted(keep)
 
 
+def simplify_timed(pts: list[tuple[int, float, float]], eps: float) -> list[int]:
+    """Ramer-Douglas-Peucker mit Zeit (Synchronized Euclidean Distance): Abstand jedes Punkts zur Position, die
+    die Gerade zwischen zwei behaltenen Punkten zum selben Tick hätte. So bleibt beim Abspielen auch das Tempo
+    erhalten (Abpraller, Rollen). pts = [(Tick, x, y)], liefert die Indizes der behaltenen Punkte."""
+    keep = {0, len(pts) - 1}
+    stack = [(0, len(pts) - 1)]
+    while stack:
+        a, b = stack.pop()
+        (ta, ax, ay), (tb, bx, by) = pts[a], pts[b]
+        best, bi = -1.0, -1
+        for i in range(a + 1, b):
+            ti, px, py = pts[i]
+            f = (ti - ta) / (tb - ta) if tb > ta else 0.0
+            d = math.hypot(px - (ax + (bx - ax) * f), py - (ay + (by - ay) * f))
+            if d > best:
+                best, bi = d, i
+        if best > eps:
+            keep.add(bi)
+            stack += [(a, bi), (bi, b)]
+    return sorted(keep)
+
+
+def nade_rows(parser) -> list[dict]:
+    """Alle fliegenden Granaten aller Spieler aus parse_grenades() (einmal pro Demo, ~3 s)."""
+    try:
+        df = parser.parse_grenades()
+    except Exception:
+        return []
+    if df is None or len(df) == 0:
+        return []
+    df = df[df["grenade_type"].isin(list(NADE_CLASSES))]
+    if len(df) == 0:
+        return []
+    c = {k: df[k].tolist() for k in ("grenade_type", "grenade_entity_id", "x", "y", "z", "tick", "steamid")}
+    rows = []
+    for i in range(len(df)):
+        x, y = num(c["x"][i]), num(c["y"][i])
+        if x is None or y is None:
+            continue
+        rows.append({"_ent": c["grenade_entity_id"][i], "_k": NADE_CLASSES[c["grenade_type"][i]],
+                     "_t": int(c["tick"][i]), "_sid": sid(c["steamid"][i]), "x": x, "y": y, "z": num(c["z"][i])})
+    return rows
+
+
+def nade_end(s: list[dict], dets: dict) -> tuple[dict | None, int]:
+    """Detonation eines Wurfs: über entityid und Tick, Molotov über Werfer und Tick (das Feuer hat eine eigene
+    entityid). Ohne Detonation = erster Stillstand (Projektil bleibt liegen) oder letzter Tick."""
+    k, t0, t_last = s[0]["_k"], s[0]["_t"], s[-1]["_t"]
+    det = None
+    for e in dets.get(k, ()):
+        te = int(e["tick"])
+        if k == "fire":
+            if sid(e.get("user_steamid")) == s[0]["_sid"] and t_last - 2 <= te <= t_last + 8 \
+                    and (det is None or abs(te - t_last) < abs(int(det["tick"]) - t_last)):
+                det = e
+        elif e.get("entityid") == s[0]["_ent"] and t0 <= te <= t_last + 2:
+            det = e
+            break
+    if det is not None:
+        return det, int(det["tick"])
+    for a, b in zip(s, s[1:]):
+        if abs(a["x"] - b["x"]) + abs(a["y"] - b["y"]) + abs((a["z"] or 0) - (b["z"] or 0)) < 0.01:
+            return None, a["_t"]
+    return None, t_last
+
+
+def nade_throws(parser, round_of) -> list[tuple[list[dict], dict | None, int]]:
+    """Alle Würfe aller Spieler in Spielrunden: (Projektil-Zeilen, Detonations-Event oder None, End-Tick),
+    zeitlich sortiert. Grundlage für grenade_paths() (eigene) und die Flugbahnen im Replay (alle)."""
+    rows = nade_rows(parser)
+    if not rows:
+        return []
+    segs = sorted((s for s in nade_segments(rows) if round_of(s[0]["_t"]) >= 0), key=lambda s: s[0]["_t"])
+    dets = {k: ev(parser, name) for k, name in NADE_EVENTS.items()}
+    return [(s, *nade_end(s, dets)) for s in segs]
+
+
+def nade_path(s: list[dict], det: dict | None, t_end: int) -> list[dict]:
+    """Flugbahn bis zur Detonation, Detonationspunkt aus dem Event als letzter Punkt."""
+    path = [p for p in s if p["_t"] <= t_end] or s[:1]
+    if det is not None and num(det.get("x")) is not None and num(det.get("y")) is not None:
+        path = path + [{"_t": t_end, "x": num(det["x"]), "y": num(det["y"]), "z": num(det.get("z"))}]
+    return path
+
+
+NADE_FLY_EPS = 6          # Units: erlaubte Abweichung der Replay-Flugbahn zum selben Tick
+
+
+def nade_flights(throws: list, idx: dict, round_of, map_name: str) -> dict[int, list]:
+    """Flugbahnen aller Spieler fürs Replay, pro Runde: k Art, p Spieler-Index, t Wurf-Tick, l Ebene am Ende,
+    q = [dTick, x, y, ...] (dTick seit t, zeitlich vereinfacht, letzter Punkt = Detonation)."""
+    out: dict[int, list] = defaultdict(list)
+    for s, det, t_end in throws:
+        p = idx.get(s[0]["_sid"])
+        path = nade_path(s, det, t_end)
+        if p is None or len(path) < 2:
+            continue
+        t0 = path[0]["_t"]
+        keep = simplify_timed([(q["_t"], q["x"], q["y"]) for q in path], NADE_FLY_EPS)
+        flat = []
+        for i in keep:
+            flat += [path[i]["_t"] - t0, round(path[i]["x"]), round(path[i]["y"])]
+        out[round_of(t0)].append({"k": s[0]["_k"], "p": p, "t": t0, "l": level_of(map_name, path[-1]["z"]), "q": flat})
+    return out
+
+
 def nade_segments(rows: list[dict]) -> list[list[dict]]:
-    """Projektil-Zeilen eines Werfers in einzelne Würfe teilen. entityids werden über Runden wiederverwendet,
+    """Projektil-Zeilen in einzelne Würfe teilen. entityids werden über Runden wiederverwendet,
     deshalb beginnt bei einer Lücke in den Ticks ein neuer Wurf."""
     by_ent: dict = defaultdict(list)
     for r in rows:
-        by_ent[(r["_ent"], r["_k"])].append(r)
+        by_ent[(r["_ent"], r["_k"], r.get("_sid"))].append(r)
     segs = []
     for rs in by_ent.values():
         rs.sort(key=lambda r: r["_t"])
@@ -1396,7 +1505,7 @@ def nade_segments(rows: list[dict]) -> list[list[dict]]:
     return segs
 
 
-def grenade_paths(parser, me: str, map_name: str, round_of, my_team: list[int], hurts: list[dict],
+def grenade_paths(parser, throws: list, me: str, map_name: str, round_of, my_team: list[int], hurts: list[dict],
                   flash_per: dict) -> list[dict]:
     """Eigene Granaten mit Flugbahn, Wurfposition und Wirkung.
     Pro Wurf: k = smoke/flash/he/fire/decoy, r = Runde (0-basiert), s = Seite (2 = T, 3 = CT), t = Sekunden seit
@@ -1404,31 +1513,11 @@ def grenade_paths(parser, me: str, map_name: str, round_of, my_team: list[int], 
     l = Ebene am Ende, o = [X, Y, Z, Pitch, Yaw] einen Tick vor dem Wurf (für setpos/setang), m = Wurfart
     ("j" Sprung, "r" Laufen, "c" geduckt, "" stehend), e = Wirkung: Flash [Gegner, Mitspieler, Gegner-Blendzeit s],
     HE/Molotov [Schaden an Gegnern, Schaden an Mitspielern], x = True, wenn keine Detonation gefunden wurde."""
-    try:
-        df = parser.parse_grenades()
-    except Exception:
+    # throws ist zeitlich sortiert, damit ein Treffer bei überlappenden Molotovs dem früheren zugerechnet wird
+    mine = [t for t in throws if t[0][0]["_sid"] == me]
+    if not mine:
         return []
-    if df is None or len(df) == 0:
-        return []
-    df = df[df["grenade_type"].isin(list(NADE_CLASSES))]
-    df = df[df["steamid"].map(sid) == me]
-    if len(df) == 0:
-        return []
-    rows = []
-    for r in df.to_dict("records"):
-        x, y, z = num(r.get("x")), num(r.get("y")), num(r.get("z"))
-        if x is None or y is None:
-            continue
-        rows.append({"_ent": r.get("grenade_entity_id"), "_k": NADE_CLASSES[r["grenade_type"]], "_t": int(r["tick"]),
-                     "x": x, "y": y, "z": z})
-    if not rows:
-        return []
-    # zeitlich sortiert, damit ein Treffer bei überlappenden Molotovs dem früheren zugerechnet wird
-    segs = sorted((s for s in nade_segments(rows) if round_of(s[0]["_t"]) >= 0), key=lambda s: s[0]["_t"])
-
-    # Detonationen: über entityid und Tick zuordnen; Molotov über den Werfer (das Feuer hat eine eigene entityid)
-    dets = {k: [e for e in ev(parser, name) if k != "fire" or sid(e.get("user_steamid")) == me]
-            for k, name in NADE_EVENTS.items()}
+    segs = [s for s, _, _ in mine]
     fire_end = {}
     for e in ev(parser, "inferno_expire"):
         fire_end.setdefault(e.get("entityid"), []).append(int(e["tick"]))
@@ -1451,29 +1540,10 @@ def grenade_paths(parser, me: str, map_name: str, round_of, my_team: list[int], 
 
     my_hurts = [h for h in hurts if sid(h.get("attacker_steamid")) == me and "_dmg" in h]
     out = []
-    for s in segs:
-        k, t0, t_last = s[0]["_k"], s[0]["_t"], s[-1]["_t"]
+    for s, det, t_end in mine:
+        k, t0 = s[0]["_k"], s[0]["_t"]
         r = round_of(t0)
-        det = None
-        for e in dets[k]:
-            te = int(e["tick"])
-            if k == "fire":
-                if t_last - 2 <= te <= t_last + 8 and (det is None or abs(te - t_last) < abs(int(det["tick"]) - t_last)):
-                    det = e
-            elif e.get("entityid") == s[0]["_ent"] and t0 <= te <= t_last + 2:
-                det = e
-                break
-        if det is not None:
-            t_end = int(det["tick"])
-        else:   # Ende = erster Stillstand (Projektil bleibt liegen) oder letzter Tick
-            t_end = t_last
-            for a, b in zip(s, s[1:]):
-                if abs(a["x"] - b["x"]) + abs(a["y"] - b["y"]) + abs((a["z"] or 0) - (b["z"] or 0)) < 0.01:
-                    t_end = a["_t"]
-                    break
-        path = [p for p in s if p["_t"] <= t_end] or s[:1]
-        if det is not None and num(det.get("x")) is not None:   # Detonationspunkt aus dem Event als Ende
-            path = path + [{"x": num(det["x"]), "y": num(det["y"]), "z": num(det.get("z"))}]
+        path = nade_path(s, det, t_end)
         idx = simplify_path([(p["x"], p["y"]) for p in path], NADE_PATH_EPS)
         flat = []
         for i in idx:
@@ -2177,7 +2247,8 @@ def analyze_demo(path: Path, me: str) -> dict | None:
 
         flash_per: dict = {}
         flash = flash_stats(parser, me, deaths, round_of, team_of, flash_per)
-        nades = grenade_paths(parser, me, map_name, round_of, my_team, hurts, flash_per)
+        throws = nade_throws(parser, round_of)   # Granaten aller Spieler (eigene + Replay)
+        nades = grenade_paths(parser, throws, me, map_name, round_of, my_team, hurts, flash_per)
         wduels, oduels = weapon_duels(parser, me, duel_events)
         crosshair = crosshair_stats(parser, me, end_ticks, round_of)
         sprays, recoil_ref = spray_stats(parser, me, round_of)
@@ -2255,7 +2326,7 @@ def analyze_demo(path: Path, me: str) -> dict | None:
         def safe_replay():
             try:
                 return build_replay(parser, map_name, me, start_tick, end_ticks, boundaries, round_teams,
-                                    names, deaths, winners, round_of)
+                                    names, deaths, winners, round_of, throws)
             except Exception:
                 if os.environ.get("CS2_DEBUG"):
                     traceback.print_exc()

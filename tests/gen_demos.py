@@ -21,7 +21,7 @@ def make(seed, skill):
         alive = set(players); t = tick + 1500
         ev["round_freeze_end"].append({"tick": tick + 1000})
         ev.setdefault("buytime_ended", []).append({"tick": tick + 1000 + 1280})
-        eid = r * 10
+        eid = (r % 4) * 10   # wie in echten Demos: entityids kommen in späteren Runden wieder
         for kind, end_kind, off, dur in (("smokegrenade_detonate", "smokegrenade_expired", 1700, 1152), ("smokegrenade_detonate", "smokegrenade_expired", 1900, 1152),
                                          ("inferno_startburn", "inferno_expire", 2100, 448), ("flashbang_detonate", None, 1600, 0), ("hegrenade_detonate", None, 2300, 0)):
             eid += 1; gx, gy = point(rnd)

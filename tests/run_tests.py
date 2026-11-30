@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import io
 import json
+import math
 import re
 import shutil
 import subprocess
@@ -453,7 +454,9 @@ def nade_checks(p: str, m: dict, demo: dict, path: Path, start: int) -> None:
         hp[key] = hp.get(key, 100) - d
         if str(h["attacker_steamid"]) == ME:
             real.append((h["tick"], h["weapon"], d, team(str(h["user_steamid"]), h["tick"]) != team(ME, h["tick"])))
-    expire = {e["entityid"]: e["tick"] for e in ev.get("inferno_expire", [])}
+    expire = {}   # entityid -> Ende-Ticks (IDs kommen in späteren Runden wieder)
+    for e in ev.get("inferno_expire", []):
+        expire.setdefault(e["entityid"], []).append(e["tick"])
     parser = mock.DemoParser(str(path)) if not path.name.endswith(".gz") else None
     exp = []
     for evn, k in kinds.items():
@@ -465,7 +468,8 @@ def nade_checks(p: str, m: dict, demo: dict, path: Path, start: int) -> None:
             if k == "he":
                 hs = [h for h in real if t0 <= h[0] <= e["tick"] + 2 and h[1] == "hegrenade"]
             elif k == "fire":
-                hs = [h for h in real if e["tick"] <= h[0] <= expire.get(e["entityid"], 0) and h[1] == "inferno"]
+                end = min((x for x in expire.get(e["entityid"], []) if x > e["tick"]), default=0)
+                hs = [h for h in real if e["tick"] <= h[0] <= end and h[1] == "inferno"]
             if k in ("he", "fire"):
                 dmg = [sum(h[2] for h in hs if h[3]), sum(h[2] for h in hs if not h[3])]
             exp.append((t0, k, round(e["x"]), round(e["y"]), dmg))
@@ -490,6 +494,52 @@ def nade_checks(p: str, m: dict, demo: dict, path: Path, start: int) -> None:
     check(sum(n["e"][0] for n in fl) == m["flash"]["enemies"] and sum(n["e"][0] > 0 for n in fl) == m["flash"]["effective"],
           p + "Granaten: Flash-Wirkung passt nicht zu den Flash-Summen")
     check(sum(n["e"][0] for n in got if n["k"] in ("he", "fire")) <= m["util_damage"], p + "Granaten-Schaden über Utility-Schaden")
+
+    # Replay: Flugbahnen aller Spieler (Werfer, Wurf-Tick, Landung = Detonation, Tempo) und Restzeit der Smokes
+    rp = t.REPLAY_DIR.parent / m["replay"] if m.get("replay") else None
+    if not (rp and rp.is_file()):
+        check(False, p + "Replay-Datei fehlt")
+        return
+    txt = rp.read_text(encoding="utf-8")
+    data = json.loads(txt[txt.index("=", txt.index("]")) + 1:].rstrip(";").replace("<\\/", "</"))
+    pidx = {pl["id"]: i for i, pl in enumerate(data["players"])}
+    fly = sorted((f["t"], f["k"], f["p"], tuple(f["q"]), r) for r, R in enumerate(data["rounds"]) for f in R.get("fly", []))
+    want = sorted(((e["tick"] - mock.GRENADE_SIM[evn][1], k, pidx.get(str(e["user_steamid"]), -1), e)
+                   for evn, k in kinds.items() for e in ev.get(evn, []) if e["tick"] >= start),
+                  key=lambda w: w[:3])
+    check(len(fly) == len(want), p + f"Replay: {len(fly)} Flugbahnen statt {len(want)}")
+    ok_fly = ok_pos = True
+    flight_rows = {}
+    if parser is not None:   # Original-Flugpunkte der Attrappe pro (Wurf-Tick, Werfer)
+        gdf = parser.parse_grenades()
+        for row in gdf[gdf["grenade_type"].str.endswith("Projectile")].to_dict("records"):
+            flight_rows.setdefault(str(row["steamid"]), []).append(row)
+    for (t0, k, pi, q, r), (wt0, wk, wpi, e) in zip(fly, want):
+        ok_fly &= (t0, k, pi) == (wt0, wk, wpi) and q[0] == 0 and q[-3] == e["tick"] - t0 \
+            and list(q[-2:]) == [round(e["x"]), round(e["y"])] and r == rnd(e["tick"])
+        if parser is not None:   # zeitlich vereinfacht: jede Original-Position höchstens NADE_FLY_EPS (+ Rundung) daneben
+            st = parser._state(int(e["user_steamid"]), t0 - 1, True)
+            ok_pos &= [q[1], q[2]] == [round(st["x"]), round(st["y"])]
+            for row in flight_rows.get(str(e["user_steamid"]), []):
+                dt = row["tick"] - t0
+                if not 0 <= dt < q[-3]:
+                    continue
+                j = next(j for j in range(3, len(q), 3) if q[j] >= dt)
+                f = (dt - q[j - 3]) / max(1, q[j] - q[j - 3])
+                ix, iy = q[j - 2] + (q[j + 1] - q[j - 2]) * f, q[j - 1] + (q[j + 2] - q[j - 1]) * f
+                if row["grenade_entity_id"] == e["entityid"] + mock.GRENADE_SIM[
+                        next(n for n, kk in kinds.items() if kk == k)][3]:
+                    ok_pos &= math.hypot(ix - row["x"], iy - row["y"]) <= t.NADE_FLY_EPS + 1.5
+    check(ok_fly, p + "Replay: Flugbahn mit falschem Werfer, Wurf-Tick oder Landepunkt")
+    check(ok_pos, p + "Replay: Flugbahn weicht von den Flugpunkten der Demo ab")
+    exp_end = {}
+    for e in ev.get("smokegrenade_expired", []):
+        exp_end.setdefault(e["entityid"], []).append(e["tick"])
+    smokes = [n for R in data["rounds"] for n in R["nades"] if n["k"] == "smoke"]
+    ok_sm = all(n["e"] == min((x for x in exp_end.get(e["entityid"], []) if x > e["tick"]), default=e["tick"] + 22 * t.TICKRATE)
+                for n, e in zip(sorted(smokes, key=lambda n: n["t"]),
+                                sorted((e for e in ev["smokegrenade_detonate"] if e["tick"] >= start), key=lambda e: e["tick"])))
+    check(ok_sm and smokes, p + "Replay: Smoke-Ende passt nicht zu smokegrenade_expired")
 
 
 def live_tests(work: Path) -> None:

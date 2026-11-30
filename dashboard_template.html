@@ -203,6 +203,12 @@
   .rp-pl{display:grid;grid-template-columns:1fr 70px;gap:8px;align-items:center;font-size:12px;margin:3px 0}
   .rp-pl span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .rp-pl.me span:first-child{color:#fff;font-weight:700}
+  .rp-ut{display:grid;grid-template-columns:1fr 46px 44px;gap:6px;align-items:center;font-size:12px;margin:3px 0}
+  .rp-ut>span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .rp-ut>span:first-child i{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:5px;vertical-align:0}
+  .rp-ut b{font-weight:600}
+  .rp-ut-s{text-align:right;font-variant-numeric:tabular-nums;font-family:var(--hud)}
+  .rp-ut.warn .rp-ut-s{color:var(--bad);font-weight:700}
   .rp-pl.dead{opacity:.4;text-decoration:line-through}
   .hpbar{height:6px;background:#2a2f3a;border-radius:3px;overflow:hidden}
   .hpbar i{display:block;height:100%}
@@ -1990,6 +1996,9 @@ const SP_RESULT = { k: ["Kill ✓", "up"], d: ["gestorben ✗", "down"], kd: ["K
 const SP_BEFORE_S = 3;   // so viele Sekunden vor der Salve startet das Replay
 const SP_PANEL_BEFORE_S = 0.5, SP_PANEL_AFTER_S = 1.5;   // so lange um die Salve herum zeigt das Replay das Spray
 const SHOT_SHOW_S = 0.25, SHOT_LEN = 900;                 // Schusslinien: Sichtbarkeit (s) und Länge (Units)
+const NADE_TRAIL_S = 1, SMOKE_FADE_S = 2;                 // Replay: Spur nach der Landung (s), Smoke löst sich auf (s)
+const NADE_COL = { smoke: "205,210,220", flash: "255,244,170", he: "239,68,68", fire: "255,140,40", decoy: "200,200,120" };
+const NADE_NAME = { smoke: "Smoke", fire: "Molotov", decoy: "Decoy" };
 const sprayRefCache = {};
 const sprayRef = w => sprayRefCache[w] ||= sprayAgg(DATA.matches, w).ref;   // Originalmuster über alle Matches
 const sprayKey = (m, s) => `${m.file}|${s[4]}`;
@@ -2588,6 +2597,7 @@ function startReplay(m, data, roundIdx, startTick) {
       <canvas id="rpCanvas"></canvas>
       <div class="rp-side">
         <div id="rpTeams"></div>
+        <div id="rpUtil" class="rp-util"></div>
         <div id="rpSpray" class="rp-spray"></div>
         <h3 class="sub" style="margin:14px 0 6px">Killfeed</h3>
         <div id="rpFeed"></div>
@@ -2751,18 +2761,29 @@ function drawReplay() {
   const levelOf = (p, F) => st === 5 ? F[p * st + 4] : 0;
   const dim = l => (st === 5 && l !== RP.lvl) ? 0.28 : 1;
 
-  // Granaten
+  // Granaten: Wirkung (Smoke, Feuer, Decoy mit Restzeit als Ring und Zahl)
+  const timerRing = (x, y, rad, left, total, col) => {
+    g.strokeStyle = "rgba(0,0,0,.45)"; g.lineWidth = 3.5 * dpr; g.beginPath(); g.arc(x, y, rad, 0, 7); g.stroke();
+    g.strokeStyle = col; g.lineWidth = 2.5 * dpr;
+    g.beginPath(); g.arc(x, y, rad, -Math.PI / 2, -Math.PI / 2 + 2 * Math.PI * Math.max(0, left / total)); g.stroke();
+    g.font = `700 ${11 * dpr}px Bahnschrift, "DejaVu Sans Condensed", system-ui`; g.textAlign = "center"; g.textBaseline = "middle";
+    g.lineWidth = 3 * dpr; g.strokeStyle = "rgba(0,0,0,.75)"; g.strokeText(Math.ceil(left), x, y);
+    g.fillStyle = "#fff"; g.fillText(Math.ceil(left), x, y);
+    g.textAlign = "start"; g.textBaseline = "alphabetic";
+  };
   R.nades.forEach(n => {
     if (n.t > t || t > n.e) return;
-    const x = V.sx(n.x), y = V.sy(n.y), age = (t - n.t) / tr;
+    const x = V.sx(n.x), y = V.sy(n.y), age = (t - n.t) / tr, left = (n.e - t) / tr, total = (n.e - n.t) / tr;
     g.globalAlpha = dim(n.l);
-    if (n.k === "smoke") {
-      const rr = 144 * V.unit * Math.min(1, age / 1.2);
-      g.fillStyle = "rgba(190,195,205,.55)"; g.beginPath(); g.arc(x, y, rr, 0, 7); g.fill();
-      g.strokeStyle = "rgba(230,235,240,.7)"; g.lineWidth = 1.5 * dpr; g.stroke();
+    if (n.k === "smoke") {   // baut sich in 1,2 s auf, löst sich in den letzten SMOKE_FADE_S auf
+      const rr = 144 * V.unit * Math.min(1, age / 1.2), fade = Math.min(1, left / SMOKE_FADE_S);
+      g.fillStyle = `rgba(190,195,205,${0.55 * fade})`; g.beginPath(); g.arc(x, y, rr, 0, 7); g.fill();
+      g.strokeStyle = `rgba(230,235,240,${0.7 * fade})`; g.lineWidth = 1.5 * dpr; g.stroke();
+      timerRing(x, y, Math.max(9 * dpr, Math.min(rr * 0.45, 13 * dpr)), left, total, left < SMOKE_FADE_S ? "#ef4444" : "rgba(255,255,255,.95)");
     } else if (n.k === "fire") {
       g.fillStyle = "rgba(255,120,30,.38)"; g.beginPath(); g.arc(x, y, 110 * V.unit, 0, 7); g.fill();
       g.strokeStyle = "rgba(255,170,60,.8)"; g.lineWidth = 1.5 * dpr; g.stroke();
+      timerRing(x, y, 10 * dpr, left, total, "rgba(255,190,90,.95)");
     } else if (n.k === "flash") {
       const k = 1 - age / 0.5;
       g.fillStyle = `rgba(255,255,255,${0.7 * k})`; g.beginPath(); g.arc(x, y, (60 + 160 * (1 - k)) * V.unit, 0, 7); g.fill();
@@ -2771,6 +2792,29 @@ function drawReplay() {
       g.strokeStyle = `rgba(239,68,68,${k})`; g.lineWidth = 3 * dpr; g.beginPath(); g.arc(x, y, (80 + 270 * (1 - k)) * V.unit, 0, 7); g.stroke();
     } else if (n.k === "decoy") {
       g.fillStyle = "rgba(200,200,120,.6)"; g.beginPath(); g.arc(x, y, 4 * dpr, 0, 7); g.fill();
+    }
+    g.globalAlpha = 1;
+  });
+
+  // Flugbahnen aller Spieler: Spur bis zur aktuellen Position, nach der Landung NADE_TRAIL_S ausblenden.
+  // f.q = [dTick, x, y, ...] ab dem Wurf-Tick f.t (zeitlich vereinfacht, dazwischen linear).
+  (R.fly || []).forEach(f => {
+    const q = f.q, dt = t - f.t, land = q[q.length - 3];
+    if (dt < 0 || dt > land + NADE_TRAIL_S * tr) return;
+    let i = 3;
+    while (i < q.length - 3 && q[i] < dt) i += 3;
+    const k = dt >= land ? 1 : Math.max(0, Math.min(1, (dt - q[i - 3]) / Math.max(1, q[i] - q[i - 3])));
+    const cx = q[i - 2] + (q[i + 1] - q[i - 2]) * k, cy = q[i - 1] + (q[i + 2] - q[i - 1]) * k;
+    const fade = dt <= land ? 1 : 1 - (dt - land) / (NADE_TRAIL_S * tr), col = NADE_COL[f.k] || "220,220,220";
+    const mine = data.players[f.p] && data.players[f.p].me;
+    g.globalAlpha = dim(f.l) * fade;
+    g.strokeStyle = `rgba(${col},${mine ? 0.95 : 0.7})`; g.lineWidth = (mine ? 2 : 1.4) * dpr; g.setLineDash([4 * dpr, 3 * dpr]);
+    g.beginPath(); g.moveTo(V.sx(q[1]), V.sy(q[2]));
+    for (let j = 3; j < i; j += 3) g.lineTo(V.sx(q[j + 1]), V.sy(q[j + 2]));
+    g.lineTo(V.sx(cx), V.sy(cy)); g.stroke(); g.setLineDash([]);
+    if (dt <= land) {   // fliegende Granate: Farbe = Art, Rand = Team des Werfers
+      g.fillStyle = `rgb(${col})`; g.beginPath(); g.arc(V.sx(cx), V.sy(cy), 3.5 * dpr, 0, 7); g.fill();
+      g.strokeStyle = R.teams[f.p] === 2 ? "#d9a441" : "#5b9bd5"; g.lineWidth = 1.5 * dpr; g.stroke();
     }
     g.globalAlpha = 1;
   });
@@ -2896,6 +2940,14 @@ function drawReplay() {
     <h3 class="sub" style="margin:12px 0 6px;color:var(--ct)">CT</h3>${teamList(3)}`;
   const nm = p => p >= 0 ? esc(data.players[p].name) : "Welt";
   const tcol = p => p >= 0 && R.teams[p] === 2 ? "var(--t)" : "var(--ct)";
+  // Aktive Smokes/Molotovs/Decoys mit Restzeit, zuerst die, die als Nächstes ausgehen
+  const util = R.nades.filter(n => NADE_NAME[n.k] && n.t <= t && t <= n.e).sort((a, b) => a.e - b.e);
+  $("#rpUtil").innerHTML = util.length ? `<h3 class="sub" style="margin:12px 0 6px">Aktive Granaten</h3>` + util.map(n => {
+    const left = (n.e - t) / tr, pct = Math.max(0, Math.min(100, (n.e - t) / Math.max(1, n.e - n.t) * 100));
+    const warn = n.k === "smoke" && left < SMOKE_FADE_S;
+    return `<div class="rp-ut ${warn ? "warn" : ""}"><span><i style="background:rgb(${NADE_COL[n.k]})"></i>${NADE_NAME[n.k]} <b style="color:${tcol(n.p)}">${nm(n.p)}</b></span>
+      <span class="hpbar"><i style="width:${pct}%;background:rgb(${NADE_COL[n.k]})"></i></span><span class="rp-ut-s">${left.toFixed(1).replace(".", ",")} s</span></div>`;
+  }).join("") : "";
   $("#rpFeed").innerHTML = R.kills.filter(k => k.t <= t).slice(-7).reverse().map(k =>
     `<div class="rp-kill"><span style="color:${tcol(k.a)}">${nm(k.a)}</span> <span class="tag">${wName(k.w)}${k.hs ? " · HS" : ""}</span> <span style="color:${tcol(k.v)}">${nm(k.v)}</span></div>`
   ).join("") || `<div class="sub">noch keine Kills</div>`;

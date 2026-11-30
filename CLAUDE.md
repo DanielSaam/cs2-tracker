@@ -230,11 +230,22 @@ Eigenheiten echter Demos:
   HE-/Molotov-Schaden pro Granate = `util_damage` (HE-Direkttreffer im Flug = 1 Schaden, deshalb Fenster ab Wurf).
   Offen: ob `setpos`/`setang` aus `o` im Spiel genau die Wurfposition trifft (Z = Füße).
   Dashboard: Reiter „Granaten“ (`setupNades`, `drawNades`, Stammgranaten = `nadeClusters`, Umkreis `NADE_CLUSTER`).
+  Ab Datenversion 22: `parse_grenades()` nur einmal pro Demo (`nade_throws()` = alle Würfe aller Spieler mit Detonation
+  über `nade_end()`), daraus `grenade_paths()` (eigene) und im Replay `fly` pro Runde (`nade_flights()`): k, p, t =
+  Wurf-Tick, l, q = [dTick, x, y, …], zeitlich vereinfacht (`simplify_timed()`, Abstand zur Position zum selben Tick
+  ≤ `NADE_FLY_EPS`), letzter Punkt = Detonation. Geprüft mit 3 echten Demos: `nades` vorher/nachher gleich, alle 735
+  Detonationen haben eine Flugbahn, die dort endet. Wirkungsdauer im Replay (`nades` t…e): Smoke bis
+  `smokegrenade_expired` = 22,06 s (Ersatz 22 s, vorher fest 18 s), Molotov `inferno_expire` (5–7 s), Decoy
+  `decoy_detonate` (~15 s). Ende-Events über entityid UND erstes Ende danach zuordnen (IDs kommen wieder; vorher bekamen
+  spätere Smokes 18 s oder einmal 809 s). Der Generator vergibt entityids deshalb wie echte Demos mehrfach (`r % 4`).
+  Dashboard: `drawReplay()` zeichnet Spur + fliegende Granate (Farbe = Art `NADE_COL`, Rand = Team), nach der Landung
+  `NADE_TRAIL_S` ausblenden; Smoke/Molotov mit Restzeit-Ring (`timerRing`), Smoke blasst in den letzten
+  `SMOKE_FADE_S` aus (Ring rot), Seitenleiste `#rpUtil` „Aktive Granaten“ mit Restzeit.
 - Attrappe und Generator: nie über Sets von Strings iterieren, wenn davon Zufall abhängt (`sorted()` davor), sonst
   ändern sich die Testdaten pro Prozess (hat einmal die Abdeckungsprüfung von `death_ctx` wackeln lassen).
 - Attrappe: Zufall nur mit int-Seeds (`hash()` von Strings ändert sich pro Prozess, Nachrechnungen weichen sonst ab).
 
 ## Ideen für später
 
-Granaten-Flugbahnen im 2D-Replay (fliegende Granaten aller Spieler), Ziele, weitere Tipps aus dem Brainstorming (Map-Pool für den Veto, Crosshair seitlich/vertikal als eigener Tipp,
+Weitere Tipps aus dem Brainstorming (Map-Pool für den Veto, Crosshair seitlich/vertikal als eigener Tipp,
 Todeszeitpunkt in der Runde, Spray nach Kugel-Nummer, Gegenstrafen im Duell, ungenutzte Granaten), KI-Coach Stufe B (Fragen stellen, Abendbericht), Zugriff vom Handy (Live-Server im LAN mit PIN), Game State Integration für Live-Daten im Match.
