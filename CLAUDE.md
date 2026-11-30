@@ -76,6 +76,12 @@ Der Tracker soll auch unter Linux laufen: keine Windows-only-APIs ohne `sys.plat
   Reiter (`TABS`, `curTab`, Hash in der URL): Alle Reiter werden gerendert, inaktive per CSS versteckt, damit die
   Event-Handler bestehen bleiben. Reiterwechsel ruft `render()` neu auf, weil Canvas-Grafiken ihre Breite nur sichtbar messen.
   Neue Karten in den passenden `<div class="tab" data-tab="…">` einhängen.
+  Stil „Taktik-HUD“: Farben nur über die CSS-Variablen in `:root` (`--t` Gold = Akzent, `--ct` Blau, `--good/--meh/--bad`),
+  Überschriften, Reiter, Kachel-Zahlen in `--hud` (Bahnschrift, unter Linux Ersatzschriften). Kacheln mit METRICS-Schlüssel
+  werden über `quality()` gegen den Richtwert eingefärbt (`QUAL_MEH` = Anzeige-Toleranz), `formStrip()` = letzte 10
+  Matches, Highlights farbig nach Art (Ace/4K/Clutch/3K). Farbe pro Reiter über `--sec` (`[data-tab=…]`), eigene
+  SVG-Icons in `ICONS` (`ico()`, Kartentitel automatisch über `H2_ICONS`/`decorateTitles()`), `#bgArt` = Radar der
+  gewählten bzw. meistgespielten Map als Hintergrund rechts (`setBgArt()`, nur wenn das Bild unter `maps/` lädt).
 - `start.bat` – legt `.venv` über den `py`-Starter an, installiert `demoparser2`, startet den Tracker.
   `start.sh` macht dasselbe unter Linux (`.venv-linux`, falls schon eine Windows-`.venv` im Ordner liegt).
   `.gitattributes` erzwingt LF für `.sh` und CRLF für `.bat`; `.sh` sind in Git ausführbar (`git update-index --chmod=+x`).

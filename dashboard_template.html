@@ -5,35 +5,88 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>CS2 Tracker</title>
 <style>
+  /* Stil „Taktik-HUD“: Gunmetal-Flächen, T-Gold als Akzent, CT-Blau, schmale Schrift für Überschriften und Zahlen.
+     Bahnschrift ist bei Windows dabei, unter Linux greifen die Ersatzschriften. */
   :root{
-    --bg:#0f1115; --panel:#171a21; --panel2:#1e222b; --line:#2a2f3a;
-    --text:#e7e9ee; --muted:#8d93a1; --accent:#f0a020; --good:#3fbf7f; --bad:#e5534b; --ct:#5b9bd5; --t:#d9a441;
+    --bg:#0e1013; --panel:#16191e; --panel2:#1f232a; --line:#2b3038; --line2:#3a3528;
+    --text:#ece9e1; --muted:#8f8c82; --accent:#e8b23a; --good:#4fbf74; --meh:#e0a53a; --bad:#e5534b; --ct:#6f9be0; --t:#e8b23a;
+    --hud:Bahnschrift,"DIN Alternate","Barlow Semi Condensed","Roboto Condensed","Arial Narrow",system-ui,sans-serif;
   }
   *{box-sizing:border-box}
-  body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
-  header{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;padding:18px 24px;border-bottom:1px solid var(--line)}
-  h1{margin:0;font-size:20px;letter-spacing:.3px}
+  /* Hintergrund: farbige Lichtflecken (T-Gold oben links, CT-Blau rechts, Violett unten) */
+  body{margin:0;color:var(--text);font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+    background:radial-gradient(900px 600px at 0% 0%,rgba(232,178,58,.13),transparent 70%),
+      radial-gradient(900px 700px at 100% 35%,rgba(70,120,230,.14),transparent 70%),
+      radial-gradient(1000px 600px at 30% 100%,rgba(150,90,230,.10),transparent 70%),var(--bg);
+    background-attachment:fixed}
+  /* Radar der gewählten (sonst meistgespielten) Map groß am rechten Rand, eingefärbt und nach links ausgeblendet */
+  #bgArt{position:fixed;top:0;right:0;bottom:0;width:min(62vw,1000px);pointer-events:none;z-index:0;overflow:hidden}
+  #bgArt .img{position:absolute;right:-12%;top:50%;width:115%;aspect-ratio:1;transform:translateY(-46%) rotate(-8deg);
+    background:center/contain no-repeat;opacity:0;transition:opacity .6s;
+    filter:grayscale(1) sepia(1) hue-rotate(185deg) saturate(2.2) brightness(.9);
+    -webkit-mask-image:linear-gradient(90deg,transparent 5%,#000 55%);mask-image:linear-gradient(90deg,transparent 5%,#000 55%)}
+  #bgArt .img.on{opacity:.3}
+  #bgArt .name{position:absolute;right:18px;bottom:-0.12em;font:700 clamp(80px,13vw,210px)/1 var(--hud);letter-spacing:6px;
+    text-transform:uppercase;color:transparent;-webkit-text-stroke:1.5px rgba(232,178,58,.16);white-space:nowrap}
+  header,main,.toast{position:relative;z-index:1}
+  header{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;padding:16px 24px;
+    border-bottom:1px solid var(--line2);
+    background:repeating-linear-gradient(135deg,transparent 0 14px,rgba(232,178,58,.035) 14px 15px),
+      linear-gradient(90deg,rgba(232,178,58,.10),rgba(20,23,27,.6) 40%,rgba(70,120,230,.10))}
+  /* Icons (eigene SVG-Pfade, Linien in currentColor) */
+  .ico{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;vertical-align:-3px;flex:none}
+  .ico .f{fill:currentColor;stroke:none}
+  h1 .ico{width:24px;height:24px;color:var(--accent);margin-right:8px;vertical-align:-4px}
+  h1{margin:0;font:600 22px/1.2 var(--hud);letter-spacing:2px;text-transform:uppercase}
   h1 span{color:var(--accent)}
+  h1 #pname{text-transform:none;letter-spacing:.5px}
   .sub{color:var(--muted);font-size:12px}
   .filters{display:flex;gap:8px;flex-wrap:wrap}
-  select{background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:7px 10px;font:inherit}
+  select{background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:3px;padding:7px 10px;font:inherit}
+  select:hover{border-color:#4a4536}
   main{padding:20px 24px;max-width:1400px;margin:0 auto;display:grid;gap:16px}
-  .tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
-  .tile{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
-  .tile .lbl{color:var(--muted);font-size:12px;text-transform:uppercase;letter-spacing:.6px}
-  .tile .val{font-size:26px;font-weight:650;margin-top:2px;font-variant-numeric:tabular-nums}
-  .tile .delta{font-size:12px;margin-top:2px;font-variant-numeric:tabular-nums}
+  /* Form der letzten Matches: ein Kästchen pro Match, oben Ergebnis, unten Rating */
+  .form{display:flex;align-items:stretch;gap:4px;flex-wrap:wrap}
+  .form .fl .ico{color:var(--accent);margin-right:4px}
+  .form .fl{font:600 12px var(--hud);letter-spacing:1.5px;text-transform:uppercase;color:var(--muted);align-self:center;margin-right:8px}
+  .form .fm{width:46px;background:var(--panel);border:1px solid var(--line);border-top:3px solid var(--q,#666);padding:3px 0 4px;
+    text-align:center;cursor:pointer;font-family:var(--hud);font-variant-numeric:tabular-nums}
+  .form .fm:hover{background:var(--panel2)}
+  .form .fm b{display:block;font-size:14px;color:var(--q)}
+  .form .fm span{font-size:11px;color:var(--muted)}
+  .tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(128px,1fr));gap:10px}
+  /* Farbe der Kante = Bewertung gegen den Richtwert (--q), Ecke unten rechts abgeschrägt */
+  .tile{position:relative;background:linear-gradient(135deg,color-mix(in srgb,var(--ic,#888) 9%,var(--panel)),rgba(22,25,30,.92) 55%);border:1px solid var(--line);border-left:3px solid var(--q,var(--line));padding:12px 14px 10px;
+    clip-path:polygon(0 0,100% 0,100% calc(100% - 12px),calc(100% - 12px) 100%,0 100%)}
+  .tile .lbl{color:var(--muted);font:500 12px var(--hud);text-transform:uppercase;letter-spacing:1.2px;display:flex;justify-content:space-between;gap:6px}
+  .tile .lbl .ref{letter-spacing:.3px;text-transform:none;opacity:.8}
+  .tile .val{font:600 30px/1.1 var(--hud);margin-top:3px;font-variant-numeric:tabular-nums;color:var(--qv,var(--text))}
+  .tile .delta{font-size:12px;margin-top:3px;font-variant-numeric:tabular-nums}
+  .tile.q-good{--q:var(--good)} .tile.q-meh{--q:var(--meh)} .tile.q-bad{--q:var(--bad);--qv:#f08a80}
+  .tile.hero .csr.big{font-size:30px}
+  .tile.hero{--q:var(--accent);background:linear-gradient(120deg,rgba(150,90,230,.22),rgba(22,25,30,.92) 65%)}
+  .tile .lbl .ico{color:var(--ic);margin-right:5px;width:15px;height:15px}
+  .tile>.ico.big{position:absolute;right:10px;bottom:12px;width:44px;height:44px;color:var(--ic);opacity:.16;stroke-width:1.4}
+  @media(min-width:1000px){.tiles .tile.hero{grid-column:span 2}}
   .up{color:var(--good)} .down{color:var(--bad)} .flat{color:var(--muted)}
   .grid2{display:grid;grid-template-columns:2fr 1fr;gap:16px}
   .grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}
   @media(max-width:1000px){.grid2,.grid3{grid-template-columns:1fr}}
-  .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px}
-  .card h2{margin:0 0 12px;font-size:14px;font-weight:600;display:flex;justify-content:space-between;align-items:center;gap:8px}
+  .card{background:rgba(22,25,30,.8);border:1px solid var(--line);border-radius:4px;padding:16px;box-shadow:inset 0 1px 0 rgba(255,255,255,.03)}
+  .card h2{margin:0 0 12px;font:600 14px var(--hud);letter-spacing:1.4px;text-transform:uppercase;display:flex;justify-content:space-between;align-items:center;gap:8px}
+  /* Farbe pro Reiter (--sec): Balken und Verlauf hinter den Kartentiteln, Icon und Linie im Reiter */
+  .card>h2{border-left:3px solid var(--sec);padding:4px 0 4px 13px;margin-left:-16px;
+    background:linear-gradient(90deg,color-mix(in srgb,var(--sec) 16%,transparent),transparent 55%)}
+  .card>h2 .ht{display:inline-flex;align-items:center;gap:7px} .card>h2 .ht .ico{color:var(--sec)}
+  :root{--sec:var(--accent)}
+  [data-tab=overview]{--sec:#e8b23a} [data-tab=aim]{--sec:#ff6b5a} [data-tab=duels]{--sec:#ff9640} [data-tab=utility]{--sec:#3fd0b0}
+  [data-tab=nades]{--sec:#8ad04a} [data-tab=heatmap]{--sec:#ff5fa2} [data-tab=spray]{--sec:#5ec8ff} [data-tab=matches]{--sec:#a08cff}
+  .card h2 select,.card h2 .mini,.card h2 .sub,.card h2 label{font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;letter-spacing:0;text-transform:none}
   .card h2 select{padding:4px 8px;font-size:12px}
   canvas{width:100%;display:block}
   table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
   th,td{padding:7px 8px;text-align:right;border-bottom:1px solid var(--line);white-space:nowrap}
-  th{color:var(--muted);font-weight:500;font-size:12px;cursor:pointer;user-select:none}
+  th{color:var(--muted);font:500 12px var(--hud);letter-spacing:.8px;text-transform:uppercase;cursor:pointer;user-select:none}
   th:first-child,td:first-child,#mt th:nth-child(2),#mt td:nth-child(2){text-align:left}
   tbody tr:hover{background:var(--panel2)}
   .scroll{max-height:520px;overflow:auto}
@@ -45,7 +98,7 @@
   .kv div:nth-child(odd){color:var(--muted)}
   .kv div:nth-child(even){text-align:right;font-variant-numeric:tabular-nums}
   .sides{display:grid;grid-template-columns:1fr 1fr;gap:12px}
-  .side{border-radius:10px;padding:12px;background:var(--panel2)}
+  .side{border-radius:3px;padding:12px;background:var(--panel2);border-top:3px solid var(--sc,var(--line))}
   .side h3{margin:0 0 8px;font-size:13px}
   .tips li{margin:6px 0}
   .week h2{flex-wrap:wrap}
@@ -62,24 +115,26 @@
   .me td{color:var(--accent);font-weight:600}
   .overlay{position:fixed;inset:0;background:rgba(0,0,0,.65);display:none;align-items:flex-start;justify-content:center;padding:40px 16px;overflow:auto;z-index:10}
   .overlay.open{display:flex}
-  .modal{background:var(--panel);border:1px solid var(--line);border-radius:14px;max-width:1100px;width:100%;padding:20px;display:grid;gap:16px}
+  .modal{background:var(--panel);border:1px solid var(--line);border-top:3px solid var(--accent);border-radius:4px;max-width:1100px;width:100%;padding:20px;display:grid;gap:16px}
   .modal .top{display:flex;justify-content:space-between;align-items:center;gap:12px}
-  .modal h2{margin:0;font-size:18px}
-  .close{background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:6px 12px;cursor:pointer;font:inherit}
+  .modal h2{margin:0;font:600 20px var(--hud);letter-spacing:1px}
+  .close{background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:3px;padding:6px 12px;cursor:pointer;font:inherit}
   .strip{display:flex;flex-wrap:wrap;gap:4px}
   .rd{width:34px;border-radius:6px;padding:4px 0 3px;text-align:center;font-size:11px;line-height:1.25;background:var(--panel2);border-bottom:3px solid var(--bad)}
   .rd.w{border-bottom-color:var(--good)}
   .rd .no{color:var(--muted);font-size:10px}
   .rd .kk{font-weight:700;font-size:13px}
   .rd.half{margin-left:10px}
-  .tag{display:inline-block;font-size:10px;padding:0 4px;border-radius:4px;background:#2b3240;color:var(--muted)}
+  .tag{display:inline-block;font-size:10px;padding:0 5px;border-radius:2px;background:#262b33;color:#a9a597;border:1px solid #323844}
   .split{display:grid;grid-template-columns:1fr 1fr;gap:16px}
   .split>*{min-width:0;overflow-x:auto}   /* breite Tabellen scrollen in ihrer Spalte statt die Seite zu verbreitern */
   @media (max-width:1180px){.modal .split{grid-template-columns:1fr}}
   @media(max-width:900px){.split{grid-template-columns:1fr}}
   .modal .tiles{grid-template-columns:repeat(auto-fit,minmax(120px,1fr))}
   .modal .delta{display:none}
-  .modal .tile .val{font-size:22px}
+  .modal .tile{padding:10px 10px 8px}
+  .modal .tile .lbl{letter-spacing:.6px}
+  .modal .tile .val{font-size:22px;white-space:nowrap}
   .hm-controls{display:flex;flex-wrap:wrap;gap:8px}
   .hm-controls select{padding:4px 8px;font-size:12px}
   .hm-wrap{display:grid;grid-template-columns:minmax(0,1fr) 260px;gap:16px;align-items:start}
@@ -146,22 +201,27 @@
   h2 .mode{font-size:12px;margin-left:6px}
   .csflow .arrow{color:var(--muted)}
   .tabs{display:flex;flex-wrap:wrap;gap:4px;border-bottom:1px solid var(--line)}
-  .tabs button{background:none;border:0;border-bottom:2px solid transparent;color:var(--muted);font:inherit;font-weight:600;
-    padding:8px 14px;cursor:pointer;margin-bottom:-1px}
-  .tabs button:hover{color:var(--text)}
-  .tabs button.on{color:var(--text);border-bottom-color:var(--accent)}
+  .tabs button{background:none;border:0;border-bottom:2px solid transparent;color:var(--muted);font:600 14px var(--hud);
+    letter-spacing:1.2px;text-transform:uppercase;padding:9px 14px;cursor:pointer;margin-bottom:-1px}
+  .tabs button .ico{color:var(--sec);margin-right:6px;opacity:.7}
+  .tabs button:hover{color:var(--text)} .tabs button:hover .ico{opacity:1}
+  .tabs button.on{color:var(--sec);border-bottom-color:var(--sec);background:linear-gradient(0deg,color-mix(in srgb,var(--sec) 16%,transparent),transparent)}
+  .tabs button.on .ico{opacity:1}
   .tab{display:none;gap:16px}
   .tab.on{display:grid}
-  .btn{background:var(--accent);color:#111;border:0;border-radius:8px;padding:7px 14px;font:inherit;font-weight:650;cursor:pointer}
+  .btn{background:var(--accent);color:#1a1204;border:0;border-radius:3px;padding:7px 14px;font:inherit;font-weight:650;cursor:pointer}
   .hl{display:grid;grid-template-columns:54px minmax(0,1fr) auto;gap:12px;align-items:center;padding:10px 0;border-bottom:1px solid var(--line)}
   .hl:last-child{border-bottom:0}
-  .hl .pts{font-weight:750;font-size:18px;text-align:center;border-radius:10px;padding:6px 0;background:var(--panel2);font-variant-numeric:tabular-nums}
-  .hl .pts.gold{background:linear-gradient(135deg,#f0a020,#c2410c);color:#111}
-  .hl .pts.silver{background:#3a4150}
+  /* Punkte-Abzeichen: Farbe nach Art des Highlights (--k), ab 70 Punkten gefüllt */
+  .hl{--k:#7b8496}
+  .hl .pts{font:600 19px var(--hud);text-align:center;padding:5px 0;font-variant-numeric:tabular-nums;color:var(--k);
+    background:color-mix(in srgb,var(--k) 14%,var(--panel2));border-left:3px solid var(--k)}
+  .hl .pts.top{background:var(--k);color:#14110a}
+  .hl.ace{--k:#ffd24a} .hl.k4{--k:#f0803c} .hl.clutch{--k:#b98cff} .hl.k3{--k:#6f9be0}
   .hl .ttl{font-weight:650}
   .hl .meta{color:var(--muted);font-size:12px;margin-top:2px}
   .hl .acts{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
-  .mini{background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:7px;padding:5px 9px;font:inherit;font-size:12px;cursor:pointer;white-space:nowrap}
+  .mini{background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:3px;padding:5px 9px;font:inherit;font-size:12px;cursor:pointer;white-space:nowrap}
   .mini:hover{border-color:var(--accent)}
   .mini.ok{border-color:var(--good);color:var(--good)}
   .toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:10px 16px;z-index:20;font-size:13px;display:none}
@@ -221,6 +281,7 @@
     </select>
   </div>
 </header>
+<div id="bgArt" aria-hidden="true"><div class="img"></div><span class="name"></span></div>
 <main id="app"></main>
 <div class="overlay" id="overlay"></div>
 
@@ -544,7 +605,7 @@ function csTile(ms) {
   if (!pm.length) return "";
   const last = pm[pm.length - 1].cs.new, peak = Math.max(...pm.map(m => m.cs.new));
   const sum = pm.reduce((a, m) => a + (m.cs.change || 0), 0);
-  return `<div class="tile"><div class="lbl">CS Rating</div><div class="val" style="margin-top:6px">${csBadge(last, true)}</div>
+  return `<div class="tile hero" style="--ic:#b98cff">${ico("rank", "big")}<div class="lbl"><span>${ico("rank")}CS Rating</span></div><div class="val" style="margin-top:6px">${csBadge(last, true)}</div>
     <div class="delta ${sum > 0 ? "up" : sum < 0 ? "down" : "flat"}" title="Summe der Änderungen in den ${pm.length} gefilterten Premier-Matches · Höchstwert ${peak.toLocaleString("de-DE")}">
     ${sum > 0 ? "▲" : sum < 0 ? "▼" : "±"} ${Math.abs(sum).toLocaleString("de-DE")} in ${pm.length} Matches</div></div>`;
 }
@@ -564,6 +625,76 @@ const perMatch = {
 
 const TABS = [["overview", "Übersicht"], ["aim", "Aim"], ["duels", "Duelle"], ["utility", "Utility & Wirtschaft"], ["nades", "Granaten"],
   ["heatmap", "Heatmap"], ["spray", "Spray"], ["matches", "Matches & Mitspieler"]];
+
+// Eigene Icons (24er-Raster, Linien in currentColor, Klasse "f" = gefüllt)
+const ICONS = {
+  overview: `<rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/>`,
+  aim: `<circle cx="12" cy="12" r="7"/><path d="M12 2v5M12 17v5M2 12h5M17 12h5"/><circle class="f" cx="12" cy="12" r="1.2"/>`,
+  duels: `<path d="M4 4l11 11M20 4L9 15M13 17l4-4M11 17l-4-4M15.5 15.5l4 4M8.5 15.5l-4 4"/>`,
+  utility: `<rect x="3" y="6" width="18" height="13" rx="2"/><path d="M3 10h18M7 6l9-3 1 3"/><circle class="f" cx="16.5" cy="14.5" r="1.4"/>`,
+  nades: `<circle cx="11" cy="14.5" r="6"/><path d="M9 8.5V6h4v2.5M13 6l4.5-2.5M16 3l2.5 2"/>`,
+  heatmap: `<path d="M12 3c1 3.5 5.5 5.5 5.5 10.5a5.5 5.5 0 0 1-11 0c0-2.2 1-3.6 2.2-4.6.1 2 1 3.2 2.3 3.4-.4-3.3-.6-6.3 1-9.3z"/>`,
+  spray: `<circle class="f" cx="12" cy="20" r="1.3"/><circle class="f" cx="12.3" cy="15.5" r="1.3"/><circle class="f" cx="11" cy="11.2" r="1.3"/><circle class="f" cx="8.3" cy="7.6" r="1.3"/><circle class="f" cx="12.5" cy="5" r="1.3"/><circle class="f" cx="17" cy="3.6" r="1.3"/>`,
+  matches: `<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c0-3.6 2.9-6 6.5-6s6.5 2.4 6.5 6"/><circle cx="17" cy="9" r="2.5"/><path d="M16.5 14.2c3 .3 5 2.3 5 5.3"/>`,
+  trophy: `<path d="M8 4h8v5a4 4 0 0 1-8 0zM8 6H4.5c0 2 1.6 3.5 3.8 3.5M16 6h3.5c0 2-1.6 3.5-3.8 3.5M12 13v4M8.5 20.5h7M10 17h4v3.5h-4z"/>`,
+  star: `<path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z"/>`,
+  skull: `<path d="M12 3a7.5 7.5 0 0 0-7.5 7.5c0 2.6 1.3 4.3 3 5.4V19a1 1 0 0 0 1 1h7a1 1 0 0 0 1-1v-3.1c1.7-1.1 3-2.8 3-5.4A7.5 7.5 0 0 0 12 3z"/><circle class="f" cx="9" cy="11" r="1.7"/><circle class="f" cx="15" cy="11" r="1.7"/><path d="M10.5 20v-2.2M13.5 20v-2.2"/>`,
+  burst: `<path d="M12 2.5l2 5.5 5.5-1.8-2.9 5 4.9 2.8-5.6.9.9 5.6L12 16.8l-4.8 3.7.9-5.6-5.6-.9L7.4 11 4.5 6.2 10 8z"/>`,
+  head: `<circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="4.5"/><circle class="f" cx="12" cy="12" r="1.3"/>`,
+  shield: `<path d="M12 3l7.5 3v5c0 4.6-3.1 8-7.5 10-4.4-2-7.5-5.4-7.5-10V6z"/><path d="M8.8 12l2.2 2.2 4.3-4.4"/>`,
+  list: `<path d="M9 6h11M9 12h11M9 18h11"/><circle class="f" cx="4.5" cy="6" r="1.3"/><circle class="f" cx="4.5" cy="12" r="1.3"/><circle class="f" cx="4.5" cy="18" r="1.3"/>`,
+  rank: `<path d="M5 11l7-6 7 6M5 16l7-6 7 6M5 21l7-6 7 6"/>`,
+  bolt: `<path d="M13 2L4.5 14H11l-1 8 8.5-12H12z"/>`,
+  coach: `<path d="M4 13v-1a8 8 0 0 1 16 0v1"/><rect x="3" y="13" width="4" height="6" rx="1.5"/><rect x="17" y="13" width="4" height="6" rx="1.5"/><path d="M19 19c0 1.6-2 2.5-5 2.5"/>`,
+  calendar: `<rect x="3.5" y="5" width="17" height="15" rx="2"/><path d="M3.5 10h17M8 3v4M16 3v4"/>`,
+  chart: `<path d="M3 20h18M5 16l4-5 4 3 6-8"/><circle class="f" cx="19" cy="6" r="1.3"/>`,
+  bulb: `<path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-3.5 10.9c.6.5 1 1.2 1 2.1h5c0-.9.4-1.6 1-2.1A6 6 0 0 0 12 3z"/>`,
+  map: `<path d="M3 6l6-2 6 2 6-2v14l-6 2-6-2-6 2z"/><path d="M9 4v14M15 6v14"/>`,
+  gun: `<path d="M2 9h17l2 2v2H11l-1 3H6l1-3H3z"/><path d="M13 13l1 3"/>`,
+  flash: `<circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/>`,
+  smoke: `<path d="M6 18a4 4 0 0 1 0-8 5 5 0 0 1 9.6-1.5A4 4 0 1 1 18 18z"/>`,
+  coin: `<circle cx="12" cy="12" r="8.5"/><path d="M14.8 8.8c-.6-.9-1.6-1.3-2.8-1.3-1.7 0-2.8.9-2.8 2.2 0 3 5.8 1.6 5.8 4.6 0 1.3-1.2 2.2-3 2.2-1.3 0-2.4-.5-3-1.4M12 5.5v2M12 16.5v2"/>`,
+  people: `<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c0-3.6 2.9-6 6.5-6s6.5 2.4 6.5 6"/><circle cx="17" cy="9" r="2.5"/><path d="M16.5 14.2c3 .3 5 2.3 5 5.3"/>`,
+  film: `<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M10 9.5v5l4.5-2.5z"/>`,
+};
+const ico = (k, cls = "") => ICONS[k] ? `<svg class="ico ${cls}" viewBox="0 0 24 24" aria-hidden="true">${ICONS[k]}</svg>` : "";
+// Icon vor Kartentiteln: erstes passendes Stichwort gewinnt
+const H2_ICONS = [[/coach|gesamtbild/i, "coach"], [/woche/i, "calendar"], [/verlauf/i, "chart"], [/arbeiten|tipp/i, "bulb"],
+  [/highlight/i, "star"], [/^maps?\b|karte/i, "map"], [/waffe/i, "gun"], [/fadenkreuz|crosshair|aim/i, "aim"],
+  [/flash/i, "flash"], [/granate|utility|smoke/i, "nades"], [/wirtschaft|eco|kauf/i, "coin"], [/stirbst|tod|tode/i, "skull"],
+  [/duell|impact|opening|clutch/i, "duels"], [/seite/i, "shield"], [/spray|salve|rückstoß/i, "spray"],
+  [/heatmap|position|lauf/i, "heatmap"], [/mitspieler|team/i, "people"], [/match/i, "list"], [/replay|runde/i, "film"],
+  [/form|abend/i, "bolt"]];
+function decorateTitles(root) {
+  root.querySelectorAll(".card>h2").forEach(h => {
+    if (h.querySelector(".ico")) return;
+    const first = h.firstChild, txt = first && first.nodeType === 3 ? first.textContent : "";
+    const hit = H2_ICONS.find(([re]) => re.test((txt || h.textContent).trim()));
+    if (!hit) return;
+    // Icon und Titeltext zusammen in eine Spanne, sonst verteilt justify-content sie auseinander
+    const sp = document.createElement("span");
+    sp.className = "ht";
+    sp.innerHTML = ico(hit[1]);
+    if (txt) { sp.append(txt.trim()); first.replaceWith(sp); return; }
+    h.prepend(sp);
+    if (first && first.nodeType === 1 && !/^(SELECT|BUTTON|DIV|LABEL)$/.test(first.nodeName)) sp.append(first);
+  });
+}
+// Radar der gewählten Map (sonst der meistgespielten im Filter) als Hintergrund am rechten Rand
+function setBgArt(ms) {
+  const box = $("#bgArt");
+  if (!box) return;
+  let map = $("#fMap").value;
+  if (!map) { const c = {}; ms.forEach(m => c[m.map] = (c[m.map] || 0) + 1); map = Object.keys(c).sort((x, y) => c[y] - c[x])[0]; }
+  const R = map && (DATA.radar || {})[map], img = box.querySelector(".img");
+  box.querySelector(".name").textContent = map ? mapName(map) : "";
+  if (!R) { img.classList.remove("on"); return; }
+  const url = `url("${R.img}")`;
+  if (img.style.backgroundImage !== url) { img.classList.remove("on"); img.style.backgroundImage = url; }
+  const probe = new Image();
+  probe.onload = () => img.classList.add("on");   // nur einblenden, wenn das Bild unter maps/ wirklich da ist
+  probe.src = R.img;
+}
 let curTab = TABS.some(([k]) => k === location.hash.slice(1)) ? location.hash.slice(1) : "overview";
 let chartMetric = "rating";
 let sortKey = "date", sortDir = -1;
@@ -675,15 +806,44 @@ function weekBlock() {
 }
 function weekGo(ws) { weekSel = ws; const box = $("#weekBox"); if (box) box.outerHTML = weekBlock(); }
 
-function tile(label, val, delta, d, unit = "") {
+// Bewertung eines Werts gegen den Richtwert aus METRICS (Python): erreicht = gut, bis QUAL_MEH relativ
+// darunter = knapp, sonst schwach. Reine Anzeige-Farbe, die Richtwerte selbst stehen nur in Python.
+const QUAL_MEH = 0.08;
+function quality(k, v) {
+  const M = CONST.metrics[k];
+  if (!M || v == null || !isFinite(v)) return "";
+  const gap = (M.higher ? v - M.ref : M.ref - v) / M.ref;
+  return gap >= 0 ? "good" : gap >= -QUAL_MEH ? "meh" : "bad";
+}
+const QUAL_TXT = { good: "Richtwert erreicht", meh: "knapp unter dem Richtwert", bad: "deutlich unter dem Richtwert" };
+
+// Icon und Farbe der Kacheln nach Beschriftung
+const TILE_ICONS = { "Matches": ["list", "#a08cff"], "Winrate": ["trophy", "#e8b23a"], "Rating": ["star", "#ffd24a"],
+  "K/D": ["skull", "#ff6b5a"], "ADR": ["burst", "#ff9640"], "HS %": ["head", "#ff5fa2"], "KAST": ["shield", "#3fd0b0"],
+  "CS Rating": ["rank", "#b98cff"] };
+// q = Schlüssel in METRICS: Kante und Zahl werden nach dem Richtwert eingefärbt
+function tile(label, val, delta, d, unit = "", q = null, v = null) {
   let cls = "flat", txt = "± 0";
   if (delta != null && !isNaN(delta) && +Math.abs(delta).toFixed(d) > 0) {
     const good = delta > 0;
     cls = good ? "up" : "down";
     txt = (delta > 0 ? "▲ " : "▼ ") + Math.abs(delta).toFixed(d) + unit;
   } else if (delta == null || isNaN(delta)) { txt = ""; }
-  return `<div class="tile"><div class="lbl">${label}</div><div class="val">${val}</div>
+  const ql = q ? quality(q, v) : "", M = q && CONST.metrics[q];
+  const ref = M ? `<span class="ref" title="Richtwert: ${esc(M.label)}${ql ? " – " + QUAL_TXT[ql] : ""}">${M.higher ? "≥" : "≤"} ${goalFmt(q, M.ref)}</span>` : "";
+  const ti = TILE_ICONS[label];
+  return `<div class="tile ${ql ? "q-" + ql : ""}" ${ti ? `style="--ic:${ti[1]}"` : ""}>${ti ? ico(ti[0], "big") : ""}
+    <div class="lbl"><span>${ti ? ico(ti[0]) : ""}${label}</span>${ref}</div><div class="val">${val}</div>
     <div class="delta ${cls}" title="Letzte 10 Matches im Vergleich zu den 10 davor">${txt ? txt + " vs. davor" : "&nbsp;"}</div></div>`;
+}
+
+// Form: die letzten 10 Matches des Filters, Kante = Ergebnis, darunter das Rating (Klick öffnet das Match)
+function formStrip(ms) {
+  const last = ms.slice(-10);
+  const col = r => r === "W" ? "var(--good)" : r === "L" ? "var(--bad)" : "var(--muted)";
+  return `<section class="form"><span class="fl">${ico("bolt")}Form</span>${last.map(m =>
+    `<div class="fm" style="--q:${col(m.result)}" data-file="${esc(m.file)}" title="${esc(mapName(m.map))} · ${esc(showDate(m))} · ${m.rounds_won}:${m.rounds_lost} · Rating ${fmt(m.rating)}">
+      <b>${m.result === "W" ? "S" : m.result === "L" ? "N" : "U"}</b><span>${fmt(m.rating)}</span></div>`).join("")}</section>`;
 }
 
 function render() {
@@ -708,18 +868,19 @@ function render() {
   const wMax = weapons.length ? weapons[0][1] : 1;
 
   app.innerHTML = `
+  ${formStrip(ms)}
   <section class="tiles">
     ${csTile(ms)}
     ${tile("Matches", a.n, null)}
     ${tile("Winrate", pct(a.winrate), hasCmp ? dlt("winrate") * 100 : null, 0, " %-Pkt.")}
-    ${tile("Rating", fmt(a.rating), dlt("rating"), 2)}
-    ${tile("K/D", fmt(a.kd), dlt("kd"), 2)}
-    ${tile("ADR", fmt(a.adr, 0), dlt("adr"), 1)}
-    ${tile("HS %", pct(a.hs), hasCmp ? dlt("hs") * 100 : null, 0, " %-Pkt.")}
-    ${tile("KAST", pct(a.kast), hasCmp ? dlt("kast") * 100 : null, 0, " %-Pkt.")}
+    ${tile("Rating", fmt(a.rating), dlt("rating"), 2, "", "rating", a.rating)}
+    ${tile("K/D", fmt(a.kd), dlt("kd"), 2, "", "kd", a.kd)}
+    ${tile("ADR", fmt(a.adr, 0), dlt("adr"), 1, "", "adr", a.adr)}
+    ${tile("HS %", pct(a.hs), hasCmp ? dlt("hs") * 100 : null, 0, " %-Pkt.", "hs", a.hs)}
+    ${tile("KAST", pct(a.kast), hasCmp ? dlt("kast") * 100 : null, 0, " %-Pkt.", "kast", a.kast)}
   </section>
 
-  <nav class="tabs">${TABS.map(([k, l]) => `<button data-tab="${k}" class="${k === curTab ? "on" : ""}">${l}</button>`).join("")}</nav>
+  <nav class="tabs">${TABS.map(([k, l]) => `<button data-tab="${k}" class="${k === curTab ? "on" : ""}">${ico(k)}${l}</button>`).join("")}</nav>
 
   <div class="tab ${curTab === "overview" ? "on" : ""}" data-tab="overview">
   ${overviewCard()}
@@ -937,7 +1098,9 @@ function render() {
   document.querySelectorAll("#mt th").forEach(th => th.onclick = () => {
     const k = th.dataset.k; sortDir = sortKey === k ? -sortDir : -1; sortKey = k; render();
   });
-  document.querySelectorAll("#mt tbody tr").forEach(tr => tr.onclick = () => openMatch(tr.dataset.file));
+  document.querySelectorAll("#mt tbody tr, .form .fm").forEach(el => el.onclick = () => openMatch(el.dataset.file));
+  decorateTitles(app);
+  setBgArt(ms);
   setupHeatmap(ms);
   setupNades(ms);
   setupSpray(ms);
@@ -1026,6 +1189,7 @@ function openMatch(file) {
       <div class="card split">${sbTable("Dein Team", m.scoreboard.filter(p => p.mate))}${sbTable("Gegner", m.scoreboard.filter(p => !p.mate))}</div>`;
   }
   box.innerHTML = `<div class="modal">${head}${mine}${coachCard(m)}${body}</div>`;
+  decorateTitles(box);
   box.classList.add("open");
   openFile = m.file;
   bindCoach(m);
@@ -2338,7 +2502,10 @@ const HL_KIND = {
 };
 
 function hlRow(m, h, showMatch) {
-  const cls = h.score >= 70 ? "gold" : h.score >= 40 ? "silver" : "";
+  // Farbe nach Art (Ace vor 4K vor Clutch vor 3K), gefüllt ab 70 Punkten
+  const kind = /\bACE\b/.test(h.title) ? "ace" : /\b4K\b/.test(h.title) ? "k4" : h.title.includes("Clutch") ? "clutch"
+    : /\b3K\b/.test(h.title) ? "k3" : "";
+  const cls = h.score >= 70 ? "top" : "";
   const tags = h.tags.map(t => `<span class="tag">${esc(t)}</span>`).join(" ");
   const meta = [showMatch ? `${mapName(m.map)} · ${showDate(m)}` : "", `Runde ${h.r + 1}`,
     `${h.kills} Kills${h.hs ? ` (${h.hs} HS)` : ""}`, h.weapons.map(wName).join(", ")].filter(Boolean).join(" · ");
@@ -2347,7 +2514,7 @@ function hlRow(m, h, showMatch) {
     m.playdemo ? `<button class="mini" data-act="copy" data-cmd="${esc(m.playdemo)}" title="${esc(m.playdemo)}">1. Demo laden</button>` : "",
     m.playdemo && h.t0 ? `<button class="mini" data-act="copy" data-cmd="demo_gototick ${h.t0}" title="demo_gototick ${h.t0}">2. Zur Stelle</button>` : "",
   ].join("");
-  return `<div class="hl"><div class="pts ${cls}">${h.score}</div>
+  return `<div class="hl ${kind}"><div class="pts ${cls}">${h.score}</div>
     <div><div class="ttl">${esc(h.title)} ${tags}</div><div class="meta">${meta}</div></div>
     <div class="acts">${acts}</div></div>`;
 }
@@ -2439,7 +2606,7 @@ function flashBlock(f) {
 }
 
 function sideBox(name, s, color) {
-  return `<div class="side"><h3 style="color:${color}">${name}</h3><div class="kv">
+  return `<div class="side" style="--sc:${color}"><h3 style="color:${color}">${name}</h3><div class="kv">
     <div>Runden gewonnen</div><div>${pct(s.w / s.r)}</div>
     <div>K/D</div><div>${fmt(s.d ? s.k / s.d : s.k)}</div>
     <div>Kills pro Runde</div><div>${fmt(s.k / s.r)}</div></div></div>`;
@@ -2581,6 +2748,7 @@ function show() {
 }
 
 function init() {
+  $("h1").insertAdjacentHTML("afterbegin", ico("aim"));
   $("#fMap").onchange = render; $("#fLast").onchange = render; $("#fMode").onchange = render;
   window.onresize = () => { if (DATA && DATA.matches.length) render(); };
   $("#overlay").onclick = e => { if (e.target.id === "overlay") closeMatch(); };
