@@ -307,7 +307,7 @@
   .hl .pts{font:600 19px var(--hud);text-align:center;padding:5px 0;font-variant-numeric:tabular-nums;color:var(--k);
     background:color-mix(in srgb,var(--k) 14%,var(--panel2));border-left:3px solid var(--k)}
   .hl .pts.top{background:var(--k);color:#14110a}
-  .hl.ace{--k:#ffd24a} .hl.k4{--k:#f0803c} .hl.clutch{--k:#b98cff} .hl.k3{--k:#6f9be0}
+  .hl.ace,.lch.ace{--k:#ffd24a} .hl.k4,.lch.k4{--k:#f0803c} .hl.clutch,.lch.clutch{--k:#b98cff} .hl.k3,.lch.k3{--k:#6f9be0}
   .hl .ttl{font-weight:650}
   .hl .meta{color:var(--muted);font-size:12px;margin-top:2px}
   .hl .acts{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
@@ -450,7 +450,52 @@
 
   /* Breite Tabellen außerhalb von .scroll/.split: eigener Scroll-Rahmen (wrapTables) */
   .tw{overflow-x:auto;max-width:100%}
+  /* Handy-Startseite (lastCard, nur bei narrow() gerendert): letztes Match groß, darunter die Formkurve */
+  .lc{position:relative;overflow:hidden;border:1px solid var(--line);border-top:3px solid var(--res);border-radius:4px;
+    background:linear-gradient(110deg,color-mix(in srgb,var(--mc) 26%,var(--panel)),var(--panel) 70%)}
+  .lc .rad{position:absolute;right:-70px;top:-40px;width:270px;height:270px;background:center/contain no-repeat;opacity:.18;
+    filter:grayscale(1);transform:rotate(-6deg);pointer-events:none;
+    -webkit-mask-image:linear-gradient(90deg,transparent,#000 60%);mask-image:linear-gradient(90deg,transparent,#000 60%)}
+  .lc-main{position:relative;padding:12px 14px 10px;cursor:pointer}
+  .lc-k{display:flex;justify-content:space-between;align-items:center;gap:8px;font:500 11px var(--hud);letter-spacing:1.2px;
+    text-transform:uppercase;color:var(--muted)}
+  .lc-row{display:flex;justify-content:space-between;align-items:flex-end;gap:10px;margin-top:8px}
+  .lc .mn{font:700 26px/1 var(--hud);letter-spacing:2.5px;text-transform:uppercase;color:var(--mc);min-width:0;overflow:hidden;text-overflow:ellipsis}
+  .lc .score{flex:none;text-align:right;font:700 46px/.9 var(--hud);font-variant-numeric:tabular-nums}
+  .lc .score .sep{color:var(--muted);margin:0 4px;font-weight:400}
+  .lc .score small{display:block;font:500 10px var(--hud);letter-spacing:1.5px;color:var(--muted);text-transform:uppercase;margin-top:5px}
+  .lc-st{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;margin-top:12px}
+  .lc-st>div{background:rgba(0,0,0,.25);border:1px solid var(--line);padding:6px 7px;min-width:0}
+  .lc-st small{display:block;font:500 9px var(--hud);letter-spacing:.8px;color:var(--muted);text-transform:uppercase;white-space:nowrap}
+  .lc-st b{font:700 17px var(--hud);font-variant-numeric:tabular-nums;white-space:nowrap}
+  .lc-st i{display:block;font:600 10px var(--hud);font-style:normal}
+  .lc-hl{display:flex;flex-wrap:wrap;gap:5px;margin-top:10px}
+  .lch{--k:#7b8496;display:inline-flex;align-items:center;gap:6px;font-size:12px;padding:2px 8px 2px 0;
+    background:color-mix(in srgb,var(--k) 12%,var(--panel2));border-left:3px solid var(--k)}
+  .lch b{font:600 12px var(--hud);color:var(--k);padding-left:6px}
+  .lc-cs{margin-top:10px}
+  .lc-go{margin-top:8px;text-align:right;font:600 12px var(--hud);letter-spacing:1px;color:var(--accent);text-transform:uppercase}
+  .fc{position:relative;border-top:1px solid var(--line);padding:10px 14px;background:rgba(0,0,0,.18)}
+  .fc .fl{display:flex;justify-content:space-between;gap:8px;font:500 10px var(--hud);letter-spacing:1px;text-transform:uppercase;color:var(--muted)}
+  .fc .fl .ico{color:var(--accent);margin-right:4px;width:13px;height:13px}
+  .fc-in{position:relative;height:74px;margin:12px 0 6px}
+  .fc-in svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
+  .fc-in polyline{fill:none;stroke:var(--accent);stroke-width:2;vector-effect:non-scaling-stroke;stroke-linejoin:round}
+  .fc-in .ref{stroke:var(--muted);stroke-width:1;stroke-dasharray:3 4;vector-effect:non-scaling-stroke;opacity:.6}
+  .fd{position:absolute;width:28px;height:28px;margin:-14px 0 0 -14px;border:0;background:none;padding:0;cursor:pointer}
+  .fd::after{content:"";position:absolute;left:50%;top:50%;width:10px;height:10px;margin:-5px;border-radius:50%;background:var(--q);
+    box-shadow:0 0 0 2px var(--panel)}
+  .fd.cur::after{width:14px;height:14px;margin:-7px;box-shadow:0 0 0 2px var(--panel),0 0 0 4px var(--q)}
+  .fc-v{display:grid;text-align:center;font:600 11px var(--hud);font-variant-numeric:tabular-nums}
+  .ovmore{display:grid;grid-template-columns:minmax(0,1fr);gap:inherit}
+  .ovmore:not(.open){display:none}
+  .ovmore-btn{width:100%;padding:11px;background:var(--panel);border:1px dashed var(--line2);border-radius:4px;color:var(--text);
+    font:600 12px var(--hud);letter-spacing:1.2px;text-transform:uppercase;cursor:pointer}
+  .ovmore-btn.on{border-style:solid;color:var(--accent)}
   /* Nur auf dem Handy sichtbar */
+  .cmore,.rsel,.rp-rot,.rp-touch{display:none}
+  .cmore[hidden]{display:none!important}
+  @media(pointer:coarse){.rp-touch{display:block}.rp-keys{display:none}}
   #fToggle,.tabs .more{display:none}
   .tabs .ls{display:none}
   /* ---- Handy (schmal): Reiter unten, kompakter Kopf, Kacheln zweispaltig, Match-Liste als Karten ---- */
@@ -530,6 +575,41 @@
     .hl{grid-template-columns:46px minmax(0,1fr);gap:6px 10px}
     .hl .pts{font-size:17px}
     .hl .acts{grid-column:1/-1;justify-content:flex-start}
+    /* Startseite: Gesamtbild des Coaches gekürzt, „Weiterlesen“ klappt auf */
+    #ovCard .coach:not(.full){max-height:9.3em;overflow:hidden;
+      -webkit-mask-image:linear-gradient(#000 55%,transparent);mask-image:linear-gradient(#000 55%,transparent)}
+    .cmore{display:inline-block;margin-top:4px}
+    /* Match-Fenster: Rundenkarte unter dem Zeitstrahl, seitlich wischen wechselt die Runde */
+    .rd.sel{outline:2px solid var(--accent);outline-offset:1px}
+    .rsel{display:block;margin-top:12px;padding:10px 12px;border:1px solid var(--line);border-left:3px solid var(--sc);touch-action:pan-y;
+      user-select:none;background:linear-gradient(90deg,color-mix(in srgb,var(--sc) 12%,var(--panel2)),var(--panel2))}
+    .rs-hd{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:10px;align-items:center;text-align:center}
+    .rs-hd .close{font-size:22px;line-height:1;padding:6px 16px}
+    .rs-hd .close:disabled{opacity:.3}
+    .rs-side{font:600 12px var(--hud);color:var(--sc)}
+    .rsel ul{margin:10px 0 0;padding-left:18px;font-size:13px;line-height:1.6}
+    .rs-acts{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+  }
+  @media(max-width:700px) and (orientation:portrait){
+    .rp-rot{display:block;margin:0 0 8px;padding:6px 10px;font-size:12px;color:var(--muted);border:1px dashed var(--line2);border-radius:4px}
+  }
+  /* Handy quer (niedriger Bildschirm): Fenster ohne Rand; im Replay die Karte links über die volle Höhe, alles andere daneben */
+  @media(orientation:landscape) and (max-height:520px){
+    .overlay{padding:0}
+    .modal{border-radius:0;border-left:0;border-right:0;min-height:100%;padding:10px 12px}
+    .mhead{margin:-10px -12px 0;padding:14px 12px}
+    .modal.rpm{grid-template-columns:auto minmax(0,1fr);grid-template-rows:repeat(5,auto) minmax(0,1fr);gap:6px 12px;
+      height:100vh;height:100dvh;min-height:0;padding:8px 10px;border:0}
+    .rpm #rpBody,.rpm .rp-wrap{display:contents}
+    .rpm>*,.rpm #rpBody>*,.rpm .rp-wrap>*{grid-column:2;min-width:0}
+    .rpm #rpCanvas{grid-column:1;grid-row:1/-1;width:auto;height:calc(100vh - 16px);height:calc(100dvh - 16px);max-width:none;margin:0}
+    .rpm .rp-side{overflow-y:auto;min-height:0}
+    .rpm .top h2{font-size:15px}
+    .rpm .top .sub{display:none}
+    .rpm .rp-rounds{flex-wrap:nowrap;overflow-x:auto;margin:0;scrollbar-width:none}
+    .rpm .rp-rounds .rr{flex:none}
+    .rpm .rp-top{margin:0;gap:5px}
+    .rpm .rp-opt{font-size:11px}
   }
 </style>
 </head>
@@ -948,6 +1028,9 @@ const perMatch = {
 const TABS_MAIN = ["overview", "matches", "aim", "clips"];
 const TAB_SHORT = { overview: "Übersicht", matches: "Matches", utility: "Utility", trophies: "Trophäen" };
 let tabsOpen = false;
+let ovMore = false;       // Handy: „Mehr Details“ der Übersicht aufgeklappt
+let ovRead = false;       // Handy: Gesamtbild des Coaches ganz statt gekürzt
+let renderWidth = 0;      // Fensterbreite beim letzten render() (Drehen während Match-Fenster/Replay offen)
 const TABS = [["overview", "Übersicht"], ["aim", "Aim"], ["duels", "Duelle"], ["utility", "Utility & Wirtschaft"], ["nades", "Granaten"],
   ["heatmap", "Heatmap"], ["spray", "Spray"], ["matches", "Matches & Mitspieler"], ["clips", "Clips"], ["trophies", "Trophäen"]];
 
@@ -1381,6 +1464,63 @@ function formStrip(ms) {
       <b>${m.result === "W" ? "S" : m.result === "L" ? "N" : "U"}</b><span>${fmt(m.rating)}</span></div>`).join("")}</section>`;
 }
 
+// Art eines Highlights für die Farbe (Ace vor 4K vor Clutch vor 3K), wie in der Highlight-Liste (.hl.ace usw.)
+const hlKindOf = h => /\bACE\b/.test(h.title) ? "ace" : /\b4K\b/.test(h.title) ? "k4" : h.title.includes("Clutch") ? "clutch"
+  : /\b3K\b/.test(h.title) ? "k3" : "";
+
+// „heute 21:14“, „gestern 21:14“, sonst Datum; ≈ wenn nur das Dateidatum bekannt ist
+function relDay(m) {
+  const day = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  const now = new Date(), y = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+  const d = m.date.slice(0, 10), time = m.date.slice(11, 16);
+  const txt = d === day(now) ? "heute" : d === day(y) ? "gestern" : showDay(d);
+  return (m.date_src === "match" ? "" : "≈ ") + txt + (time ? " " + time : "");
+}
+
+// Handy-Startseite: das letzte Match des Filters als große Karte (Ergebnis, eigene Zahlen, Highlights, CS Rating),
+// darunter die Formkurve der letzten 10 (Rating pro Match, Punkt = Ergebnis, Tippen öffnet das Match)
+function lastCard(ms) {
+  const m = ms[ms.length - 1];
+  const resCol = r => r === "W" ? "var(--good)" : r === "L" ? "var(--bad)" : "var(--muted)";
+  const prev = ms.slice(-11, -1), avg = prev.length ? agg(prev).rating : NaN;
+  const dR = m.rating - avg;
+  const stat = (l, v, extra = "") => `<div><small>${l}</small><b>${v}</b>${extra}</div>`;
+  const hls = (m.highlights || []).slice().sort((x, y) => y.score - x.score).slice(0, 3);
+  const last = ms.slice(-10), rs = last.map(x => x.rating).filter(isFinite);
+  let curve = "";
+  if (rs.length >= 2) {
+    const lo = Math.min(1, ...rs) - 0.1, hi = Math.max(1, ...rs) + 0.1;
+    const X = i => (i + 0.5) / last.length * 100, Y = v => (hi - v) / (hi - lo) * 100;
+    const pts = last.map((x, i) => isFinite(x.rating) ? `${X(i).toFixed(1)},${Y(x.rating).toFixed(1)}` : "").filter(Boolean).join(" ");
+    curve = `<div class="fc"><div class="fl"><span>${ico("bolt")}Form · Rating der letzten ${last.length}</span><span>1,00 = Schnitt</span></div>
+      <div class="fc-in"><svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+        <line x1="0" x2="100" y1="${Y(1).toFixed(1)}" y2="${Y(1).toFixed(1)}" class="ref"/><polyline points="${pts}"/></svg>
+        ${last.map((x, i) => isFinite(x.rating) ? `<button class="fd ${x === m ? "cur" : ""}" data-file="${esc(x.file)}" style="left:${X(i).toFixed(1)}%;top:${Y(x.rating).toFixed(1)}%;--q:${resCol(x.result)}"
+          title="${esc(mapName(x.map))} · ${x.rounds_won}:${x.rounds_lost} · Rating ${fmt(x.rating)}"></button>` : "").join("")}</div>
+      <div class="fc-v" style="grid-template-columns:repeat(${last.length},minmax(0,1fr))">${last.map(x =>
+        `<span style="color:${resCol(x.result)}">${fmt(x.rating)}</span>`).join("")}</div></div>`;
+  }
+  return `<section class="lc" style="--mc:${mapColor(m.map)};--res:${resCol(m.result)}">
+    ${radarSrc(m.map) ? `<div class="rad" style="background-image:url('${radarSrc(m.map)}')"></div>` : ""}
+    <div class="lc-main" data-file="${esc(m.file)}">
+      <div class="lc-k"><span>Letztes Match · ${relDay(m)}</span>${modePill(m)}</div>
+      <div class="lc-row"><div class="mn">${mapName(m.map)}</div>
+        <div class="score"><span style="color:var(--res)">${m.rounds_won}</span><span class="sep">:</span><span>${m.rounds_lost}</span>
+          <small>${m.result === "W" ? "Sieg" : m.result === "L" ? "Niederlage" : "Unentschieden"}</small></div></div>
+      <div class="lc-st">
+        ${stat("K / D / A", `${m.kills}/${m.deaths}/${m.assists}`)}
+        ${stat("ADR", fmt(m.rounds ? m.damage / m.rounds : NaN, 0))}
+        ${stat("HS %", pct(m.kills ? m.hs / m.kills : NaN))}
+        ${stat("Rating", fmt(m.rating), isFinite(dR) && Math.abs(dR) >= 0.005 ? `<i class="${dR > 0 ? "up" : "down"}" title="gegenüber deinem Schnitt der ${prev.length} Matches davor">${dR > 0 ? "▲" : "▼"} ${fmt(Math.abs(dR))}</i>` : "")}
+      </div>
+      ${hls.length ? `<div class="lc-hl">${hls.map(h => `<span class="lch ${hlKindOf(h)}"><b>${h.score}</b>${esc(h.title)} · R${h.r + 1}</span>`).join("")}</div>` : ""}
+      ${m.cs ? `<div class="lc-cs">${csFlow(m.cs)}</div>` : ""}
+      <div class="lc-go">Match öffnen ›</div>
+    </div>
+    ${curve}
+  </section>`;
+}
+
 // Handy-Layout aktiv? (gleiche Grenze wie @media(max-width:700px) im CSS)
 const narrow = () => window.matchMedia("(max-width:700px)").matches;
 let lastWidth = window.innerWidth;
@@ -1430,10 +1570,12 @@ function render() {
   const weapons = Object.entries(w).sort((x, y) => y[1] - x[1]).slice(0, 10);
   const wMax = weapons.length ? weapons[0][1] : 1;
 
-  app.innerHTML = `
-  ${formStrip(ms)}
-  <section class="tiles">
-    ${csTile(ms)}
+  // Handy: Startseite = letztes Match groß mit Formkurve, CS Rating, Coach kurz und Ziele; Kacheln und der Rest der
+  // Übersicht hinter „Mehr Details“ (render() läuft bei jeder Breitenänderung neu, die Weiche im JS reicht also)
+  const N = narrow();
+  renderWidth = window.innerWidth;
+  const tilesHtml = `<section class="tiles">
+    ${N ? "" : csTile(ms)}
     ${tile("Matches", a.n, null)}
     ${tile("Winrate", pct(a.winrate), hasCmp ? dlt("winrate") * 100 : null, 0, " %-Pkt.")}
     ${tile("Rating", fmt(a.rating), dlt("rating"), 2, "", "rating", a.rating, sp("rating"))}
@@ -1441,12 +1583,18 @@ function render() {
     ${tile("ADR", fmt(a.adr, 0), dlt("adr"), 1, "", "adr", a.adr, sp("adr"))}
     ${tile("HS %", pct(a.hs), hasCmp ? dlt("hs") * 100 : null, 0, " %-Pkt.", "hs", a.hs, sp("hs"))}
     ${tile("KAST", pct(a.kast), hasCmp ? dlt("kast") * 100 : null, 0, " %-Pkt.", "kast", a.kast, sp("kast"))}
-  </section>
+  </section>`;
+
+  app.innerHTML = `
+  ${N ? lastCard(ms) : formStrip(ms) + tilesHtml}
 
   <nav class="tabs ${tabsOpen ? "open" : ""}">${TABS.map(([k, l]) => `<button data-tab="${k}" class="${k === curTab ? "on" : ""} ${TABS_MAIN.includes(k) ? "" : "sec"}">${ico(k)}<span class="lf">${l}</span><span class="ls">${TAB_SHORT[k] || l}</span></button>`).join("")}<button class="more ${tabsOpen || !TABS_MAIN.includes(curTab) ? "on" : ""}" title="Weitere Reiter">${ico("more")}<span class="ls">${TABS_MAIN.includes(curTab) ? "Mehr" : TAB_SHORT[curTab] || TABS.find(([k]) => k === curTab)[1]}</span></button></nav>
 
   <div class="tab ${curTab === "overview" ? "on" : ""}" data-tab="overview">
+  ${N ? `<section class="tiles">${csTile(ms)}</section>` : ""}
   ${overviewCard()}
+  ${N ? `<button class="ovmore-btn ${ovMore ? "on" : ""}" id="ovMoreBtn">${ovMore ? "Weniger anzeigen ▲" : "Mehr Details ▼"}</button>
+  <div class="ovmore ${ovMore ? "open" : ""}">${tilesHtml}` : ""}
   ${weekBlock()}
   <section class="grid2">
     <div class="card">
@@ -1478,6 +1626,7 @@ function render() {
     <h2>Maps <span class="sub">Klick filtert auf die Map, erneuter Klick hebt den Filter auf</span></h2>
     <div class="maps">${mapRows.map(mapCard).join("")}</div>
   </section>
+  ${N ? "</div>" : ""}
   </div>
 
   <div class="tab ${curTab === "aim" ? "on" : ""}" data-tab="aim">
@@ -1673,7 +1822,18 @@ function render() {
   document.querySelectorAll("#mt th").forEach(th => th.onclick = () => {
     const k = th.dataset.k; sortDir = sortKey === k ? -sortDir : -1; sortKey = k; render();
   });
-  document.querySelectorAll("#mt tbody tr, .form .fm, .rec, .tro.on").forEach(el => el.onclick = () => openMatch(el.dataset.file));
+  document.querySelectorAll("#mt tbody tr, .form .fm, .rec, .tro.on, .lc [data-file]").forEach(el => el.onclick = e => {
+    e.stopPropagation();   // Punkt der Formkurve liegt in der Karte des letzten Matches
+    openMatch(el.dataset.file);
+  });
+  const omb = $("#ovMoreBtn");
+  if (omb) omb.onclick = () => {
+    ovMore = !ovMore;
+    omb.classList.toggle("on", ovMore);
+    omb.textContent = ovMore ? "Weniger anzeigen ▲" : "Mehr Details ▼";
+    $(".ovmore").classList.toggle("open", ovMore);
+    if (ovMore) drawTrend(ms);   // Canvas hatte im versteckten Bereich keine Breite
+  };
   document.querySelectorAll(".mapc").forEach(el => el.onclick = () => {
     const f = $("#fMap");
     f.value = f.value === el.dataset.map ? "" : el.dataset.map;
@@ -1777,16 +1937,21 @@ function openMatch(file) {
       : h.title.includes("Clutch") ? ["clutch", "#b98cff"] : /\b3K\b/.test(h.title) ? ["k3", "#6f9be0"] : ["", "#ff5fa2"];
     const OUT = { explode: ["bomb", "#ff6b5a", "Bombe explodiert"], defuse: ["defuse", "#6f9be0", "Bombe entschärft"],
       time: ["clock", "#8f8c82", "Zeit abgelaufen"] };
+    // Ausgang, Bombe, Kauf, Highlight einer Runde (Tooltip am PC, Rundenkarte auf dem Handy)
+    const facts = i => {
+      const r = m.rounds_detail[i], h = hlBy[i], o = OUT[r.o];
+      return [r.o === "elim" ? (r.w ? "Gegner ausgeschaltet" : "dein Team ausgeschaltet") : o ? o[2] : "", r.pl && r.o !== "explode" && r.o !== "defuse" ? "Bombe gelegt" : "",
+        `${r.k} Kills`, `${r.dmg} Schaden`, r.d ? "gestorben" : "überlebt", r.e === 1 ? "Opening-Kill" : r.e === -1 ? "Opening-Tod" : "",
+        r.c ? "Clutch " + r.c : "", h ? `Highlight: ${h.title} (${h.score} Pkt.)` : "",
+        r.b ? `${BUY_KINDS.find(x => x[0] === r.b)[1]} ($${r.eq[0]} gegen $${r.eq[1]})` : ""].filter(Boolean);
+    };
+    rsel = { m, facts, hlBy, i: rsel && rsel.m === m ? rsel.i : 0 };
     const strip = m.rounds_detail.map((r, i) => {
       const h = hlBy[i], hk = h ? hlKind(h) : null, o = OUT[r.o];
       const icons = [o ? `<span style="color:${o[1]}">${ico(o[0])}</span>` : "",
         r.pl && r.o !== "explode" && r.o !== "defuse" ? `<span style="color:#e0a53a" title="Bombe gelegt">${ico("bomb")}</span>` : "",
         h ? `<span style="color:${hk[1]}">${ico("star")}</span>` : ""].join("");
-      const tip = [`Runde ${i + 1} (${r.s})`, r.w ? "gewonnen" : "verloren",
-        r.o === "elim" ? (r.w ? "Gegner ausgeschaltet" : "dein Team ausgeschaltet") : o ? o[2] : "", r.pl ? "Bombe gelegt" : "",
-        `${r.k} Kills`, `${r.dmg} Schaden`, r.d ? "gestorben" : "überlebt", r.e === 1 ? "Opening-Kill" : r.e === -1 ? "Opening-Tod" : "",
-        r.c ? "Clutch " + r.c : "", h ? `Highlight: ${h.title} (${h.score} Pkt.)` : "",
-        r.b ? `${BUY_KINDS.find(x => x[0] === r.b)[1]} ($${r.eq[0]} gegen $${r.eq[1]})` : ""].filter(Boolean).join(" · ");
+      const tip = [`Runde ${i + 1} (${r.s})`, r.w ? "gewonnen" : "verloren", ...facts(i)].join(" · ");
       return `<div class="rd ${r.w ? "w" : ""} ${i === half ? "half" : ""} ${m.replay ? "click" : ""} ${h ? "rhl" : ""}" data-r="${i}"
         style="--sc:var(--${r.s === "T" ? "t" : r.s === "CT" ? "ct" : "muted"})${h ? ";--k:" + hk[1] : ""}" title="${esc(tip)}">
         <div class="no">${i + 1}${r.b === "pistol" ? " P" : ""}</div><div class="kk">${r.k || "·"}</div><div>${r.d ? "✝" : "♥"}</div>
@@ -1801,7 +1966,8 @@ function openMatch(file) {
       ${list.map(p => `<tr class="${p.id === DATA.steamid ? "me" : ""}"><td>${esc(p.name)}</td><td>${p.k}</td><td>${p.d}</td><td>${p.a}</td>
         <td>${fmt(p.adr, 0)}</td><td>${pct(p.k ? p.hs / p.k : NaN)}</td><td>${fmt(p.rating)}</td><td>${rankCell(p.cs)}</td></tr>`).join("")}</tbody></table></div>`;
     body = `<div class="card"><h2>Runden <span class="sub">Zahl = deine Kills · ♥ überlebt · ✝ gestorben · OK/OT = Opening-Kill/-Tod${m.replay ? " · Klick auf eine Runde startet das Replay" : ""}</span>
-        ${m.replay ? `<button class="btn" id="rpOpen">▶ 2D-Replay</button>` : ""}${m.highlights && m.highlights.length ? clipBtn(m, "reel") : ""}</h2><div class="strip">${strip}</div>${legend}</div>
+        ${m.replay ? `<button class="btn" id="rpOpen">▶ 2D-Replay</button>` : ""}${m.highlights && m.highlights.length ? clipBtn(m, "reel") : ""}</h2><div class="strip">${strip}</div>
+        <div class="rsel" id="rsel"></div>${legend}</div>
       ${m.highlights && m.highlights.length ? `<div class="card"><h2>Highlights in diesem Match</h2>${m.highlights.map(h => hlRow(m, h, false, clipBtn(m, "h" + h.r))).join("")}</div>` : ""}
       <div class="card split">${sbTable("Dein Team", m.scoreboard.filter(p => p.mate))}${sbTable("Gegner", m.scoreboard.filter(p => !p.mate))}</div>`;
   }
@@ -1813,12 +1979,49 @@ function openMatch(file) {
   bindCoach(m);
   $("#close").onclick = closeMatch;
   bindHighlightButtons(box);
-  if (m.replay) {
-    $("#rpOpen").onclick = () => openReplay(m, 0);
-    box.querySelectorAll(".rd.click").forEach(el => el.onclick = () => openReplay(m, +el.dataset.r));
-  }
+  if (m.replay) $("#rpOpen").onclick = () => openReplay(m, 0);
+  // PC: Klick auf eine Runde startet das Replay. Handy: Tippen wählt die Runde für die Rundenkarte darunter.
+  box.querySelectorAll(".rd").forEach(el => el.onclick = () => {
+    if (narrow()) rselShow(+el.dataset.r);
+    else if (m.replay) openReplay(m, +el.dataset.r);
+  });
+  if (m.rounds_detail) rselShow(rsel.i);
   bindClips(m);
 }
+
+// Handy: Rundenkarte im Match-Fenster. Wischen nach links/rechts (oder ‹ ›) wechselt die Runde.
+let rsel = null;
+function rselShow(i) {
+  const box = $("#rsel");
+  if (!box || !rsel) return;
+  const { m, facts, hlBy } = rsel, rd = m.rounds_detail;
+  i = rsel.i = Math.max(0, Math.min(rd.length - 1, i));
+  const r = rd[i], h = hlBy[i];
+  document.querySelectorAll("#overlay .rd").forEach(el => el.classList.toggle("sel", +el.dataset.r === i));
+  box.style.setProperty("--sc", `var(--${r.s === "T" ? "t" : r.s === "CT" ? "ct" : "muted"})`);
+  box.innerHTML = `<div class="rs-hd"><button class="close" data-d="-1" ${i ? "" : "disabled"} aria-label="vorherige Runde">‹</button>
+      <div><b>Runde ${i + 1}</b> <span class="rs-side">${esc(r.s)}</span> <span class="${r.w ? "up" : "down"}">${r.w ? "gewonnen" : "verloren"}</span>
+        <div class="sub">${i + 1} von ${rd.length} · wischen für die nächste</div></div>
+      <button class="close" data-d="1" ${i < rd.length - 1 ? "" : "disabled"} aria-label="nächste Runde">›</button></div>
+    <ul>${facts(i).map(f => `<li>${esc(f)}</li>`).join("")}</ul>
+    <div class="rs-acts">${m.replay ? `<button class="btn" id="rsPlay">▶ Replay ab Runde ${i + 1}</button>` : ""}
+      ${h && h.t0 && m.replay ? `<button class="mini" id="rsHl">★ Zum Highlight</button>` : ""}</div>`;
+  box.querySelectorAll("[data-d]").forEach(b => b.onclick = () => rselShow(rsel.i + +b.dataset.d));
+  const pl = $("#rsPlay"), hb = $("#rsHl");
+  if (pl) pl.onclick = () => openReplay(m, i);
+  if (hb) hb.onclick = () => openReplay(m, i, h.t0);
+  if (box.dataset.swipe) return;
+  box.dataset.swipe = "1";   // Wisch-Erkennung nur einmal pro Fenster anhängen
+  let t0 = null;
+  box.addEventListener("touchstart", e => { const t = e.touches[0]; t0 = e.touches.length === 1 ? [t.clientX, t.clientY] : null; }, { passive: true });
+  box.addEventListener("touchend", e => {
+    if (!t0 || !rsel) return;
+    const t = e.changedTouches[0], dx = t.clientX - t0[0], dy = t.clientY - t0[1];
+    t0 = null;
+    if (Math.abs(dx) >= SWIPE_PX && Math.abs(dx) > 1.5 * Math.abs(dy)) rselShow(rsel.i + (dx < 0 ? 1 : -1));
+  }, { passive: true });
+}
+const SWIPE_PX = 50;   // so weit muss ein Finger seitlich wischen, damit die Runde wechselt
 
 // ---- Clips: echte Spielszenen, von CS2 abgespielt und mit OBS aufgenommen (nur in der Live-Ansicht aufnehmbar)
 const clipBusy = {};   // "Datei|Art" -> "queued" | "running"
@@ -2064,7 +2267,10 @@ function closeClip() {
   if (b) { const v = b.querySelector("video"); if (v) v.pause(); b.remove(); }
   if (clipKeys) { document.removeEventListener("keydown", clipKeys, true); clipKeys = null; }
 }
-function closeMatch() { stopReplay(); openFile = null; $("#overlay").classList.remove("open"); window.onresize = onWidth(() => render()); }
+function closeMatch() {
+  stopReplay(); openFile = null; $("#overlay").classList.remove("open"); window.onresize = onWidth(() => render());
+  if (window.innerWidth !== renderWidth) render();   // im Replay gedreht: Seite darunter passt noch zur alten Breite
+}
 
 // ---- KI-Coach: Bericht pro Match (Text vom lokalen Modell, Zahlen vom Tracker geprüft)
 let openFile = null;     // Match, dessen Detailansicht offen ist
@@ -2149,7 +2355,8 @@ function overviewCard() {
   const fresh = o ? DATA.matches.length - (o.total || 0) : 0;
   let left;
   if (o) {
-    left = `<div class="coach">${coachHtml(null, o.text)}</div>
+    left = `<div class="coach ${ovRead ? "full" : ""}" id="ovText">${coachHtml(null, o.text)}</div>
+      <button class="mini cmore" id="ovRead">${ovRead ? "Kürzer" : "Weiterlesen"}</button>
       ${o.unchecked && o.unchecked.length ? `<div class="sub warn" style="margin-top:6px">Nicht in den Daten gefunden, mit Vorsicht lesen: ${o.unchecked.map(esc).join(", ")}</div>` : ""}
       <div class="sub" style="margin-top:6px">Letzte ${o.matches} Matches bis ${esc(showDay(o.until))} · ${esc(o.model || "")} · ${esc((o.created || "").replace("T", " "))}${fresh > 0 ? ` · <span class="warn">${fresh} neue${fresh === 1 ? "s" : ""} Match${fresh === 1 ? "" : "es"} seitdem</span>` : ""} · Schwächen wählt der Tracker, den Text das KI-Modell</div>`;
   } else if (!enough) {
@@ -2171,6 +2378,12 @@ function overviewCard() {
 function bindOverview() {
   const card = $("#ovCard");
   if (!card) return;
+  // Handy: Gesamtbild gekürzt, „Weiterlesen“ nur, wenn der Text wirklich abgeschnitten ist
+  const txt = $("#ovText"), rd = $("#ovRead");
+  if (rd) {
+    rd.hidden = !narrow() || (!ovRead && txt.scrollHeight <= txt.clientHeight + 2);
+    rd.onclick = () => { ovRead = !ovRead; txt.classList.toggle("full", ovRead); rd.textContent = ovRead ? "Kürzer" : "Weiterlesen"; };
+  }
   const go = $("#ovGo");
   if (go) go.onclick = () => { coachBusy[OVERVIEW_ID] = "running"; refreshOverview(); livePost("api/overview"); };
   const take = $("#goalTake");
@@ -2451,6 +2664,7 @@ const RP_JUMP_LEAD_S = 2;                                   // Replay: Sprung zu
 const RP_SLOW_BEFORE_S = 1.2, RP_SLOW_AFTER_S = 0.4, RP_SLOW_FACTOR = 0.3;   // Zeitlupe um eigene Kills/Tode
 const RP_TRAIL_S = 2.5, RP_DMG_S = 1, RP_HIT_FLASH_S = 0.25; // Laufspur, Schadenszahl, rotes Aufblitzen (s)
 const RP_ZOOM_MAX = 6, RP_FOLLOW_ZOOM = 2.5;                 // Replay: größter Zoom, Zoom beim Einschalten von „Folgen“
+const RP_SWIPE = 0.18;                                       // Replay am Handy: Wischweg (Anteil der Kartenbreite) für die nächste Runde
 const NADE_TRAIL_S = 1, SMOKE_FADE_S = 2;                // Replay: Spur nach der Landung (s), Smoke löst sich auf (s)
 const NADE_COL = { smoke: "205,210,220", flash: "255,244,170", he: "239,68,68", fire: "255,140,40", decoy: "200,200,120" };
 const NADE_NAME = { smoke: "Smoke", fire: "Molotov", decoy: "Decoy" };
@@ -3001,7 +3215,7 @@ function replayId(m) { return m.replay.split("/").pop().replace(/\.js$/, ""); }
 
 function openReplay(m, roundIdx, startTick) {
   const box = $("#overlay");
-  box.innerHTML = `<div class="modal"><div class="top"><div><h2>Replay · ${mapName(m.map)} <span class="${m.result}">${m.rounds_won}:${m.rounds_lost}</span></h2>
+  box.innerHTML = `<div class="modal rpm"><div class="top"><div><h2>Replay · ${mapName(m.map)} <span class="${m.result}">${m.rounds_won}:${m.rounds_lost}</span></h2>
     <div class="sub">${showDate(m)}</div></div>
     <div style="display:flex;gap:8px"><button class="close" id="rpBack">← Match</button><button class="close" id="close">Schließen ✕</button></div></div>
     <div id="rpBody" class="sub">Lade Replay ...</div></div>`;
@@ -3033,6 +3247,7 @@ function startReplay(m, data, roundIdx, startTick) {
   const lvlSel = data.levels ? `<select id="rpLevel"><option value="0">obere Ebene</option><option value="1">untere Ebene</option></select>` : "";
   $("#rpBody").className = "";
   $("#rpBody").innerHTML = `
+    <div class="rp-rot">↻ Handy quer halten: größere Karte, Steuerung daneben</div>
     <div class="rp-rounds" id="rpRounds"></div>
     <div class="rp-top">
       ${lvlSel}
@@ -3059,7 +3274,8 @@ function startReplay(m, data, roundIdx, startTick) {
         <div id="rpSpray" class="rp-spray"></div>
         <h3 class="sub" style="margin:14px 0 6px">Killfeed</h3>
         <div id="rpFeed"></div>
-        <p class="sub" style="margin-top:14px">Leertaste: Play/Pause · ← →: 5 Sekunden · ↑ ↓: Runde wechseln · N / P: nächster / vorheriger Kill
+        <p class="sub rp-touch" style="margin-top:14px">Wischen über die Karte: Runde wechseln · zwei Finger: Zoom · vergrößert mit einem Finger verschieben · ⤢: ganze Karte</p>
+        <p class="sub rp-keys" style="margin-top:14px">Leertaste: Play/Pause · ← →: 5 Sekunden · ↑ ↓: Runde wechseln · N / P: nächster / vorheriger Kill
           · Mausrad / + −: Zoom · Ziehen: verschieben · Doppelklick / 0: ganze Karte · F: dir folgen</p>
       </div>
     </div>`;
@@ -3102,22 +3318,44 @@ function startReplay(m, data, roundIdx, startTick) {
     zoomAt(x, y, RP.view.z * Math.exp(-e.deltaY * 0.0015));
   }, { passive: false });
   cv.ondblclick = e => { if (RP.view.z > 1) fit(); else zoomAt(...frac(e), RP_FOLLOW_ZOOM); };
+  // Touch: zwei Finger zoomen; ein Finger wischt bei ganzer Karte die Runde weiter, vergrößert verschiebt er die Karte
+  const ptrs = new Map();
+  const pinchDist = () => { const [a, b] = [...ptrs.values()]; return Math.hypot(a[0] - b[0], a[1] - b[1]) || 0.01; };
   cv.onpointerdown = e => {
     if (e.button !== 0) return;
-    RP.drag = { p: frac(e), fx: RP.view.fx, fy: RP.view.fy, moved: false };
-    cv.setPointerCapture(e.pointerId);
+    try { cv.setPointerCapture(e.pointerId); } catch (err) { /* Zeiger schon weg: ohne Capture weiter */ }
+    ptrs.set(e.pointerId, frac(e));
+    if (ptrs.size === 2) { RP.pinch = { d: pinchDist(), z: RP.view.z }; RP.drag = null; return; }
+    RP.drag = { p: frac(e), fx: RP.view.fx, fy: RP.view.fy, moved: false,
+      swipe: e.pointerType === "touch" && RP.view.z <= 1 && !RP.opt.follow, dx: 0, dy: 0 };
   };
   cv.onpointermove = e => {
-    const d = RP && RP.drag;
+    if (!RP) return;
+    if (ptrs.has(e.pointerId)) ptrs.set(e.pointerId, frac(e));
+    if (RP.pinch && ptrs.size >= 2) {
+      const [a, b] = [...ptrs.values()];
+      zoomAt((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, RP.pinch.z * pinchDist() / RP.pinch.d);
+      return;
+    }
+    const d = RP.drag;
     if (!d) return;
     const [x, y] = frac(e), dx = x - d.p[0], dy = y - d.p[1];
+    if (d.swipe) { d.dx = dx; d.dy = dy; return; }
     if (!d.moved && Math.hypot(dx, dy) < 0.01) return;
     if (!d.moved && RP.opt.follow) setFollow(false);   // Verschieben beendet das Folgen
     d.moved = true;
     RP.view.fx = d.fx - dx / RP.view.z; RP.view.fy = d.fy - dy / RP.view.z;
     drawReplay();
   };
-  cv.onpointerup = cv.onpointercancel = () => { if (RP) RP.drag = null; };
+  cv.onpointerup = cv.onpointercancel = e => {
+    ptrs.delete(e.pointerId);
+    if (!RP) return;
+    if (ptrs.size < 2) RP.pinch = null;
+    const d = RP.drag;
+    RP.drag = null;
+    if (d && d.swipe && e.type === "pointerup" && Math.abs(d.dx) >= RP_SWIPE && Math.abs(d.dx) > 1.5 * Math.abs(d.dy))
+      setRound(RP.r + (d.dx < 0 ? 1 : -1));
+  };
   // Sprung zum nächsten/vorherigen Kill (mit RP_JUMP_LEAD_S Vorlauf), über Rundengrenzen hinweg
   const jumpKill = dir => {
     const lead = RP_JUMP_LEAD_S * data.tickrate;
@@ -3134,6 +3372,8 @@ function startReplay(m, data, roundIdx, startTick) {
   const setRound = i => {
     RP.r = Math.max(0, Math.min(rounds.length - 1, i));
     document.querySelectorAll("#rpRounds .rr").forEach(b => b.classList.toggle("cur", +b.dataset.r === RP.r));
+    const cur = $("#rpRounds .rr.cur"), bar = $("#rpRounds");   // quer: Leiste scrollt seitlich, aktuelle Runde zeigen
+    if (cur && bar.scrollWidth > bar.clientWidth) bar.scrollLeft = cur.offsetLeft - bar.offsetLeft - bar.clientWidth / 2;
     RP.tick = rounds[RP.r].s;
     rpMarks();
     if (data.levels && me >= 0) {   // Ebene des eigenen Spielers zum Start wählen
@@ -3664,9 +3904,7 @@ const HL_KIND = {
 };
 
 function hlRow(m, h, showMatch, extra = "") {
-  // Farbe nach Art (Ace vor 4K vor Clutch vor 3K), gefüllt ab 70 Punkten
-  const kind = /\bACE\b/.test(h.title) ? "ace" : /\b4K\b/.test(h.title) ? "k4" : h.title.includes("Clutch") ? "clutch"
-    : /\b3K\b/.test(h.title) ? "k3" : "";
+  const kind = hlKindOf(h);   // Farbe nach Art, gefüllt ab 70 Punkten
   const cls = h.score >= 70 ? "top" : "";
   const tags = h.tags.map(t => `<span class="tag">${esc(t)}</span>`).join(" ");
   const meta = [showMatch ? `${mapName(m.map)} · ${showDate(m)}` : "", `Runde ${h.r + 1}`,

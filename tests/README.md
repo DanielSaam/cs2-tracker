@@ -17,7 +17,8 @@ darüber laufen und prüft u. a.:
   T + CT = alle Runden
 - einige Hilfsfunktionen direkt (`sid`, `weapon_group`, `buy_kind`, `duel_bucket`)
 - die JavaScript-Syntax des erzeugten Dashboards (wenn `node` installiert ist), die Konstanten in der Seite gegen
-  `page_consts()` und dass `tips()` keine Richtwerte mehr fest eingetragen hat
+  `page_consts()` und dass `tips()` keine Richtwerte mehr fest eingetragen hat; für das Handy-Layout nur, ob die Teile
+  vorhanden sind (Reiterleiste, Startseite, Rundenkarte, Replay quer). Ob sie funktionieren, prüft nur der Browser.
 - den Demo-Download mit einer Steam-Attrappe und einem lokalen Server: Entpacken, `.dem.info`, keine Doppelten,
   abgelaufene und abgebrochene Downloads, anderer Steam-Account
 - die Live-Ansicht (`start_live()`): Seite und `/api/data` über HTTP, Radar und Replay erreichbar, keine Dateien

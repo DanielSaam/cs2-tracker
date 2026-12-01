@@ -1373,6 +1373,12 @@ def dashboard_checks(html: str) -> None:
           "Dashboard: Handy-Grenze in CSS und JS verschieden")
     check("grid-template-columns:minmax(0,1fr)" in html[:html.index("</style>")].split("main{", 1)[1].split("}", 1)[0],
           "Dashboard: main ohne minmax(0,1fr), breite Tabellen verbreitern die Seite")
+    # Handy Stufe 2: Startseite (letztes Match, „Mehr Details“ öffnet und schließt den Rest), Rundenkarte, Replay quer
+    check("${N ? lastCard(ms) : formStrip(ms) + tilesHtml}" in html and '<div class="ovmore ' in html
+          and '${N ? "</div>" : ""}' in html, "Dashboard: Handy-Startseite oder Bereich „Mehr Details“ fehlt")
+    check('id="rsel"' in html and "rselShow(" in html and "touchend" in html, "Dashboard: Rundenkarte mit Wischen fehlt")
+    check("@media(orientation:landscape) and (max-height:520px)" in html and 'class="modal rpm"' in html
+          and "RP.pinch" in html, "Dashboard: Replay quer oder Zwei-Finger-Zoom fehlt")
     # Konstanten kommen aus Python (eine Quelle für Gesamtbild und „Woran du arbeiten kannst“)
     start = html.index("const CONST = ") + len("const CONST = ")
     const = json.JSONDecoder().raw_decode(html.replace("<\\/", "</"), start)[0]

@@ -53,5 +53,5 @@ Neue gesicherte Erkenntnisse dort eintragen, nicht hier (hier nur Regeln, die im
 - Ungeprüft mit echten Demos: untere Radar-Ebenen (Nuke/Vertigo/Train), Datum aus `.dem.info` (Nutzer muss
   bestätigen), FACEIT-Erkennung, Clips unter Linux, Handy-Zugriff mit echtem Handy/Firewall.
 - Ideen: Map-Pool für den Veto, Crosshair seitlich/vertikal, Todeszeitpunkt in der Runde, Spray nach Kugel-Nummer,
-  Gegenstrafen, ungenutzte Granaten, Coach Stufe B (Fragen, Abendbericht), Handy-Startseite (letztes Match groß),
-  Game State Integration.
+  Gegenstrafen, ungenutzte Granaten, Coach Stufe B (Fragen, Abendbericht), Handy Stufe 3 (Tippen statt Hover,
+  schlankere Daten, Web-App-Manifest), Game State Integration.

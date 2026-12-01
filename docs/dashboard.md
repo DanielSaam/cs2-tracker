@@ -41,7 +41,26 @@
 - Highlights (`.hl`): auf dem Handy zwei Spalten (Punkte, Text), Knöpfe in eigener Zeile darunter; vorher
   quetschten drei Knöpfe den Text auf wenige Pixel. Konsolen-Knöpfe („1. Demo laden“/„2. Zur Stelle“) nur am PC
   (`!REMOTE`), auch bei den Salven im Spray-Reiter.
+- **Startseite (Stufe 2):** `render()` verzweigt mit `N = narrow()` (läuft bei jeder Breitenänderung neu). Oben
+  `lastCard()` = letztes Match des Filters groß (Ergebnis, K/D/A, ADR, HS %, Rating mit Abstand zum Schnitt der 10
+  davor, beste 3 Highlights `.lch`, CS Rating), darunter die Formkurve (Rating der letzten 10, Punkte = Ergebnis, Tippen
+  öffnet das Match; ersetzt die Formleiste). Dann CS-Rating-Kachel, Gesamtbild des Coaches gekürzt (`ovRead`,
+  „Weiterlesen“ nur bei abgeschnittenem Text) und Ziele. Übrige Kacheln und der Rest der Übersicht hinter „Mehr
+  Details“ (`ovMore`, `.ovmore`); beim Aufklappen `drawTrend()` neu, weil das Canvas versteckt keine Breite hat.
+- Match-Fenster: Tippen auf eine Runde wählt sie für die Rundenkarte `#rsel` (`rselShow()`, Fakten aus `facts(i)`,
+  dieselben wie im Tooltip am PC), seitlich wischen (`SWIPE_PX`, Touch-Ereignisse, `touch-action:pan-y`) oder ‹ ›
+  wechselt die Runde, „▶ Replay ab Runde“ und „★ Zum Highlight“ starten das Replay. Am PC startet der Klick weiter
+  direkt das Replay.
+- Replay mit Touch: zwei Finger zoomen (`RP.pinch`), ein Finger wischt bei ganzer Karte die Runde weiter (`RP_SWIPE` =
+  Anteil der Kartenbreite), vergrößert verschiebt er. `setPointerCapture` in try (wirft bei schon beendetem Zeiger).
+  Hinweise per `@media(pointer:coarse)` (`.rp-touch` statt Tastenkürzel), hochkant Tipp „quer halten“ (`.rp-rot`).
+- Quer (`@media(orientation:landscape) and (max-height:520px)`, z. B. 812 × 375): Fenster ohne Rand; im Replay
+  (`.modal.rpm`) Grid mit Karte links über die volle Höhe (`#rpBody`/`.rp-wrap` als `display:contents`, Zeilen
+  `repeat(5,auto) minmax(0,1fr)`, die Spieler-Spalte scrollt), Rundenleiste einzeilig mit seitlichem Scroll (aktuelle
+  Runde wird hineingescrollt). Quer gilt `narrow()` nicht (über 700 px): Übersicht und Match-Fenster wie am PC.
+  `closeMatch()` rendert neu, wenn sich die Breite seit dem letzten `render()` geändert hat (`renderWidth`).
 - `window.onresize` nur über `onWidth()`: Handy-Browser lösen beim Scrollen `resize` aus (Adressleiste), das komplette
   Neuzeichnen setzte sonst Animationen und offene Menüs zurück.
-- Geprüft in 375 × 812 (alle Reiter ohne Überbreite, Canvas mit doppelter Auflösung, Match-Fenster, Replay) und
-  1400 px (unverändert). Ungeprüft: echte iOS-Safari-Eigenheiten (Safe Area, Adressleiste).
+- Geprüft in 375 × 812 (alle Reiter ohne Überbreite, Canvas mit doppelter Auflösung, Match-Fenster, Replay),
+  812 × 375 (Replay quer ohne Seiten-Scroll) und 1400 px (unverändert). Wischen und Zoom nur mit nachgebauten
+  Touch-/Pointer-Ereignissen geprüft. Ungeprüft: echtes Handy, iOS-Safari-Eigenheiten (Safe Area, Adressleiste).
