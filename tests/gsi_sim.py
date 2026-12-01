@@ -17,11 +17,11 @@ ME = "76561198000000001"
 
 
 def packet(token: str, map_name: str, r: int, phase: str, ct: int, t: int, money: int, dmg: int, kills: int,
-           health: int, wins: dict, bomb: str = "", win: str = "", loss: tuple = (1, 1), mine: bool = True) -> dict:
+           health: int, wins: dict, bomb: str = "", win: str = "", loss: tuple = (1, 1), mine: bool = True, map_phase: str = "live") -> dict:
     return {
         "provider": {"name": "Counter-Strike: Global Offensive", "appid": 730, "version": 14070, "steamid": ME,
                      "timestamp": int(time.time())},
-        "map": {"mode": "competitive", "name": map_name, "phase": "live", "round": r,
+        "map": {"mode": "competitive", "name": map_name, "phase": map_phase, "round": r,
                 "team_ct": {"score": ct, "consecutive_round_losses": loss[0]},
                 "team_t": {"score": t, "consecutive_round_losses": loss[1]},
                 "round_wins": wins},
@@ -90,6 +90,10 @@ def main() -> None:
             send(packet(token, map_name, r, "over", ct, t, money, 214, 2, 64, wins, bomb="exploded", win="T", loss=tuple(loss)))
         money = min(money, 16000)
         print(f"Runde {r + 1}: {t}:{ct}, ${money}", flush=True)
+        if max(t, ct) == 13:   # Spielende (MR12): CS2 schickt die Map-Phase „gameover“
+            send(packet(token, map_name, r + 1, "over", ct, t, money, 0, 0, 100, wins, loss=tuple(loss), map_phase="gameover"))
+            print("Match vorbei", flush=True)
+            break
 
 
 if __name__ == "__main__":

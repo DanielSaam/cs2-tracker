@@ -85,6 +85,16 @@ Spieler bekommt man nur die eigenen Daten, nichts über Gegner (`allplayers*` nu
   Stand seit Zielbeginn.
 - Karte als 3 × 2-Raster (`.ig-st`): K/A/D, Rating ≈, K/D, ADR, HS %, MVPs.
 
+## Kurzbilanz bei Spielende (`igEnd()`)
+
+- Bei `map.phase` = `gameover` zeigt der Reiter Kopf, „Match vorbei“, „Dieses Match“ und Tipps (kein Kaufen/Gegner/Du).
+  Ergebnis aus Stand und eigener Seite, K/A/D, MVPs, Rating ≈ gegen den Schnitt (Map, sonst insgesamt), ADR nur wenn
+  > 0 (sonst nur HS %, siehe ADR-Frage unten), ungenutzte Granaten, die 3 besten Runden (nach Kills, dann Schaden),
+  Hinweis auf die Demo (automatischer Download an/aus aus `#liveAuto`). Rein JS aus dem Snapshot; `done` enthält bei
+  `gameover` alle Runden.
+- `gsi_sim.py` beendet das Match bei 13 Siegen mit einem `gameover`-Paket. Geprüft 01.12.2026 (19 Runden, ADR/HS %/
+  Granaten nachgerechnet, 375 × 812).
+
 ## Ungenutzte Granaten
 
 - `GameState.update()`: im ersten eigenen Paket des Rundenendes (`over`) `rounds[n]["nade"]` = `gsi_nades()` (Granaten
@@ -152,6 +162,11 @@ Spieler bekommt man nur die eigenen Daten, nichts über Gegner (`allplayers*` nu
   Plakette, das Rundenende klein darunter.
 - Rundenuhr geprüft 01.12.2026 mit `gsi_sim.py` (sendet wie das echte Spiel kein `phase_countdowns`): Kaufzeit 0:15
   grün, Runde ab 1:55 zählt sekundengenau herunter.
+- Echtes Match (Bild vom Nutzer 01.12.2026, Mirage 8:1, Runde 10): `consecutive_round_losses` der CT = 8 nach Sieg in
+  Runde 1 und 8 Niederlagen → CS2 meldet die Zahl **ohne Deckel** (eigener Zähler 5 = Höchstbonus, gekappt gleich).
+  **ADR-Frage:** In 2 mitgezählten Runden mit Kills (HS % 67) stand ADR 0 → CS2 schickt `round_totaldmg` als Spieler
+  vermutlich nicht oder immer 0. Noch nicht mit mitgeschriebenen Paketen bestätigt; bis dahin zeigt die Kurzbilanz ADR
+  nur, wenn > 0.
 - **Ungeprüft mit echtem CS2:** Rundenzeit/Kaufzeit-Werte pro Modus (`ROUND_TIME_S`, `FREEZE_S`), Bombentimer gegen
   die Explosion, Host-Zeile der Pakete, ob `round_totaldmg` gedeckelt
   ist, wann `map.round` hochzählt. Beim ersten echten Match die Pakete mitschreiben und hier

@@ -966,6 +966,13 @@ def gsi_tests(work: Path) -> None:
                gsi_packet(None, "live", "over", 0)):    # tot im Rundenende; späteres Paket zählt nicht mehr
         n2 = g2.update(pk)[0]["nades"]
     check(n2["rounds"] == 0 and n2["now"] is None, f"GSI: Granaten tot gezählt {n2}")
+    # Spielende: die letzte Runde zählt mit, auch wenn CS2 den Rundenzähler schon erhöht hat
+    g3 = t.GameState()
+    for pk in (gsi_packet(None, "live", "live", 5, 90, 1, 0), gsi_packet(None, "live", "over", 5, 150, 2, 1),
+               gsi_packet(None, "gameover", "over", 6, 150, 2, 1)):
+        s3 = g3.update(pk)[0]
+    check(s3["adr"] == 150.0 and s3["adr_n"] == 1 and s3["map"]["phase"] == "gameover" and s3["rating"] is not None
+          and s3["enemy"] is None, f"GSI: Spielende {s3['adr']} {s3['adr_n']} {s3['enemy']}")
     # Rating-Schätzung: K/D aus match_stats, Mehrfach-Kill aus Runde 1 (2 Kills), Rest einzeln; 3 Runden beendet
     want = round(t.hltv_rating(7, 3, 3, t.Counter({2: 1, 1: 5})), 2)
     check(s["rating"] == want and s["rating_n"] == 3 and not s["rating_full"], f"GSI: Rating {s['rating']} statt {want}")

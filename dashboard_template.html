@@ -687,6 +687,12 @@
   .ig-dm{display:grid;grid-template-columns:repeat(auto-fit,minmax(0,1fr));gap:8px;margin-top:6px}
   .ig-dm canvas{display:block;width:100%;max-width:420px;aspect-ratio:1;margin:0 auto;background:rgba(0,0,0,.25)}
   .ig-dm small{display:block;font:500 10px var(--hud);letter-spacing:.8px;color:var(--muted);text-transform:uppercase;margin-bottom:3px}
+  .ig-res{display:flex;align-items:baseline;justify-content:space-between;gap:10px;margin-bottom:8px}
+  .ig-res b{font:700 30px/1.1 var(--hud);letter-spacing:1px;text-transform:uppercase}
+  .ig-res span{font:700 26px var(--hud);font-variant-numeric:tabular-nums}
+  .ig-res.won b{color:var(--good)} .ig-res.lost b{color:var(--bad)}
+  .ig-endl{display:grid;gap:4px} .ig-endl b{font:700 16px var(--hud);font-variant-numeric:tabular-nums}
+  .ig-best{margin:4px 0 0;padding-left:18px}
   .ig-path{font:12px ui-monospace,Consolas,monospace;color:var(--muted);word-break:break-all;margin:0 0 10px}
   @media(max-width:700px){
     #ig{grid-template-columns:minmax(0,1fr);gap:12px}
@@ -4761,6 +4767,33 @@ function igDeathsDraw() {
   });
 }
 
+// Spielende (map.phase „gameover“): Kurzbilanz statt Kaufen/Gegner/Du. Alles aus dem Snapshot.
+function igEnd(s) {
+  const m = s.map, me = s.me, st = me && me.stats, side = me && me.team;
+  const mine = side === "CT" ? m.ct : side === "T" ? m.t : null, other = side === "CT" ? m.t : side === "T" ? m.ct : null;
+  const res = mine == null ? ["", "Match vorbei"] : mine > other ? ["won", "Gewonnen"] : mine < other ? ["lost", "Verloren"] : ["", "Unentschieden"];
+  const h = s.here || {}, avg = h.map && h.map.n ? [h.map.rating, "auf der Map"] : h.all && h.all.n ? [h.all.rating, "insgesamt"] : null;
+  const cmp = s.rating != null && avg && avg[0] != null
+    ? ` <span class="${s.rating >= avg[0] ? "up" : "down"}">(${s.rating >= avg[0] ? "über" : "unter"} deinem Schnitt ${fmt(avg[0])} ${avg[1]})</span>` : "";
+  // Beste Runden: nach Kills, dann Schaden (Schaden kommt von CS2 nicht immer an)
+  const best = s.rounds.filter(r => r[2] > 0 || r[1] > 0).sort((a, b) => b[2] - a[2] || b[1] - a[1]).slice(0, 3)
+    .map(([n, d, k, hs]) => `<li>Runde ${n}: ${k} Kill${k === 1 ? "" : "s"}${hs ? ` (${hs} HS)` : ""}${d ? `, ${d} Schaden` : ""}</li>`).join("");
+  const n = s.nades, auto = $("#liveAuto") ? $("#liveAuto").checked : null;
+  return `<section class="card ig-end"><h2>Match vorbei</h2>
+    ${mine != null ? `<div class="ig-res ${res[0]}"><b>${res[1]}</b><span>${mine} : ${other}</span></div>` : `<div class="ig-res"><b>${res[1]}</b></div>`}
+    <div class="ig-endl">
+      ${st ? `<div>K/A/D <b>${st.k}/${st.a}/${st.d}</b> · MVPs <b>${st.mvps}</b></div>` : ""}
+      ${s.rating != null ? `<div>Rating ≈ <b>${fmt(s.rating)}</b>${cmp}</div>` : ""}
+      ${s.adr ? `<div>ADR <b>${fmt(s.adr, 0)}</b> · HS % <b>${pct(s.hs)}</b></div>` : s.hs != null ? `<div>HS % <b>${pct(s.hs)}</b></div>` : ""}
+      ${n && n.rounds && n.left ? `<div>Ungenutzte Granaten <b>${n.left}</b> in ${n.with} von ${n.rounds} überlebten Runden</div>` : ""}
+    </div>
+    ${best ? `<div class="sub" style="margin-top:10px">Beste Runden</div><ul class="ig-best">${best}</ul>` : ""}
+    <p class="sub" style="margin-top:10px">Die genaue Auswertung kommt mit der Demo: ${auto === false
+      ? "Den automatischen Download hast du aus, nach dem Schließen von CS2 „Jetzt prüfen“ drücken."
+      : "Sobald du CS2 schließt, lädt der Tracker sie und wertet sie aus."}</p>
+  </section>`;
+}
+
 function igSetupHtml() {
   if (REMOTE) return `<p class="sub">Eingerichtet wird am PC in diesem Reiter.</p>`;
   const st = igSetup;
@@ -4788,6 +4821,7 @@ function igIdle(s, fresh) {
 function igHtml() {
   const s = IG, fresh = igAge() < IG_STALE();
   if (!s || !fresh || !s.map) return igIdle(s, fresh);
+  if (s.map.phase === "gameover") return igHead(s) + igEnd(s) + igMatch(s) + igTips(s);
   const buy = igBuy(s) + igEnemy(s), first = (s.round || {}).phase === "freezetime", dm = igDeaths(s);
   return igHead(s) + (first ? buy + dm + igMe(s) : igMe(s) + buy) + igMatch(s) + igTips(s) + (first ? "" : dm);
 }
