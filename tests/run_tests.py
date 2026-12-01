@@ -725,6 +725,161 @@ def live_tests(work: Path) -> None:
 
 
 
+def lan_tests(work: Path) -> None:
+    """Handy-Zugriff im WLAN: Host-Prüfung, QR-Code, Kopplung per PIN (Fehlversuche, einmalig), Token im Cookie,
+    nur lesend, Entfernen beendet offene Verbindungen. Das „Handy“ ist ein zweiter Server auf 127.0.0.1, dessen
+    Handler eine LAN-Adresse als Absender meldet (der echte Server unterscheidet nach Absender-Adresse)."""
+    import hashlib
+    import http.client
+    import threading
+
+    # Host-Kopfzeile übers Netz: IP-Adressen und lokale Namen ja, fremde Domains (DNS-Rebinding) nein
+    ok = [("192.168.1.20:8730", True), ("[fe80::1]:8730", True), ("mein-pc:8730", True), ("mein-pc.local:8730", True),
+          ("pc.tail1234.ts.net:8730", True), ("evil.example:8730", False), ("192.168.1.20:80", False),
+          ("192.168.1.20", False), ("", False), ("a b:8730", False)]
+    for host, want in ok:
+        check(t.lan_host_ok(host, 8730) == want, f"lan_host_ok({host!r}) != {want}")
+    # QR-Code: Größe und Inhalt fest (mit unabhängigem Decoder geprüft, siehe docs/download-live.md)
+    fp = lambda m: hashlib.sha256("".join("1" if v else "0" for r in m for v in r).encode()).hexdigest()[:16]
+    m1, m2 = t.qr_matrix("http://192.168.178.23:8730/pair?pin=123456"), t.qr_matrix("x" * 150)
+    check(len(m1) == 29 and fp(m1) == "dd996d7bd310a8dc", f"QR-Code v3 verändert ({len(m1)}, {fp(m1)})")
+    check(len(m2) == 49 and fp(m2) == "1336208e16162851", f"QR-Code v8 verändert ({len(m2)}, {fp(m2)})")
+    check(t.qr_svg("A").startswith("<svg") and 'viewBox="0 0 29 29"' in t.qr_svg("A"), "QR-SVG falsch")
+    try:
+        t.qr_matrix("x" * 300)
+        check(False, "QR-Code: zu langer Text nicht abgewiesen")
+    except ValueError:
+        pass
+
+    def req(p, method, path, headers=None, body=None, host=None):
+        c = http.client.HTTPConnection("127.0.0.1", p, timeout=10)
+        c.request(method, path, body=body, headers={"Host": host or f"127.0.0.1:{p}", **(headers or {})})
+        r = c.getresponse()
+        data = r.read()
+        c.close()
+        return r.status, data, r
+
+    cfg = t.load_config()
+    cfg["lan_access"], cfg["lan_devices"] = False, []
+    t.save_config(cfg)
+    con = t.db()
+    buf = io.StringIO()
+    srv = lan = None
+    try:
+        with redirect_stdout(buf):
+            srv, live, port = t.start_live(con, cfg, ME, port=0)
+            threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True).start()
+
+            class Phone(live.handler_cls):
+                def __init__(self, request, client_address, server):
+                    super().__init__(request, ("192.168.1.50", client_address[1]), server)
+
+            lan = t.LiveServer(("127.0.0.1", 0), Phone)
+            threading.Thread(target=lan.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True).start()
+            lp = lan.server_address[1]
+            L = lambda method, path, headers=None, body=None, host=None: req(lp, method, path, headers, body, host or f"192.168.1.20:{lp}")
+            P = lambda method, path, body=None: req(port, method, path, {t.LIVE_HEADER: "1", "Content-Type": "application/json"},
+                                                    json.dumps(body or {}).encode())
+            H = {t.LIVE_HEADER: "1", "Content-Type": "application/json"}
+
+            check(L("GET", "/")[0] == 403 and L("GET", "/pair")[0] == 403, "LAN: Zugriff trotz lan_access aus")
+            code, _, _ = req(port, "GET", "/")
+            check(code == 200 and b"const REMOTE = true" not in req(port, "GET", "/")[1], "LAN: PC-Seite als Handy markiert")
+
+            code, body, _ = P("POST", "/api/lan", {"enabled": True})
+            st = json.loads(body)
+            check(code == 200 and st["enabled"] and json.loads(t.CONFIG_PATH.read_text(encoding="utf-8"))["lan_access"] is True,
+                  f"LAN: Einschalten {code} {st}")
+            check(st["pin"] is None and st["devices"] == [], f"LAN: Zustand nach dem Einschalten {st}")
+
+            code, _, r = L("GET", "/")
+            check(code == 302 and r.getheader("Location") == "/pair", f"LAN: ungekoppelt nicht zur Kopplung ({code})")
+            check(L("GET", "/api/data")[0] == 401 and L("GET", "/api/events")[0] == 401 and L("GET", "/api/status")[0] == 401,
+                  "LAN: Daten ohne Kopplung erreichbar")
+            code, page, _ = L("GET", "/pair", {"User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0)"})
+            check(code == 200 and b'nm.value = "iPhone"' in page, "LAN: Kopplungsseite fehlt oder ohne Gerätenamen")
+            check(L("GET", "/api/data", host=f"evil.example:{lp}")[0] == 403, "LAN: fremder Host nicht abgewiesen")
+            check(L("POST", "/api/pair", H, json.dumps({"pin": "000000"}).encode())[0] == 403, "LAN: Kopplung ohne PIN am PC")
+            check(L("POST", "/api/pair", {"Content-Type": "application/json"}, b"{}")[0] == 403, "LAN: POST ohne Kopfzeile")
+
+            # PIN: 5 Fehlversuche verbrauchen sie, danach hilft auch die richtige nicht
+            st = json.loads(P("POST", "/api/lan", {"pair": True})[1])
+            pin = st["pin"]
+            check(isinstance(pin, str) and len(pin) == 6 and pin.isdigit() and 0 < st["pin_s"] <= t.LAN_PIN_S,
+                  f"LAN: PIN {st.get('pin')} {st.get('pin_s')}")
+            check(not st["urls"] or (st["qr"] or "").startswith("<svg"), "LAN: QR-Code fehlt")
+            wrong = f"{(int(pin) + 1) % 1_000_000:06d}"
+            codes = [L("POST", "/api/pair", H, json.dumps({"pin": wrong}).encode())[0] for _ in range(t.LAN_PIN_TRIES)]
+            code, body, _ = L("POST", "/api/pair", H, json.dumps({"pin": pin}).encode())
+            check(codes == [403] * t.LAN_PIN_TRIES and code == 403 and "verbraucht" not in body.decode() and live.pair is None,
+                  f"LAN: Fehlversuche {codes}, danach {code}")
+
+            # Richtige PIN: Cookie mit Token, Gerät gespeichert (nur Prüfsumme), PIN nur einmal gültig
+            pin = json.loads(P("POST", "/api/lan", {"pair": True})[1])["pin"]
+            code, body, r = L("POST", "/api/pair", H, json.dumps({"pin": pin, "name": "Testhandy"}).encode())
+            ck = r.getheader("Set-Cookie") or ""
+            token = ck.split(";")[0].split("=", 1)[1] if "=" in ck else ""
+            check(code == 200 and len(token) > 30 and "HttpOnly" in ck and "SameSite=Strict" in ck, f"LAN: Kopplung {code} {ck}")
+            saved = t.CONFIG_PATH.read_text(encoding="utf-8")
+            devs = json.loads(saved)["lan_devices"]
+            check(len(devs) == 1 and devs[0]["name"] == "Testhandy" and devs[0]["hash"] == t.lan_hash(token) and token not in saved,
+                  f"LAN: Gerät falsch gespeichert {devs}")
+            check(L("POST", "/api/pair", H, json.dumps({"pin": pin}).encode())[0] == 403, "LAN: PIN zweimal gültig")
+            check("Gerät gekoppelt: Testhandy" in buf.getvalue(), "LAN: Kopplung nicht gemeldet")
+
+            C = {"Cookie": f"{t.LAN_COOKIE}={token}"}
+            code, page, _ = L("GET", "/", C)
+            check(code == 200 and b"const REMOTE = true" in page and b"const LIVE = true" in page, "LAN: Handy-Seite falsch")
+            check(L("GET", "/api/data", C)[0] == 200 and L("GET", "/api/status", C)[0] == 200, "LAN: Daten mit Token nicht erreichbar")
+            check(L("GET", "/api/data", {"Cookie": f"{t.LAN_COOKIE}=falsch"})[0] == 401, "LAN: falsches Token angenommen")
+            check(L("GET", "/api/lan", C)[0] == 403 and L("GET", "/api/clip-check", C)[0] == 403, "LAN: PC-Bereiche am Handy")
+            for path, b in (("/api/check", {}), ("/api/rebuild", {}), ("/api/backup", {}), ("/api/lan", {"enabled": False}),
+                            ("/api/goal", {"metric": "kd", "target": 1}), ("/api/config", {"auto_download": True}),
+                            ("/api/clip", {"file": "x.dem", "kind": 0}), ("/api/coach", {"file": "x.dem"})):
+                check(L("POST", path, {**H, **C}, json.dumps(b).encode())[0] == 403, f"LAN: {path} am Handy erlaubt")
+            check(json.loads(t.CONFIG_PATH.read_text(encoding="utf-8"))["lan_access"] is True, "LAN: Handy konnte Zugriff ändern")
+            check(P("POST", "/api/pair", {"pin": "123456"})[0] == 400, "LAN: Kopplung am PC")
+            st = json.loads(req(port, "GET", "/api/lan")[1])
+            check([d["name"] for d in st["devices"]] == ["Testhandy"] and st["devices"][0]["seen"] and "hash" not in st["devices"][0],
+                  f"LAN: Geräteliste {st['devices']}")
+
+            # Offene Ereignis-Verbindung des Handys endet, sobald das Gerät entfernt wird
+            c = http.client.HTTPConnection("127.0.0.1", lp, timeout=10)
+            c.request("GET", "/api/events", headers={"Host": f"192.168.1.20:{lp}", **C})
+            r = c.getresponse()
+            first = r.fp.readline().decode().strip()
+            st = json.loads(P("POST", "/api/lan", {"remove": st["devices"][0]["id"]})[1])
+            t0 = time.time()
+            while r.fp.readline():
+                pass
+            c.close()
+            check(r.status == 200 and first == "event: status" and time.time() - t0 < 5, "LAN: Verbindung nach Entfernen offen")
+            check(st["devices"] == [] and L("GET", "/api/data", C)[0] == 401, "LAN: entferntes Gerät hat noch Zugriff")
+
+            # Ausschalten sperrt das LAN sofort
+            pin = json.loads(P("POST", "/api/lan", {"pair": True})[1])["pin"]
+            token = L("POST", "/api/pair", H, json.dumps({"pin": pin}).encode())[2].getheader("Set-Cookie").split(";")[0].split("=", 1)[1]
+            C = {"Cookie": f"{t.LAN_COOKIE}={token}"}
+            check(L("GET", "/api/data", C)[0] == 200, "LAN: zweite Kopplung fehlgeschlagen")
+            st = json.loads(P("POST", "/api/lan", {"enabled": False})[1])
+            check(not st["enabled"] and L("GET", "/api/data", C)[0] == 403, "LAN: Zugriff nach dem Ausschalten")
+            check(req(port, "GET", "/api/data")[0] == 200, "LAN: PC nach dem Ausschalten gesperrt")
+    finally:
+        if lan:
+            lan.shutdown()
+            lan.server_close()
+        if srv:
+            live.stop.set()
+            live.lan_close()
+            srv.shutdown()
+            srv.server_close()
+        con.close()
+        cfg = t.load_config()
+        cfg["lan_access"], cfg["lan_devices"] = False, []
+        t.save_config(cfg)
+    check("Fehler im Hintergrund" not in buf.getvalue(), "LAN: Fehler im Hintergrund-Thread\n" + buf.getvalue()[-800:])
+
+
 def coach_tests(work: Path) -> None:
     """KI-Coach mit einem OpenAI-kompatiblen Attrappen-Server: Fakten, Zahlenprüfung mit Nachfrage, Speicherung,
     Fehler, Live-Server (von Hand, automatisch für neue Matches, nicht bei laufendem CS2)."""
@@ -1806,6 +1961,7 @@ def main() -> int:
         radar_checks(work, html, bgra)
         download_tests(work)
         live_tests(work)
+        lan_tests(work)
         clip_tests(work)
         coach_tests(work)
         overview_tests(work)

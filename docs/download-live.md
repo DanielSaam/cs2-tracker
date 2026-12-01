@@ -44,3 +44,29 @@
   Demo-Ordner und wertet Demos anderer Tests aus).
 - Dashboard: `show()` baut Kopf/Filter neu (Auswahl bleibt), `liveInit()`, `liveLoad()` leert `sprayRefCache` und
   `window.__replays`. Startkonfiguration `live-voll` in `.claude/launch.json` (mit Steam-Abruf beim Start).
+
+## Handy-Zugriff im WLAN (`lan_access`, Dialog „📱 Handy“)
+
+- Aus per Standard. An: Server beim Start auf `0.0.0.0`; zur Laufzeit eingeschaltet startet `Live.lan_open()` einen
+  zweiten `LiveServer` auf `0.0.0.0` (Windows erlaubt das neben `127.0.0.1` auf demselben Port, getestet 01.12.2026),
+  sonst auf den einzelnen LAN-Adressen (Linux). Geht beides nicht: Hinweis „erst nach Neustart“.
+- Sicherheit hängt nicht an der Bindung, sondern an `LiveHandler._who()`: Absender `127.0.0.1`/`::1` mit Host
+  127.0.0.1/localhost = PC (darf alles, wie bisher). Jeder andere Absender nur bei `lan_access` und mit Host = IP-Adresse,
+  Name ohne Punkt, `.local` oder `.ts.net` (`lan_host_ok()`, gegen DNS-Rebinding), sonst 403. Der PC über seine
+  LAN-Adresse zählt als Gerät im LAN.
+- Kopplung: PC erzeugt per `POST /api/lan {"pair": true}` eine 6-stellige PIN (`LAN_PIN_S` = 5 min, einmalig,
+  `LAN_PIN_TRIES` = 5 Fehlversuche, dann verbraucht). QR-Code (`qr_svg()`, eigener Encoder: Byte-Modus, Stufe M,
+  Version 1–10) enthält `http://<IP>:<Port>/pair?pin=…`; die Seite `/pair` (`PAIR_PAGE`) schickt die PIN sofort ab und
+  löscht sie aus der Adresszeile. Erfolg: Cookie `cs2tracker_token` (HttpOnly, SameSite=Strict, 1 Jahr), in
+  `config.json` unter `lan_devices` nur SHA-256 des Tokens. Der Encoder wurde gegen OpenCVs `QRCodeDetector` geprüft
+  (Versionen 1–10, bis 213 Byte); die Tests halten zwei Matrizen per Fingerabdruck fest.
+- Gerät im LAN: ungekoppelt nur `/pair` und `POST /api/pair`, `/` leitet nach `/pair` um, alles andere 401. Gekoppelt
+  alle GET außer `/api/lan` und `/api/clip-check`; **jedes andere POST 403** (nur lesend). Seite mit
+  `/*__REMOTE__*/false` → `true`; im JS `CAN = LIVE && !REMOTE` für alle Knöpfe, die etwas auslösen.
+- Entfernen (`{"remove": id}`) oder Ausschalten beendet offene SSE-Verbindungen der Geräte (Prüfung bei jedem Ereignis
+  oder Ping). Das Dashboard am Handy geht bei 401 (Daten oder abgelehnte SSE) zurück nach `/pair`.
+- `last seen` der Geräte nur im Speicher. Ereignis `lan` (`{"paired": Name}`) aktualisiert den offenen Dialog am PC.
+- Vorschau ohne Firewall-Dialog: `Live.lan_open` und `lan_ips` ersetzen und einen zweiten Server auf 127.0.0.1
+  starten, dessen Handler eine LAN-Adresse als Absender meldet (wie `lan_tests()`), mit Kopie der `config.json`
+  (`t.CONFIG_PATH` umbiegen: die `live-*`-Konfigurationen speichern sonst `live_port` in die echte Datei).
+- Ungeprüft: echtes Handy im WLAN, Windows-Firewall-Dialog, Linux mit LAN-Adressen einzeln.

@@ -41,8 +41,16 @@ Das Dashboard öffnet sich unter `http://127.0.0.1:8730/` und aktualisiert sich 
   nach neuen Matches, sonst alle 20 Minuten. Während CS2 läuft, lässt Steam keinen Download zu.
 - Oben im Dashboard: Status, **Jetzt prüfen** (Steam fragen und neue Demos auswerten), **Sichern**, **Neu auswerten**
   und der Schalter für den automatischen Download.
-- Das Konsolenfenster muss offen bleiben. Beenden mit Strg+C. Der Server ist nur auf diesem PC erreichbar.
+- Das Konsolenfenster muss offen bleiben. Beenden mit Strg+C. Der Server ist nur auf diesem PC erreichbar, außer du
+  gibst ihn fürs Handy frei (siehe unten).
 - `dashboard.html` wird weiterhin bei jeder Änderung neu geschrieben und funktioniert auch ohne Server.
+
+**Auf dem Handy ansehen:** Oben im Dashboard auf **📱 Handy** klicken, „Dashboard im WLAN freigeben“ anhaken und
+**Neues Gerät koppeln**. Den QR-Code mit der Handy-Kamera scannen (oder die angezeigte Adresse öffnen und die PIN
+eintippen). Die PIN gilt 5 Minuten für ein Gerät. Danach bleibt das Handy gekoppelt, bis du es in derselben Liste
+entfernst. Auf dem Handy kannst du alles ansehen, aber nichts auslösen (keine Clips, kein Coach, keine Ziele, kein
+Download). Handy und PC müssen im selben WLAN sein. Fragt Windows nach der Firewall, nur „Private Netzwerke“
+erlauben. Von unterwegs geht es z. B. mit Tailscale auf PC und Handy, ohne Portfreigabe im Router.
 
 ### KI-Coach (optional, lokal)
 
@@ -96,6 +104,8 @@ Spiel im CS2-Ordner `replays`, inklusive `.dem.info`. CS2 zeigt sie also auch un
 | `auto_download` | Neue Matches beim Start von Steam laden (`true`/`false`). `null` = beim nächsten Start einmal fragen. |
 | `download_folder` | Ziel für Downloads. Leer = CS2-Ordner `replays`. |
 | `live_port` | Port der Live-Ansicht (Standard 8730). Ist er belegt, nimmt der Tracker den nächsten freien. |
+| `lan_access` | Live-Ansicht im WLAN freigeben (Standard `false`, im Dashboard unter **📱 Handy** schaltbar). |
+| `lan_devices` | Gekoppelte Geräte. Wird vom Tracker gepflegt, nicht von Hand ändern. |
 | `coach_model` | Modell für den KI-Coach, z. B. `gemma4-32k`. Leer = Coach aus. |
 | `coach_url` | Adresse des KI-Servers, Standard `http://127.0.0.1:11434/v1` (Ollama). llama.cpp: meist `http://127.0.0.1:8080/v1`. |
 | `coach_auto` | Live-Ansicht: Bericht für neue Matches automatisch erzeugen (Standard `true`). |

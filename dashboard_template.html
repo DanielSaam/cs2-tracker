@@ -263,6 +263,15 @@
   .clipbox .acts{display:flex;gap:8px;justify-content:flex-end}
   .clipwarn{display:flex;gap:10px;align-items:center;margin:0 0 10px;padding:8px 12px;border:1px solid var(--line);border-left:3px solid var(--meh);border-radius:3px;background:var(--panel2);font-size:13px}
   .clipbox video{width:100%;max-height:78vh;background:#000;border-radius:3px}
+  /* Dialog „Handy verbinden“ */
+  .clipbox .lanbox{width:min(560px,100%)}
+  .lanpair{display:flex;gap:16px;align-items:center;flex-wrap:wrap;padding:12px;background:var(--panel2);border:1px solid var(--line);border-radius:3px}
+  .lanpair .qr{width:180px;height:180px;flex:none;background:var(--text);padding:0;border-radius:3px}
+  .lanpair .qr svg{display:block;width:100%;height:100%}
+  .lanpair .pin{font:600 32px var(--hud);letter-spacing:6px;color:var(--accent)}
+  .landev{display:flex;gap:10px;align-items:center;padding:7px 0;border-bottom:1px solid var(--line)}
+  .landev>div{flex:1;min-width:0}
+  .lanurl{font-family:ui-monospace,Consolas,monospace;font-size:13px;color:var(--text)}
   .rd.click{cursor:pointer}
   .rd.click:hover{outline:1px solid var(--accent)}
   /* CS Rating: schräges Abzeichen in der Farbe der Rating-Stufe (--c), letzte drei Ziffern kleiner */
@@ -453,6 +462,7 @@
     <button class="mini" id="liveBackup" title="Datenbank und Replays nach backups/ sichern">Sichern</button>
     <button class="mini" id="liveRebuild" title="Alle vorhandenen Demos neu auswerten (vorher automatische Sicherung)">Neu auswerten</button>
     <label title="Neue Matches automatisch von Steam laden, sobald CS2 geschlossen ist"><input type="checkbox" id="liveAuto"> Auto-Download</label>
+    <button class="mini" id="liveLan" title="Dashboard auf dem Handy im WLAN ansehen (nur lesend)">📱 Handy</button>
   </div>
   <div class="filters">
     <select id="fMode"></select>
@@ -472,6 +482,8 @@
 <script>
 let DATA = /*__DATA__*/null;
 const LIVE = /*__LIVE__*/false;   // true = vom Live-Server (--serve) ausgeliefert, Daten kommen über /api/data
+const REMOTE = /*__REMOTE__*/false;   // true = gekoppeltes Gerät im WLAN (Handy): nur ansehen, nichts auslösen
+const CAN = LIVE && !REMOTE;          // darf Aktionen auslösen (Clips, Coach, Ziele, Download)
 // Von Python (page_consts): Richtwerte/Mindestmengen der Kennzahlen und gemeinsame Grenzen, nur dort pflegen
 const CONST = /*__CONST__*/null || { metrics: {} };
 const { OVERPEEK_S, ALONE_M, SESSION_GAP_H, LATE_FROM, RANK_PREMIER, OVERVIEW_MIN } = CONST;
@@ -1522,7 +1534,7 @@ function render() {
 
   <div class="tab ${curTab === "clips" ? "on" : ""}" data-tab="clips">
   <section class="card" id="clipsCard"></section>
-  ${LIVE ? `<section class="card" id="clipsTodo"></section>` : ""}
+  ${CAN ? `<section class="card" id="clipsTodo"></section>` : ""}
   </div>
 
   <div class="tab ${curTab === "trophies" ? "on" : ""}" data-tab="trophies">
@@ -1696,7 +1708,7 @@ const clipKindOf = s => s === "reel" || /^h\d+$/.test(s) ? s : +s;   // aus data
 
 function clipBtn(m, kind) {
   const src = clipSrc(m, kind), st = clipBusy[clipKey(m.file, kind)];
-  if (!src && !(LIVE && m.playdemo && m.replay)) return "";
+  if (!src && !(CAN && m.playdemo && m.replay)) return "";
   const busy = st === "queued" || st === "running";
   const title = busy ? (st === "running" ? "Wird gerade aufgenommen …" : "Wartet auf die Aufnahme …")
     : src ? `Clip ansehen: ${clipName(kind)}` : `Clip aufnehmen: ${clipName(kind)} (CS2 spielt die Demo im Vordergrund ab, OBS nimmt auf)`;
@@ -1762,7 +1774,7 @@ function clipSetup(items, retry) {
       e.target.disabled = true; e.target.textContent = "Prüfe …";
       try { draw((await (await fetch("api/clip-check")).json()).items); }
       catch (err) { toast("Der Tracker antwortet nicht."); e.target.disabled = false; e.target.textContent = "Erneut prüfen"; }
-      if (LIVE && clipsMs.length) renderClipTodo(clipsMs);
+      if (CAN && clipsMs.length) renderClipTodo(clipsMs);
     };
     const go = box.querySelector("#clipGo");
     if (go) go.onclick = () => { closeClip(); retry(); };
@@ -1785,7 +1797,7 @@ async function clipSetupOpen() {
 }
 
 function refreshClipButtons() {
-  if (LIVE && $("#clipsTodo")) renderClipTodo(clipsMs);   // Knöpfe „Aufnehmen“ im Reiter Clips
+  if (CAN && $("#clipsTodo")) renderClipTodo(clipsMs);   // Knöpfe „Aufnehmen“ im Reiter Clips
   const m = openFile && DATA.matches.find(x => x.file === openFile);
   if (!m) return;
   document.querySelectorAll("#overlay [data-clip]").forEach(b => {
@@ -1811,7 +1823,7 @@ function openClip(m, kind) {
   const box = document.createElement("div");
   box.className = "clipbox"; box.id = "clipBox";
   box.innerHTML = `<div class="in"><div class="hd"><b>${mapName(m.map)} · ${showDate(m)} · ${clipName(kind)}</b>
-      ${LIVE && m.playdemo ? `<button class="mini" id="clipAgain" title="Clip neu aufnehmen">Neu aufnehmen</button>` : ""}
+      ${CAN && m.playdemo ? `<button class="mini" id="clipAgain" title="Clip neu aufnehmen">Neu aufnehmen</button>` : ""}
       <button class="close" id="clipClose">Schließen ✕</button></div>
     <video controls autoplay preload="auto" src="${esc(clipSrc(m, kind))}"></video>
     <div class="sub">Aufgenommen in CS2 aus deiner Sicht${kind === "reel" ? ", alle Highlights des Matches hintereinander" : ""} · Datei: ${esc(clipSrc(m, kind))}</div></div>`;
@@ -1876,7 +1888,7 @@ function renderClips(ms) {
       <span class="cliptools"><select id="clipKind"><option value="all">Alle</option><option value="hl">Highlights</option><option value="round">Ganze Runden</option><option value="reel">Zusammenschnitte</option></select>
       <select id="clipSort"><option value="new">Neueste zuerst</option><option value="best">Beste Highlights zuerst</option></select></span></h2>
     ${list.length ? `<div class="clipgrid">${list.map(clipTile).join("")}</div>`
-      : `<div class="sub">${all ? "Keine Clips dieser Art." : LIVE
+      : `<div class="sub">${all ? "Keine Clips dieser Art." : REMOTE ? "Noch keine Clips. Aufgenommen werden sie am PC." : LIVE
         ? "Noch keine Clips. Unten kannst du deine besten Highlights aufnehmen, oder im Match-Fenster über 🎬 an einer Runde."
         : "Noch keine Clips. Aufgenommen werden sie in der Live-Ansicht (live.bat) über 🎬 im Match-Fenster oder in diesem Reiter."}</div>`}`;
   $("#clipKind").value = clipsKind;
@@ -1897,7 +1909,7 @@ function renderClips(ms) {
 
 function renderClipTodo(ms) {
   const box = $("#clipsTodo");
-  if (!box || !LIVE) return;
+  if (!box || !CAN) return;
   const todo = [];
   ms.forEach(m => {
     if (!m.playdemo || !m.replay) return;
@@ -1951,7 +1963,7 @@ function coachHtml(m, text) {
 }
 
 function coachCard(m) {
-  const c = m.coach, st = coachBusy[m.file], can = LIVE && coachOn;
+  const c = m.coach, st = coachBusy[m.file], can = CAN && coachOn;
   if (!c && !can) return "";
   const running = st === "running";
   const btn = can ? `<button class="mini" id="coachGo" ${running ? "disabled" : ""}>${running ? "Coach denkt nach …" : c ? "Neu erzeugen" : "Coach fragen"}</button>` : "";
@@ -2001,11 +2013,11 @@ function goalRow(g) {
       <div class="sub">${g.done} von ${g.matches} Matches · ${g.done ? `bisher <span class="${g.on_track ? "up" : "down"}">${goalFmt(g.metric, g.value)}</span>` : "noch kein Match seit dem Start"} · seit ${esc(g.start.replace("T", " "))}${g.source === "coach" ? " · Vorschlag vom Coach" : ""}</div>
       <div class="gbar"><i style="width:${Math.min(100, g.done / g.matches * 100)}%"></i></div></div>
     <span class="gstat ${st}">${word}</span>
-    ${LIVE ? `<button class="mini" data-gdel="${g.id}" title="Ziel löschen">✕</button>` : ""}</div>`;
+    ${CAN ? `<button class="mini" data-gdel="${g.id}" title="Ziel löschen">✕</button>` : ""}</div>`;
 }
 
 function overviewCard() {
-  const o = DATA.overview, goals = DATA.goals || [], can = LIVE && coachOn;
+  const o = DATA.overview, goals = DATA.goals || [], can = CAN && coachOn;
   if (!o && !goals.length && !can) return "";
   const st = coachBusy[OVERVIEW_ID], running = st === "running";
   const enough = DATA.matches.length >= OVERVIEW_MIN;
@@ -2025,9 +2037,9 @@ function overviewCard() {
   const sug = o && o.goal && !goals.some(g => g.status === "läuft" && g.metric === o.goal.metric) ? o.goal : null;
   const opts = Object.entries(CONST.metrics).map(([k, M]) => `<option value="${k}">${esc(M.label)} (${M.higher ? "≥" : "≤"})</option>`).join("");
   const right = `<h3 class="sub" style="margin:0 0 4px">Ziele</h3>
-    ${sug ? `<div class="gsug"><div style="flex:1">Vorschlag: <b>${goalText(sug)}</b> in den nächsten ${sug.matches} Matches</div>${LIVE ? `<button class="mini" id="goalTake">Ziel übernehmen</button>` : ""}</div>` : ""}
-    ${goals.length ? goals.slice().reverse().map(goalRow).join("") : `<div class="sub">Noch keine Ziele.${LIVE ? "" : " Ziele legst du in der Live-Ansicht an (live.bat)."}</div>`}
-    ${LIVE ? `<div class="gform"><select id="gMetric">${opts}</select><input id="gTarget" type="number" step="any" title="Zielwert (Prozent als Zahl, z. B. 40)">
+    ${sug ? `<div class="gsug"><div style="flex:1">Vorschlag: <b>${goalText(sug)}</b> in den nächsten ${sug.matches} Matches</div>${CAN ? `<button class="mini" id="goalTake">Ziel übernehmen</button>` : ""}</div>` : ""}
+    ${goals.length ? goals.slice().reverse().map(goalRow).join("") : `<div class="sub">Noch keine Ziele.${CAN ? "" : REMOTE ? " Ziele legst du am PC an." : " Ziele legst du in der Live-Ansicht an (live.bat)."}</div>`}
+    ${CAN ? `<div class="gform"><select id="gMetric">${opts}</select><input id="gTarget" type="number" step="any" title="Zielwert (Prozent als Zahl, z. B. 40)">
       <input id="gN" type="number" min="1" max="50" value="10" title="Anzahl Matches"><span class="sub">Matches</span><button class="mini" id="goalAdd">Ziel anlegen</button></div>` : ""}`;
   return `<section class="card" id="ovCard"><h2>Coach: Gesamtbild ${btn}</h2>${err}
     <div class="ovGrid"><div>${left}</div><div>${right}</div></div></section>`;
@@ -3814,6 +3826,7 @@ async function liveLoad(news) {
   liveLoading = (async () => {
     try {
       const r = await fetch("api/data", { cache: "no-store" });
+      if (r.status === 401) return lanUnpaired();
       if (!r.ok) throw new Error(r.status);
       const d = await r.json();
       if (!d) return;
@@ -3847,8 +3860,8 @@ function liveBar(s) {
   if (!s.off && s.clip) msg += " · " + s.clip;
   $("#liveMsg").textContent = msg;
   $("#liveMsg").title = msg;
-  ["#liveCheck", "#liveBackup", "#liveRebuild"].forEach(id => $(id).disabled = !!(s.off || s.busy));
-  if (s.auto_download != null) $("#liveAuto").checked = s.auto_download;
+  ["#liveCheck", "#liveBackup", "#liveRebuild"].forEach(id => { if ($(id)) $(id).disabled = !!(s.off || s.busy); });
+  if (s.auto_download != null && $("#liveAuto")) $("#liveAuto").checked = s.auto_download;
   if (s.coach_model != null && !!s.coach_model !== coachOn) { coachOn = !!s.coach_model; if (openFile) refreshCoachCard(openFile); if (DATA && DATA.matches.length) refreshOverview(); }
   if (s.coach && coachBusy[s.coach] !== "running") { coachBusy[s.coach] = "running"; refreshCoachCard(s.coach); }
 }
@@ -3863,14 +3876,20 @@ async function livePost(path, body) {
 
 function liveInit() {
   $("#live").hidden = false;
-  $("#liveCheck").onclick = () => livePost("api/check");
-  $("#liveBackup").onclick = () => livePost("api/backup");
-  $("#liveRebuild").onclick = () => {
-    if (confirm("Alle vorhandenen Demos neu auswerten? Das kann einige Minuten dauern. Vorher wird automatisch gesichert.")) livePost("api/rebuild");
-  };
-  $("#liveAuto").onchange = e => livePost("api/config", { auto_download: e.target.checked });
+  if (REMOTE) {   // Handy: nur ansehen. Der Server lehnt Aktionen übers WLAN ohnehin ab.
+    ["#liveCheck", "#liveBackup", "#liveRebuild", "#liveLan"].forEach(id => $(id).remove());
+    $("#liveAuto").parentElement.remove();
+  } else {
+    $("#liveCheck").onclick = () => livePost("api/check");
+    $("#liveBackup").onclick = () => livePost("api/backup");
+    $("#liveRebuild").onclick = () => {
+      if (confirm("Alle vorhandenen Demos neu auswerten? Das kann einige Minuten dauern. Vorher wird automatisch gesichert.")) livePost("api/rebuild");
+    };
+    $("#liveAuto").onchange = e => livePost("api/config", { auto_download: e.target.checked });
+    $("#liveLan").onclick = lanOpen;
+    clipCheck();
+  }
   liveLoad();
-  clipCheck();
   if (!document.hidden) liveConnect(false);
   // Der Browser erlaubt nur 6 Verbindungen pro Server, über alle Tabs zusammen. Jeder Tab hält eine Ereignis-
   // Verbindung offen; mit mehreren Tabs der Live-Ansicht (plus Videos) war das Limit voll, Clips und sogar die
@@ -3879,6 +3898,82 @@ function liveInit() {
     if (document.hidden) { if (liveES) { liveES.close(); liveES = null; } }
     else if (!liveES) liveConnect(true);
   });
+}
+
+// ---- Handy im WLAN: Dialog am PC (Ein/Aus, PIN mit QR-Code, gekoppelte Geräte) und Rückfall am Handy
+function lanUnpaired() { location.href = "pair"; }   // Gerät entfernt oder Zugriff aus: neu koppeln
+
+let lanTimer = null;
+async function lanCall(body) {
+  try {
+    const r = body ? await fetch("api/lan", { method: "POST", headers: { "X-CS2-Tracker": "1", "Content-Type": "application/json" },
+      body: JSON.stringify(body) }) : await fetch("api/lan", { cache: "no-store" });
+    if (!r.ok) throw new Error(r.status);
+    return await r.json();
+  } catch (e) { toast("Der Tracker antwortet nicht."); return null; }
+}
+
+async function lanOpen() {
+  const st = await lanCall();
+  if (st) lanDraw(st);
+}
+
+function lanClose() {
+  clearInterval(lanTimer); lanTimer = null;
+  const b = $("#lanBox");
+  if (b) b.remove();
+}
+
+function lanDraw(st) {
+  clearInterval(lanTimer); lanTimer = null;
+  let box = $("#lanBox");
+  if (!box) {
+    box = document.createElement("div");
+    box.className = "clipbox"; box.id = "lanBox";
+    box.onclick = e => { if (e.target === box) lanClose(); };
+    document.body.appendChild(box);
+  }
+  const fw = st.firewall ? " Fragt Windows beim ersten Mal nach der Firewall, nur „Private Netzwerke“ erlauben." : "";
+  const pair = !st.enabled ? "" : st.pin ? `<div class="lanpair">
+      ${st.qr ? `<div class="qr">${st.qr}</div>` : ""}
+      <div><div class="sub">Mit der Handy-Kamera scannen oder im Handy-Browser öffnen und die PIN eingeben:</div>
+        <div class="pin">${esc(st.pin)}</div><div class="sub" id="lanLeft"></div></div></div>`
+    : `<div class="acts" style="justify-content:flex-start"><button class="btn" id="lanPin">Neues Gerät koppeln</button></div>`;
+  box.innerHTML = `<div class="in setup lanbox"><div class="hd"><b>Handy verbinden</b><button class="close" id="lanX">Schließen ✕</button></div>
+    <label style="display:flex;gap:8px;align-items:center;cursor:pointer"><input type="checkbox" id="lanOn" ${st.enabled ? "checked" : ""}>
+      Dashboard im WLAN freigeben (nur für gekoppelte Geräte, nur ansehen)</label>
+    ${st.enabled ? `<div class="sub">${st.reachable
+      ? `Adresse im WLAN: ${st.urls.length ? st.urls.map(u => `<span class="lanurl">${esc(u)}</span>`).join(" · ") : "keine gefunden"}.
+         Handy und PC müssen im selben Netz sein.${fw}`
+      : `<span class="warn">Erst nach einem Neustart der Live-Ansicht im WLAN erreichbar.</span>`}</div>` : ""}
+    ${pair}
+    ${st.devices.length ? `<div><div class="sub" style="margin-bottom:4px">Gekoppelte Geräte</div>${st.devices.map(d => `<div class="landev">
+        <div><b>${esc(d.name)}</b><div class="sub">gekoppelt ${esc(d.added.replace("T", " "))}${d.seen ? ` · zuletzt ${esc(d.seen.replace("T", " "))}` : ""}</div></div>
+        <button class="mini" data-lanrm="${esc(d.id)}">Entfernen</button></div>`).join("")}</div>` : ""}
+  </div>`;
+  box.querySelector("#lanX").onclick = lanClose;
+  box.querySelector("#lanOn").onchange = async e => { const s = await lanCall({ enabled: e.target.checked }); if (s) lanDraw(s); };
+  const pin = box.querySelector("#lanPin");
+  if (pin) pin.onclick = async () => { const s = await lanCall({ pair: true }); if (s) lanDraw(s); };
+  box.querySelectorAll("[data-lanrm]").forEach(b => b.onclick = async () => {
+    if (!confirm("Dieses Gerät entfernen? Es muss sich danach neu koppeln.")) return;
+    const s = await lanCall({ remove: b.dataset.lanrm }); if (s) lanDraw(s);
+  });
+  if (st.pin) {
+    const end = Date.now() + st.pin_s * 1000, left = box.querySelector("#lanLeft");
+    const tick = () => {
+      const s = Math.round((end - Date.now()) / 1000);
+      if (s <= 0) return lanOpen();
+      left.textContent = `gültig noch ${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")} min, nur für ein Gerät`;
+    };
+    tick(); lanTimer = setInterval(tick, 1000);
+  }
+}
+
+function lanEvent(d) {
+  if (REMOTE) return;
+  if (d.paired) toast(`Gerät gekoppelt: ${d.paired}`);
+  if ($("#lanBox")) lanOpen();
 }
 
 let liveES = null;
@@ -3900,7 +3995,13 @@ function liveConnect(resumed) {
   });
   es.addEventListener("coach", e => coachEvent(JSON.parse(e.data)));
   es.addEventListener("clip", e => clipEvent(JSON.parse(e.data)));
-  es.onerror = () => liveBar({ off: true });   // EventSource verbindet sich selbst neu
+  es.addEventListener("lan", e => lanEvent(JSON.parse(e.data)));
+  es.onerror = async () => {   // EventSource verbindet sich selbst neu, außer der Server hat abgelehnt
+    liveBar({ off: true });
+    if (!REMOTE || es.readyState !== EventSource.CLOSED || liveES !== es) return;
+    try { if ((await fetch("api/status", { cache: "no-store" })).status === 401) return lanUnpaired(); } catch (err) { /* Server weg */ }
+    setTimeout(() => { if (liveES === es) liveConnect(true); }, 5000);
+  };
 }
 init();
 </script>

@@ -24,6 +24,10 @@ darüber laufen und prüft u. a.:
   außerhalb von `replays/`/`maps/`, fremder Host und POST ohne `X-CS2-Tracker` abgewiesen, Event-Stream, eine neue Demo
   im Ordner wird im Hintergrund ausgewertet und gemeldet, eine kaputte nur einmal versucht, Download nur auf Anfrage
   oder nach dem Schließen von CS2 (Steam-Download und `cs2_running()` als Attrappe)
+- den Handy-Zugriff (`lan_tests()`): Host-Prüfung, QR-Code (Fingerabdruck), ohne `lan_access` gesperrt, ungekoppelt
+  nur die Kopplungsseite, PIN-Fehlversuche und einmalige PIN, Cookie und gespeicherte Prüfsumme, am Handy alle
+  POST-Aktionen abgewiesen, Entfernen beendet die offene Ereignis-Verbindung, Ausschalten sperrt sofort. Das „Handy“
+  ist ein zweiter Server auf 127.0.0.1, dessen Handler eine LAN-Adresse als Absender meldet
 - den KI-Coach mit einem Attrappen-KI-Server (OpenAI-Format): Fakten-Paket aus den Testdaten, Zahlenprüfung
   (Dezimalkomma, Tausenderpunkt, Rundung), Nachfrage bei erfundener Zahl, Speicherung und `dashboard_payload()`,
   Fehlertexte (Modell fehlt, kein Server, kein Modell), im Live-Server von Hand, nicht bei laufendem CS2 und

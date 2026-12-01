@@ -66,6 +66,8 @@ DEFAULT_CONFIG = {
     "coach_url": "http://127.0.0.1:11434/v1",   # OpenAI-kompatibel: Ollama, llama.cpp-Server, LM Studio …
     "coach_model": "",         # leer = KI-Coach aus, z. B. "gemma4-32k"
     "coach_auto": True,        # Live-Ansicht: Bericht für neue Matches automatisch (nur bei geschlossenem CS2)
+    "lan_access": False,       # Live-Ansicht auch im WLAN (Handy), nur für gekoppelte Geräte und nur lesend
+    "lan_devices": [],         # gekoppelte Geräte (Name, Datum, Prüfsumme des Tokens; das Token selbst nie)
 }
 
 
@@ -2844,10 +2846,12 @@ def _js(obj) -> str:
     return json.dumps(obj, ensure_ascii=False).replace("</", "<\\/")
 
 
-def render_page(payload: dict | None, live: bool = False) -> str:
-    """Vorlage mit Konstanten und (statisch) eingebetteten Daten. Live: Daten kommen über /api/data."""
+def render_page(payload: dict | None, live: bool = False, remote: bool = False) -> str:
+    """Vorlage mit Konstanten und (statisch) eingebetteten Daten. Live: Daten kommen über /api/data.
+    remote = Live-Ansicht auf einem gekoppelten Gerät im LAN (nur lesend)."""
     html = TEMPLATE_PATH.read_text(encoding="utf-8").replace("/*__CONST__*/null", _js(page_consts()))
     if live:
+        html = html.replace("/*__REMOTE__*/false", "true") if remote else html
         return html.replace("/*__LIVE__*/false", "true")
     return html.replace("/*__DATA__*/null", _js(payload))
 
@@ -4384,6 +4388,279 @@ LIVE_PING_S = 15             # Lebenszeichen an den Browser, damit tote Verbindu
 LIVE_HEADER = "X-CS2-Tracker"   # Pflicht bei POST: fremde Webseiten können ihn nicht ohne Rückfrage setzen
 LIVE_FILE = re.compile(r"/(replays|maps)/([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*\.(js|png))")
 LIVE_TYPES = {"js": "text/javascript; charset=utf-8", "png": "image/png"}
+# Handy-Zugriff im WLAN (lan_access): Kopplung per PIN, danach Token im Cookie, nur lesend
+LAN_COOKIE = "cs2tracker_token"
+LAN_PIN_S = 5 * 60           # so lange gilt eine PIN
+LAN_PIN_TRIES = 5            # so viele Fehlversuche, dann ist die PIN verbraucht
+LAN_COOKIE_S = 365 * 86400   # Gültigkeit des Cookies auf dem Handy (entzogen wird über die Geräteliste)
+LAN_HOST_SUFFIXES = (".local", ".ts.net")   # Namen im LAN/Tailscale; sonst nur IP-Adressen oder Namen ohne Punkt
+
+
+# --------------------------------------------------------------------------- QR-Code (Kopplung des Handys)
+# Byte-Modus, Fehlerkorrektur M, Version 1–10 (bis 213 Byte). Nach ISO/IEC 18004, ohne Paket.
+QR_M_BLOCKS = {   # Version: (EC-Bytes pro Block, [(Anzahl Blöcke, Datenbytes pro Block), …])
+    1: (10, [(1, 16)]), 2: (16, [(1, 28)]), 3: (26, [(1, 44)]), 4: (18, [(2, 32)]), 5: (24, [(2, 43)]),
+    6: (16, [(4, 27)]), 7: (18, [(4, 31)]), 8: (22, [(2, 38), (2, 39)]), 9: (22, [(3, 36), (2, 37)]),
+    10: (26, [(4, 43), (1, 44)]),
+}
+QR_ALIGN = {1: [], 2: [6, 18], 3: [6, 22], 4: [6, 26], 5: [6, 30], 6: [6, 34], 7: [6, 22, 38], 8: [6, 24, 42],
+            9: [6, 26, 46], 10: [6, 28, 50]}
+
+
+def _rs_ec(data: list[int], n: int) -> list[int]:
+    """Reed-Solomon-Prüfbytes über GF(256) mit Polynom 0x11D."""
+    exp, log = [0] * 512, [0] * 256
+    x = 1
+    for i in range(255):
+        exp[i], log[x] = x, i
+        x <<= 1
+        if x & 0x100:
+            x ^= 0x11D
+    for i in range(255, 512):
+        exp[i] = exp[i - 255]
+    gen = [1]
+    for i in range(n):          # (x - a^0)(x - a^1)…
+        nxt = [0] * (len(gen) + 1)
+        for j, g in enumerate(gen):
+            nxt[j] ^= g
+            if g:
+                nxt[j + 1] ^= exp[log[g] + i]
+        gen = nxt
+    rem = [0] * n
+    for b in data:
+        f = b ^ rem[0]
+        rem = rem[1:] + [0]
+        if f:
+            for j in range(n):
+                if gen[j + 1]:
+                    rem[j] ^= exp[log[gen[j + 1]] + log[f]]
+    return rem
+
+
+def qr_matrix(text: str) -> list[list[bool]]:
+    """QR-Code als Matrix (True = dunkel), ohne Ruhezone."""
+    raw = text.encode("utf-8")
+    for ver in range(1, 11):
+        ec_n, groups = QR_M_BLOCKS[ver]
+        cap = sum(c * d for c, d in groups)
+        if 4 + (8 if ver < 10 else 16) + 8 * len(raw) <= cap * 8:
+            break
+    else:
+        raise ValueError("Text zu lang für einen QR-Code")
+    bits: list[int] = []
+    put = lambda v, n: bits.extend((v >> i) & 1 for i in range(n - 1, -1, -1))
+    put(0b0100, 4)
+    put(len(raw), 8 if ver < 10 else 16)
+    for b in raw:
+        put(b, 8)
+    put(0, min(4, cap * 8 - len(bits)))
+    put(0, -len(bits) % 8)
+    data = [int("".join(map(str, bits[i:i + 8])), 2) for i in range(0, len(bits), 8)]
+    data += [0xEC, 0x11] * ((cap - len(data)) // 2) + [0xEC] * ((cap - len(data)) % 2)
+    blocks, pos = [], 0
+    for count, size in groups:
+        for _ in range(count):
+            blocks.append(data[pos:pos + size])
+            pos += size
+    ecs = [_rs_ec(b, ec_n) for b in blocks]
+    words = [b[i] for i in range(max(map(len, blocks))) for b in blocks if i < len(b)]
+    words += [e[i] for i in range(ec_n) for e in ecs]
+
+    size = 17 + 4 * ver
+    mod = [[False] * size for _ in range(size)]
+    fn = [[False] * size for _ in range(size)]
+
+    def setf(x: int, y: int, dark: bool) -> None:
+        mod[y][x], fn[y][x] = dark, True
+
+    for i in range(size):                        # Taktlinien
+        setf(6, i, i % 2 == 0)
+        setf(i, 6, i % 2 == 0)
+    for cx, cy in ((3, 3), (size - 4, 3), (3, size - 4)):      # Suchmuster mit Rand
+        for dy in range(-4, 5):
+            for dx in range(-4, 5):
+                if 0 <= cx + dx < size and 0 <= cy + dy < size:
+                    setf(cx + dx, cy + dy, max(abs(dx), abs(dy)) not in (2, 4))
+    al = QR_ALIGN[ver]
+    for i, ax in enumerate(al):                  # Ausrichtungsmuster (nicht über den Suchmustern)
+        for j, ay in enumerate(al):
+            if (i, j) in ((0, 0), (0, len(al) - 1), (len(al) - 1, 0)):
+                continue
+            for dy in range(-2, 3):
+                for dx in range(-2, 3):
+                    setf(ax + dx, ay + dy, max(abs(dx), abs(dy)) != 1)
+
+    def format_bits(mask: int) -> None:          # Fehlerkorrektur M = 00
+        rem = mask
+        for _ in range(10):
+            rem = (rem << 1) ^ ((rem >> 9) * 0x537)
+        b = ((mask << 10) | rem) ^ 0x5412
+        bit = lambda i: (b >> i) & 1 == 1
+        for i in range(6):
+            setf(8, i, bit(i))
+        setf(8, 7, bit(6)); setf(8, 8, bit(7)); setf(7, 8, bit(8))
+        for i in range(9, 15):
+            setf(14 - i, 8, bit(i))
+        for i in range(8):
+            setf(size - 1 - i, 8, bit(i))
+        for i in range(8, 15):
+            setf(8, size - 15 + i, bit(i))
+        setf(8, size - 8, True)                  # immer dunkles Modul
+
+    format_bits(0)                               # Platz reservieren
+    if ver >= 7:
+        rem = ver
+        for _ in range(12):
+            rem = (rem << 1) ^ ((rem >> 11) * 0x1F25)
+        vb = (ver << 12) | rem
+        for i in range(18):
+            d = (vb >> i) & 1 == 1
+            setf(size - 11 + i % 3, i // 3, d)
+            setf(i // 3, size - 11 + i % 3, d)
+
+    i, right = 0, size - 1                      # Daten im Zickzack von unten rechts
+    while right >= 1:
+        if right == 6:
+            right = 5
+        for vert in range(size):
+            for j in range(2):
+                x = right - j
+                y = size - 1 - vert if ((right + 1) & 2) == 0 else vert
+                if not fn[y][x] and i < len(words) * 8:
+                    mod[y][x] = (words[i >> 3] >> (7 - (i & 7))) & 1 == 1
+                    i += 1
+        right -= 2
+
+    masks = [lambda x, y: (x + y) % 2 == 0, lambda x, y: y % 2 == 0, lambda x, y: x % 3 == 0,
+             lambda x, y: (x + y) % 3 == 0, lambda x, y: (x // 3 + y // 2) % 2 == 0,
+             lambda x, y: x * y % 2 + x * y % 3 == 0, lambda x, y: (x * y % 2 + x * y % 3) % 2 == 0,
+             lambda x, y: ((x + y) % 2 + x * y % 3) % 2 == 0]
+    base = [row[:] for row in mod]
+
+    def penalty(m: list[list[bool]]) -> int:
+        p = 0
+        lines = m + [list(c) for c in zip(*m)]
+        for ln in lines:
+            run = 1
+            for a, b in zip(ln, ln[1:] + [None]):
+                if a == b:
+                    run += 1
+                else:
+                    p += run - 2 if run >= 5 else 0
+                    run = 1
+            s = "0000" + "".join("1" if v else "0" for v in ln) + "0000"
+            p += 40 * sum(s.startswith(pat, k) for pat in ("10111010000", "00001011101") for k in range(len(s)))
+        for y in range(size - 1):
+            for x in range(size - 1):
+                if m[y][x] == m[y][x + 1] == m[y + 1][x] == m[y + 1][x + 1]:
+                    p += 3
+        dark, total = sum(map(sum, m)), size * size
+        return p + ((abs(dark * 20 - total * 10) + total - 1) // total - 1) * 10
+
+    best = None
+    for k, f in enumerate(masks):
+        for y in range(size):
+            mod[y] = [base[y][x] ^ (not fn[y][x] and f(x, y)) for x in range(size)]
+        format_bits(k)
+        score = penalty(mod)
+        if best is None or score < best[0]:
+            best = (score, [row[:] for row in mod])
+    return best[1]
+
+
+def qr_svg(text: str) -> str:
+    """QR-Code als SVG (schwarz auf weiß, 4 Module Ruhezone)."""
+    m = qr_matrix(text)
+    n = len(m) + 8
+    path = "".join(f"M{x + 4} {y + 4}h1v1h-1z" for y, row in enumerate(m) for x, v in enumerate(row) if v)
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {n} {n}" shape-rendering="crispEdges">'
+            f'<rect width="{n}" height="{n}" fill="#fff"/><path d="{path}" fill="#000"/></svg>')
+
+
+# --------------------------------------------------------------------------- Handy-Zugriff (LAN)
+def lan_ips() -> list[str]:
+    """IPv4-Adressen dieses PCs im Netz (erst die der Standardroute), ohne Loopback/Link-Local."""
+    found: list[str] = []
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("192.0.2.1", 9))          # verschickt nichts, wählt nur die Route
+            found.append(s.getsockname()[0])
+    except OSError:
+        pass
+    try:
+        found += [i[4][0] for i in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)]
+    except OSError:
+        pass
+    out: list[str] = []
+    for ip in found:
+        if ip not in out and not ip.startswith(("127.", "169.254.", "0.")):
+            out.append(ip)
+    return out
+
+
+def lan_host_ok(host: str | None, port: int) -> bool:
+    """Host-Kopfzeile bei Zugriff übers Netz: IP-Adresse oder lokaler Name, nie eine fremde Domain
+    (DNS-Rebinding: eine Webseite im Internet, deren Name auf die PC-Adresse zeigt)."""
+    import ipaddress
+    name, _, p = (host or "").lower().rpartition(":")
+    if not name or p != str(port):
+        return False
+    if name.startswith("[") and name.endswith("]"):
+        name = name[1:-1]
+    try:
+        ipaddress.ip_address(name)
+        return True
+    except ValueError:
+        return bool(re.fullmatch(r"[a-z0-9-]+(\.[a-z0-9-]+)*", name)) and ("." not in name or name.endswith(LAN_HOST_SUFFIXES))
+
+
+def lan_hash(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def lan_device_name(ua: str) -> str:
+    """Vorschlag für den Gerätenamen aus dem User-Agent."""
+    for key, name in (("iPhone", "iPhone"), ("iPad", "iPad"), ("Android", "Android"), ("Windows", "Windows-PC"),
+                      ("Mac OS", "Mac"), ("Linux", "Linux")):
+        if key in ua:
+            return name
+    return "Gerät"
+
+
+PAIR_PAGE = """<!doctype html><html lang="de"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>CS2-Tracker koppeln</title>
+<style>:root{--bg:#0e1013;--panel:#16191e;--line:#2b3038;--text:#ece9e1;--muted:#8f8c82;--accent:#e8b23a;--bad:#e5534b}
+body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:var(--bg);color:var(--text);
+font:15px/1.5 system-ui,sans-serif}.b{background:var(--panel);border:1px solid var(--line);border-top:3px solid var(--accent);
+padding:22px;width:min(340px,90vw)}h1{font-size:19px;margin:0 0 6px}h1 span{color:var(--accent)}
+p{color:var(--muted);font-size:13px;margin:0 0 14px}label{display:block;font-size:12px;color:var(--muted);margin:10px 0 4px}
+input{width:100%;box-sizing:border-box;background:var(--bg);color:var(--text);border:1px solid var(--line);padding:10px;font:inherit;
+font-size:17px}#pin{letter-spacing:6px;text-align:center;font-size:22px}button{margin-top:16px;width:100%;padding:12px;
+background:var(--accent);color:var(--bg);border:0;font:inherit;font-weight:700;cursor:pointer}button:disabled{opacity:.5}
+#msg{min-height:20px;margin-top:10px;font-size:13px;color:var(--bad)}</style></head><body>
+<form class="b" id="f"><h1>CS2 <span>Tracker</span></h1>
+<p>Dieses Gerät mit dem Tracker auf deinem PC koppeln. Die PIN steht am PC unter „Handy verbinden“.</p>
+<label for="pin">PIN</label><input id="pin" inputmode="numeric" autocomplete="one-time-code" maxlength="6" required>
+<label for="name">Name dieses Geräts</label><input id="name" maxlength="40">
+<button id="go">Koppeln</button><div id="msg"></div></form>
+<script>
+const q = new URLSearchParams(location.search), f = document.getElementById("f");
+const pin = document.getElementById("pin"), nm = document.getElementById("name"), go = document.getElementById("go");
+nm.value = /*__NAME__*/"";
+if (q.get("pin")) { pin.value = q.get("pin"); history.replaceState(null, "", location.pathname); }
+f.onsubmit = async e => {
+  e.preventDefault(); go.disabled = true; document.getElementById("msg").textContent = "";
+  try {
+    const r = await fetch("api/pair", { method: "POST", headers: { "X-CS2-Tracker": "1", "Content-Type": "application/json" },
+      body: JSON.stringify({ pin: pin.value.trim(), name: nm.value.trim() }) });
+    const d = await r.json().catch(() => ({}));
+    if (r.ok && d.ok) return location.replace("./");
+    document.getElementById("msg").textContent = d.msg || "Koppeln fehlgeschlagen.";
+  } catch (err) { document.getElementById("msg").textContent = "Der Tracker antwortet nicht."; }
+  go.disabled = false;
+};
+if (pin.value.length === 6) f.requestSubmit();
+</script></body></html>"""
 
 
 def download_subprocess() -> None:
@@ -4475,6 +4752,13 @@ class Live:
         self.build_lock = threading.Lock()             # dashboard.html schreiben zwei Threads
         self.title = ""                  # Fenstertitel (nur serve()), zeigt zusätzlich, was gerade läuft
         self.color = False               # farbige Konsolenausgabe
+        # Handy-Zugriff: Port, ob der Server im LAN erreichbar ist (0.0.0.0 beim Start oder Zusatz-Server), PIN
+        self.port = 0
+        self.lan_bound = False
+        self.lan_srv: ThreadingHTTPServer | None = None
+        self.handler_cls: type | None = None
+        self.pair: dict | None = None        # {"pin", "until", "tries"}
+        self.lan_seen: dict[str, str] = {}   # Geräte-ID -> zuletzt gesehen (nur im Speicher)
         self.status = {"app": "cs2-tracker", "busy": "", "msg": "", "checked": "", "cs2": False,
                        "auto_download": bool(cfg.get("auto_download")), "version": 0,
                        "coach_model": str(cfg.get("coach_model") or ""), "coach": "", "clip": ""}
@@ -4512,6 +4796,110 @@ class Live:
     def log(self, msg: str) -> None:
         print(f"{paint(f'[{_stamp()}]', '36', self.color)} {msg}", flush=True)
         self.set_status(msg=msg)
+
+    # --- Handy-Zugriff (LAN)
+    def lan_state(self) -> dict:
+        """Für den Dialog „Handy verbinden“ am PC (nie an Geräte im LAN)."""
+        with self.lock:
+            devs = [{"id": d["id"], "name": d["name"], "added": d.get("added", ""), "seen": self.lan_seen.get(d["id"], "")}
+                    for d in self.cfg.get("lan_devices") or []]
+            pin = dict(self.pair) if self.pair and self.pair["until"] > time.time() else None
+        ips = lan_ips()
+        return {"enabled": bool(self.cfg.get("lan_access")), "reachable": self.lan_bound, "port": self.port,
+                "urls": [f"http://{ip}:{self.port}/" for ip in ips], "devices": devs,
+                "pin": pin and pin["pin"], "pin_s": pin and int(pin["until"] - time.time()),
+                "qr": pin and ips and qr_svg(f"http://{ips[0]}:{self.port}/pair?pin={pin['pin']}"),
+                "firewall": sys.platform == "win32"}
+
+    def lan_open(self) -> bool:
+        """Server zusätzlich im LAN erreichbar machen (ohne Neustart). False = geht nur nach Neustart."""
+        if self.lan_bound:
+            return True
+        if not self.handler_cls or not self.port:
+            return False
+        # Windows erlaubt 0.0.0.0 neben 127.0.0.1 auf demselben Port, Linux nicht: dort die LAN-Adressen einzeln
+        for host in ["0.0.0.0"] + lan_ips():
+            try:
+                srv = LiveServer((host, self.port), self.handler_cls)
+            except OSError:
+                continue
+            self.lan_srv, self.lan_bound = srv, True
+            threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.5}, name="live-lan", daemon=True).start()
+            return True
+        return False
+
+    def lan_close(self) -> None:
+        srv, self.lan_srv = self.lan_srv, None
+        if srv:
+            srv.shutdown()
+            srv.server_close()
+            self.lan_bound = False
+
+    def lan_set(self, on: bool) -> dict:
+        self.cfg["lan_access"] = on
+        save_config(self.cfg)
+        if on:
+            ok = self.lan_open()
+            live_cmd = "live.bat" if sys.platform == "win32" else "./live.sh"
+            self.log("Handy-Zugriff im WLAN an." + ("" if ok else f" Erreichbar erst nach Neustart der Live-Ansicht ({live_cmd})."))
+        else:
+            self.lan_close()          # lief der Server von Anfang an auf 0.0.0.0, weist LiveHandler das LAN ab
+            with self.lock:
+                self.pair = None
+            self.log("Handy-Zugriff im WLAN aus.")
+        return self.lan_state()
+
+    def lan_pair_start(self) -> dict:
+        with self.lock:
+            self.pair = {"pin": f"{secrets.randbelow(1_000_000):06d}", "until": time.time() + LAN_PIN_S, "tries": 0}
+        return self.lan_state()
+
+    def lan_pair(self, pin: str, name: str) -> tuple[str | None, str]:
+        """PIN gegen ein Token tauschen. (Token, "") oder (None, Fehlermeldung)."""
+        import hmac
+        with self.lock:
+            p = self.pair
+            if not p or p["until"] <= time.time():
+                self.pair = None
+                return None, "Keine gültige PIN. Am PC unter „Handy verbinden“ eine neue erzeugen."
+            if not hmac.compare_digest(str(pin), p["pin"]):
+                p["tries"] += 1
+                if p["tries"] >= LAN_PIN_TRIES:
+                    self.pair = None
+                    return None, "Zu viele Fehlversuche, die PIN ist verbraucht. Am PC eine neue erzeugen."
+                return None, "Falsche PIN."
+            self.pair = None
+            token = secrets.token_urlsafe(32)
+            dev = {"id": secrets.token_hex(4), "name": (name or "Gerät").strip()[:40] or "Gerät",
+                   "added": datetime.now().isoformat(timespec="minutes"), "hash": lan_hash(token)}
+            self.cfg["lan_devices"] = list(self.cfg.get("lan_devices") or []) + [dev]
+            save_config(self.cfg)
+        self.log(f"Gerät gekoppelt: {dev['name']}")
+        self.publish("lan", {"paired": dev["name"]})
+        return token, ""
+
+    def lan_auth(self, token: str | None) -> dict | None:
+        """Gekoppeltes Gerät zum Token (oder None)."""
+        import hmac
+        if not token:
+            return None
+        h = lan_hash(token)
+        with self.lock:
+            for d in self.cfg.get("lan_devices") or []:
+                if hmac.compare_digest(h, str(d.get("hash", ""))):
+                    self.lan_seen[d["id"]] = datetime.now().isoformat(timespec="minutes")
+                    return d
+        return None
+
+    def lan_remove(self, dev_id: str) -> dict:
+        with self.lock:
+            devs = self.cfg.get("lan_devices") or []
+            gone = [d["name"] for d in devs if d["id"] == dev_id]
+            self.cfg["lan_devices"] = [d for d in devs if d["id"] != dev_id]
+            save_config(self.cfg)
+        if gone:
+            self.log(f"Gerät entfernt: {gone[0]}")
+        return self.lan_state()
 
     # --- Daten
     def refresh(self, con, new: list[dict] | None = None, static: bool = True) -> None:
@@ -4773,6 +5161,30 @@ class LiveHandler(BaseHTTPRequestHandler):
         port = self.server.server_address[1]
         return (self.headers.get("Host") or "").lower() in (f"127.0.0.1:{port}", f"localhost:{port}")
 
+    def _who(self) -> str:
+        """"local" (dieser PC, darf alles), "lan" (anderes Gerät, nur bei lan_access) oder "" (abweisen)."""
+        ip = self.client_address[0]
+        if ip in ("127.0.0.1", "::1") or ip.startswith("::ffff:127."):
+            return "local" if self._host_ok() else ""
+        if self.live.cfg.get("lan_access") and lan_host_ok(self.headers.get("Host"), self.server.server_address[1]):
+            return "lan"
+        return ""
+
+    def _token(self) -> str | None:
+        from http.cookies import CookieError, SimpleCookie
+        try:
+            c = SimpleCookie(self.headers.get("Cookie") or "")
+        except CookieError:
+            return None
+        return c[LAN_COOKIE].value if LAN_COOKIE in c else None
+
+    def _device(self) -> dict | None:
+        return self.live.lan_auth(self._token())
+
+    def _pair_page(self) -> None:
+        name = lan_device_name(self.headers.get("User-Agent") or "")
+        self._send(200, PAIR_PAGE.replace('/*__NAME__*/""', _js(name)).encode("utf-8"), "text/html; charset=utf-8")
+
     def _send(self, code: int, body: bytes, ctype: str = "text/plain; charset=utf-8", extra: dict | None = None) -> None:
         self.send_response(code)
         self.send_header("Content-Type", ctype)
@@ -4789,11 +5201,26 @@ class LiveHandler(BaseHTTPRequestHandler):
         self._send(code, json.dumps(obj, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
 
     def do_GET(self) -> None:
-        if not self._host_ok():
+        who = self._who()
+        if not who:
             return self._send(403, b"Nur lokal erreichbar")
         path = urllib.parse.urlsplit(self.path).path
+        if who == "lan":
+            if path == "/pair":
+                return self._pair_page()
+            if self._device() is None:      # nicht (mehr) gekoppelt
+                if path in ("/", "/index.html"):
+                    return self._send(302, b"", extra={"Location": "/pair"})
+                return self._send(401, b"Nicht gekoppelt")
+            if path in ("/api/lan", "/api/clip-check"):
+                return self._send(403, b"Nur am PC")
+        elif path == "/api/lan":
+            return self._json(self.live.lan_state())
+        elif path == "/pair":
+            return self._send(302, b"", extra={"Location": "/"})
         if path in ("/", "/index.html"):
-            return self._send(200, render_page(None, live=True).encode("utf-8"), "text/html; charset=utf-8")
+            page = render_page(None, live=True, remote=who == "lan")
+            return self._send(200, page.encode("utf-8"), "text/html; charset=utf-8")
         if path == "/api/data":
             with self.live.lock:
                 raw, gz = self.live.payload, self.live.payload_gz
@@ -4864,9 +5291,12 @@ class LiveHandler(BaseHTTPRequestHandler):
     do_HEAD = do_GET
 
     def do_POST(self) -> None:
-        if not self._host_ok() or self.headers.get(LIVE_HEADER) != "1":
+        who = self._who()
+        if not who or self.headers.get(LIVE_HEADER) != "1":
             return self._send(403, b"Nicht erlaubt")
         path = urllib.parse.urlsplit(self.path).path
+        if who == "lan" and path != "/api/pair":
+            return self._send(403, b"Am Handy nur lesend")
         if path in ("/api/check", "/api/backup", "/api/rebuild"):
             self.live.jobs.put(path.rsplit("/", 1)[1])
             return self._json({"ok": True})
@@ -4876,6 +5306,23 @@ class LiveHandler(BaseHTTPRequestHandler):
             if not isinstance(body, dict):
                 raise ValueError
         except (ValueError, OSError):
+            return self._json({"ok": False}, 400)
+        if path == "/api/pair":
+            if who != "lan":
+                return self._json({"ok": False, "msg": "Am PC ist keine Kopplung nötig."}, 400)
+            token, msg = self.live.lan_pair(str(body.get("pin") or ""), str(body.get("name") or ""))
+            if not token:
+                return self._json({"ok": False, "msg": msg}, 403)
+            cookie = f"{LAN_COOKIE}={token}; Path=/; Max-Age={LAN_COOKIE_S}; HttpOnly; SameSite=Strict"
+            body_ok = json.dumps({"ok": True}).encode("utf-8")
+            return self._send(200, body_ok, "application/json; charset=utf-8", {"Set-Cookie": cookie})
+        if path == "/api/lan":
+            if isinstance(body.get("enabled"), bool):
+                return self._json(self.live.lan_set(body["enabled"]))
+            if body.get("pair"):
+                return self._json(self.live.lan_pair_start())
+            if isinstance(body.get("remove"), str):
+                return self._json(self.live.lan_remove(body["remove"]))
             return self._json({"ok": False}, 400)
         if path == "/api/goal":
             con = db()
@@ -4932,9 +5379,13 @@ class LiveHandler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
         q = self.live.subscribe()
+        lan = self._who() == "lan"
         try:
             self._sse("status", self.live.snapshot())
             while not self.live.stop.is_set():
+                # Gerät entfernt oder Handy-Zugriff ausgeschaltet: offene Verbindung beenden
+                if lan and (not self.live.cfg.get("lan_access") or self._device() is None):
+                    break
                 try:
                     event, data = q.get(timeout=LIVE_PING_S)
                 except queue.Empty:
@@ -4970,14 +5421,17 @@ def start_live(con, cfg: dict, me: str, port: int | None = None) -> tuple[LiveSe
     live = Live(cfg, me)
     live.refresh(con)
     base = int(port if port is not None else cfg.get("live_port") or LIVE_PORT)
-    handler = type("Handler", (LiveHandler,), {"live": live})
+    handler = live.handler_cls = type("Handler", (LiveHandler,), {"live": live})
+    # Handy-Zugriff an: gleich auf allen Adressen (LiveHandler lässt das LAN nur mit lan_access und Token herein)
+    host = "0.0.0.0" if cfg.get("lan_access") else "127.0.0.1"
     for p in ([base] if base == 0 else range(base, base + LIVE_PORTS)):
         try:
-            srv = LiveServer(("127.0.0.1", p), handler)
+            srv = LiveServer((host, p), handler)
         except OSError:
             if live_running(p):
                 return None, live, p
             continue
+        live.port, live.lan_bound = srv.server_address[1], host == "0.0.0.0"
         threading.Thread(target=live.run, name="live-worker", daemon=True).start()
         threading.Thread(target=live.coach_run, name="live-coach", daemon=True).start()
         threading.Thread(target=live.clip_run, name="live-clip", daemon=True).start()
@@ -5004,6 +5458,12 @@ def serve(con, cfg: dict, me: str, open_browser: bool = True) -> None:
           f"  Neue Demos werden alle {LIVE_SCAN_S} s gesucht und sofort ausgewertet.\n"
           f"  Download von Steam: {dl}. Steam lässt ihn nur bei geschlossenem CS2 zu.\n"
           f"  {paint('Dieses Fenster offen lassen.', '1;32', c)} Beenden mit Strg+C.\n")
+    if cfg.get("lan_access"):
+        ips = lan_ips()
+        print(f"  Handy-Zugriff im WLAN an: {', '.join(f'http://{ip}:{port}/' for ip in ips) or 'keine Netzwerkadresse gefunden'}\n"
+              f"  Koppeln im Dashboard über „Handy“."
+              + (" Fragt Windows nach der Firewall: nur „Private Netzwerke“ erlauben." if sys.platform == "win32" else "")
+              + "\n")
     if open_browser:
         webbrowser.open(url)
     try:
@@ -5014,6 +5474,7 @@ def serve(con, cfg: dict, me: str, open_browser: bool = True) -> None:
         live.title = ""
         console_title("CS2-Tracker · Live-Server beendet")
         live.stop.set()
+        live.lan_close()
         srv.server_close()
 
 
