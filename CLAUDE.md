@@ -72,6 +72,56 @@ Der Tracker soll auch unter Linux laufen: keine Windows-only-APIs ohne `sys.plat
     Live: `overview_due()` nach `OVERVIEW_EVERY` neuen Matches, Auftrag `OVERVIEW_JOB` im Coach-Thread,
     POST `/api/overview`, `/api/goal` (anlegen, `{"delete": id}`). Dashboard `overviewCard()`/`bindOverview()` oben
     im Reiter Übersicht, unabhängig von den Filtern. Mit Gemma geprüft (30.11.2026): 25 s kalt, 6 s mit geladenem Modell.
+  - Clips (`clip_*`, `Obs`, `Netcon`, `ClipSession`, Ordner `clips/`, nicht committen): echte Spielszenen. CS2 spielt
+    die Demo ab, OBS nimmt auf. Steuerung von CS2 über die VConsole (Port `NETCON_PORT` = 29000, Pakete `CMND`/`PRNT`,
+    `vcon_chunk()`), die gibt es nur im Tools-Modus (`-tools`, braucht das kostenlose DLC „Counter-Strike 2 Workshop
+    Tools“, `cs2_tools_installed()` = `game/bin/win64/tools/hammer.dll`). Die alte Option `-netconport` öffnet in CS2
+    keinen Port mehr (geprüft 01.12.2026), `-vconsole` ohne `-tools` auch nicht. Der VConsole-Port hört auf 0.0.0.0.
+    Paketkopf: Typ (4), Version (2), **Länge (4)**, Handle (2), big-endian. Beim Verbinden kommt `CVRB` (alle
+    Konsolenvariablen, ~750 KB), mit 2-Byte-Länge geriete man aus dem Takt (so in CS2RemoteConsole). PRNT: Text ab
+    Byte 28 des Inhalts. Gepufferte alte Ausgabe kommt oft erst nach dem nächsten Befehl → vor `playdemo` `ping()`.
+    Echte Ausgabe: fertig geladen = `ChangeGameUIState: CSGO_GAME_UI_STATE_LOADINGSCREEN -> CSGO_GAME_UI_STATE_INGAME`
+    (8–47 s), Sprung = `Demo Skipping finished at tick N` (Demo-Tick = Parser-Tick). `spec_mode 2` = Ego (4 = frei),
+    `demoui` blendet die Steuerleiste aus. **Kamera:** Nach jedem Sprung wählt CS2 beim Fortsetzen selbst einen Spieler
+    (`Added TrueView prediction for player slot N (<Name>)`, Namen HTML-maskiert: `-&gt;danzn&lt;-`). `spec_player`
+    (Name mit/ohne Anführungszeichen oder Nummer) wirkte nur manchmal, nach bis zu 11 s, und wurde von dieser Wahl
+    überschrieben → die Highlights begannen beim Gegner (vom Nutzer bemerkt). `clip_camera()`: erst die Wahl von CS2
+    abwarten, dann `spec_next`, bis die zuletzt gemeldete Kamera der eigene Name ist (~0,5 s), sonst Abbruch mit
+    Fehler statt Clip aus fremder Sicht. Bilder zum Prüfen:
+    OBS `GetSourceScreenshot` (nur bei laufender Demo). **CS2 zeichnet im Tools-Modus nur mit Fokus**: ohne Fokus,
+    minimiert oder verdeckt bleibt die Spielaufnahme auf dem letzten Bild stehen (Demo läuft trotzdem weiter), auch
+    mit `engine_no_focus_sleep 0` und „immer im Vordergrund“. → `cs2_window()` holt CS2 nach vorne (Alt-Tastendruck
+    + `SetForegroundWindow`, sonst lässt Windows das nicht zu), `clip_sleep()` hält es während der Aufnahme vorne,
+    `ClipSession` gibt den Fokus am Ende zurück. Während einer Aufnahme kann man den PC also nicht nebenbei nutzen.
+    `obs_fit()` passt die Fläche an die Fenstergröße an (Tools-Modus 1280x720, eigene Einstellungen in
+    `cfg/cs2_video_tools.txt`), `capture_cursor` aus. OBS über obs-websocket 5
+    (`WebSocket`/`Obs`, ohne Paket, Anmeldung SHA-256): `obs_websocket_settings()` schaltet den Server in der
+    OBS-Konfiguration ein (nur bei geschlossenem OBS), `obs_connect()` startet OBS minimiert, `obs_prepare()` legt ein
+    eigenes Profil und eine Szenensammlung „CS2-Tracker“ an (60 fps, MP4, Spielaufnahme `CLIP_WINDOW` mit Spielton,
+    Desktop/Mikro stumm), `obs_restore()` schaltet zurück. OBS schaltet Profile verzögert um → `obs_switch()` wartet.
+    Direkt nach dem Start antwortet OBS mit 207 (`Obs.ready()`). Eigenheiten von OBS 33.0.3 (geprüft 01.12.2026):
+    im einfachen Ausgabemodus startet eine Aufnahme mit eigenem Encoder („Small“/„HQ“, auch x264) nicht, mit „wie
+    Stream“ lässt sie sich nicht pausieren → erweiterter Modus mit `OBS_ENCODER` (NVENC, Standard 10 Mbit/s CBR);
+    Ausgabemodus/Encoder gelten erst nach dem Laden des Profils (`obs_prepare()` lädt bei Änderung neu).
+    `StartRecord`/`PauseRecord`/`StopRecord` melden auch dann Erfolg, wenn nichts passiert → `obs_recording()` fragt
+    `GetRecordStatus` ab. `StopRecord` auf eine pausierte Aufnahme hebt nur die Pause auf und die Ausgabe hängt →
+    nach dem letzten Abschnitt nie pausieren. Die Datei ist nach dem Stopp kurz gesperrt (`os.replace` wiederholen).
+    Nach hartem Beenden fragt OBS beim Start nach dem abgesicherten Modus (ohne Fernsteuerung, wartet auf Klick,
+    `--disable-shutdown-check` hilft nicht) → vor dem Start alte Marker `obs-studio/.sentinel/run_*` löschen.
+    Aufnahme (`clip_record()`):
+    playdemo, auf `DEMO_READY` warten, pro Abschnitt `demo_gototick` (`CLIP_SETTLE_S` früher), `demo_resume`,
+    `clip_camera()`, Rest von `CLIP_SETTLE_S` abwarten, `Start`/`ResumeRecord`, warten, `PauseRecord` (nicht nach dem
+    letzten), am Ende `StopRecord`; bei Abbruch erst fortsetzen, dann stoppen und verwerfen → `clips/<Replay-ID>_rNN.mp4` (Runde,
+    1-basiert in der Datei, Schlüssel `r<0-basiert>` in `m.clips`) bzw. `_reel.mp4` (alle Highlights `t0`…`t1`).
+    Live: `/api/clip` {file, kind}, Thread `clip_run()`, Event `clip` (queued/running/done/error), `/clips/*.mp4` mit
+    Range. Dashboard: `clipBtn()` (🎬 an jeder Runde, „Alle Highlights“ im Runden-Kopf), `openClip()`.
+    Geprüft mit echtem OBS 33.0.3 und CS2 im Tools-Modus (01.12.2026, Cobblestone): alle 3 Highlights (24,3 s =
+    Summe t0…t1), jeder Anfang aus eigener Sicht (Waffe passt zu den Highlight-Daten), OBS selbst gestartet und
+    wieder beendet. Attrappen in `run_tests.py` bilden OBS- und CS2-Eigenheiten oben nach (Kamera-Wahl nach dem Sprung,
+    HTML-maskierte Namen). Ungeprüft: Linux, echter Ablauf über die Live-Ansicht, Runden-Clips mit neuer Kamera.
+    Hintergrund-Threads des Live-Servers prüfen nach dem Warten `stop` (sonst durchsucht ein beendeter Test-Server
+    noch einmal den Demo-Ordner und wertet Demos anderer Tests aus).
+    Testbefehle wie `help` nicht über die VConsole schicken (CS2 hing einmal danach, Ursache unklar).
 - `dashboard_template.html` – komplettes Dashboard (HTML/CSS/Vanilla-JS, Canvas, keine Libraries).
   Python ersetzt in `render_page()` `/*__CONST__*/null` durch `page_consts()` (Richtwerte/Mindestmengen aus `METRICS`,
   `ALONE_M`, `OVERPEEK_S`, `SESSION_GAP_H`, `LATE_FROM`, `RANK_PREMIER`, `OVERVIEW_MIN`, schon beim Laden nötig, z. B.
@@ -126,7 +176,7 @@ Optionen: `--rebuild`, `--reset`, `--only-dashboard`, `--choose-player`, `--no-o
   am besten mit einer unabhängigen Nachrechnung aus den Rohdaten.
 - Zahlen gegen Rohdaten gegenprüfen (Kills, Treffer, Runden), nicht nur „läuft ohne Fehler“.
 - Dashboard nach Änderungen im Browser ansehen und auf JS-Fehler prüfen.
-- Persönliches nie committen: `config.json`, `cs2stats.db`, `dashboard.html`, `replays/`, `maps/` (siehe `.gitignore`).
+- Persönliches nie committen: `config.json`, `cs2stats.db`, `dashboard.html`, `replays/`, `maps/`, `clips/` (siehe `.gitignore`).
 
 ## Diagnose
 
@@ -151,7 +201,6 @@ Danach 0 Verfolgungen in 100 Spieler-Matches. Ob echte Wallhacks erkannt werden,
 
 - Ebenen mit echten Demos: Die Grenzen (Nuke −495, Vertigo 11700, Train −50) stehen so in Valves Übersichtsdateien,
   die unteren Radar-Bilder wurden aber noch nicht mit einer Nuke-/Vertigo-/Train-Demo im Dashboard angesehen.
-- Ob `demo_gototick <tick>` in CS2 genau an der Parser-Tick-Position landet.
 - `.dem.info`: matchtime aus Feld 2 wird gelesen, ob das Datum stimmt, muss der Nutzer bestätigen.
 - Match-Art FACEIT (`match_mode()`): Erkennung über „faceit“ im `server_name` des Headers oder im Dateipfad ist mit
   echten FACEIT-Demos noch nicht geprüft. `diagnose.py` gibt den `server_name` aus. Premier wurde mit 9 echten Demos
@@ -162,6 +211,8 @@ Heatmap-Grundriss, Treffer-Zuordnung (Treffer werden unabhängig vom Waffennamen
 weil CS2 Waffen beim Schuss und Treffer unterschiedlich benennt), alle genutzten Event-Felder
 (`user_velocity_X/Y` stimmt mit der Positionsdifferenz überein, `attacker_/user_X/Y/Z`, alle Kill-Flags,
 Granaten mit `x/y/z`/`entityid`, Bomben-Events mit Position), Tick-Props `yaw`, `health`, `team_num`.
+
+`demo_gototick <tick>` landet in CS2 an der Parser-Tick-Position (vom Nutzer bestätigt 01.12.2026).
 
 Eigenheiten echter Demos:
 - `round_officially_ended` kommt pro Runde doppelt mit gleichem Tick → Grenzen immer deduplizieren.

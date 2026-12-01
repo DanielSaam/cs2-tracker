@@ -10,6 +10,7 @@ tests/demos/
 diagnose.txt
 diagnose_download.txt
 cheat_check.txt
+clips/
 
 # Python
 .venv/

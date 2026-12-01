@@ -108,7 +108,7 @@ def run_tracker(work: Path) -> str:
     """Tracker mit Ausgabeordner im Temp-Verzeichnis laufen lassen, Konsolenausgabe zurückgeben."""
     t.CONFIG_PATH, t.DB_PATH = work / "config.json", work / "cs2stats.db"
     t.DASHBOARD_PATH, t.REPLAY_DIR = work / "dashboard.html", work / "replays"
-    t.BACKUP_DIR = work / "backups"
+    t.BACKUP_DIR, t.CLIP_DIR = work / "backups", work / "clips"
     t.CONFIG_PATH.write_text(json.dumps({"auto_detect_cs2_replays": False, "demo_folders": [str(work / "demos")],
                                          "steamid64": ME, "open_dashboard": False, "auto_download": False}),
                             encoding="utf-8")
@@ -1221,6 +1221,458 @@ def dashboard_checks(html: str) -> None:
     check(res.returncode == 0, "Dashboard: JavaScript-Syntaxfehler\n" + res.stderr[-600:])
 
 
+class FakeObs:
+    """obs-websocket 5 als Attrappe: Handshake, Anmeldung mit SHA-256, Ping, fragmentierte Antwort, Profil- und
+    Szenensammlungs-Wechsel verzögert (wie OBS), Aufnahme mit Pause schreibt eine Datei ins Aufnahme-Verzeichnis."""
+
+    def __init__(self, password_file: Path):
+        import socket
+        import threading
+        self.pw_file, self.calls = password_file, []
+        self.state = {"profile": "Unbenannt", "profiles": ["Unbenannt"], "coll": "Unbenannt", "colls": ["Unbenannt"],
+                      "inputs": [], "params": {}, "dir": "", "rec": None, "muted": set()}
+        self.srv = socket.socket()
+        self.srv.bind(("127.0.0.1", 0))
+        self.srv.listen()
+        self.port = self.srv.getsockname()[1]
+        threading.Thread(target=self._accept, daemon=True).start()
+
+    def _accept(self):
+        import threading
+        while True:
+            try:
+                c, _ = self.srv.accept()
+            except OSError:
+                return
+            threading.Thread(target=self._client, args=(c,), daemon=True).start()
+
+    @staticmethod
+    def _frame(data: bytes, op: int = 1, fin: bool = True) -> bytes:
+        n = len(data)
+        head = bytes([(0x80 if fin else 0) | op]) + (bytes([n]) if n < 126 else bytes([126]) + n.to_bytes(2, "big"))
+        return head + data
+
+    def _client(self, c):
+        import base64, hashlib, threading
+        buf = b""
+        def read(n):
+            nonlocal buf
+            while len(buf) < n:
+                d = c.recv(65536)
+                if not d:
+                    raise OSError
+                buf += d
+            out, buf = buf[:n], buf[n:]
+            return out
+        def recv():
+            b0, b1 = read(2)
+            n = b1 & 0x7F
+            if n == 126:
+                n = int.from_bytes(read(2), "big")
+            mask = read(4)
+            data = bytes(x ^ mask[i & 3] for i, x in enumerate(read(n)))
+            return b0 & 0x0F, data
+        try:
+            while b"\r\n\r\n" not in buf:
+                buf += c.recv(4096)
+            head, buf = buf.split(b"\r\n\r\n", 1)
+            key = [l.split(b":", 1)[1].strip() for l in head.split(b"\r\n") if l.lower().startswith(b"sec-websocket-key")][0]
+            acc = base64.b64encode(hashlib.sha1(key + b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest())
+            c.sendall(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                      b"Sec-WebSocket-Protocol: obswebsocket.json\r\nSec-WebSocket-Accept: " + acc + b"\r\n\r\n")
+            c.sendall(self._frame(json.dumps({"op": 0, "d": {"rpcVersion": 1, "authentication":
+                                                              {"challenge": "ch4ll", "salt": "s4lt"}}}).encode()))
+            op, data = recv()
+            pw = json.loads(self.pw_file.read_text(encoding="utf-8"))["server_password"]
+            sec = base64.b64encode(hashlib.sha256((pw + "s4lt").encode()).digest()).decode()
+            want = base64.b64encode(hashlib.sha256((sec + "ch4ll").encode()).digest()).decode()
+            if json.loads(data)["d"].get("authentication") != want:
+                c.sendall(self._frame((4009).to_bytes(2, "big") + b"Authentication failed.", 8))
+                return
+            c.sendall(self._frame(json.dumps({"op": 2, "d": {"negotiatedRpcVersion": 1}}).encode()))
+            n = 0
+            while True:
+                op, data = recv()
+                if op == 10:        # Pong auf unseren Ping
+                    self.calls.append(("pong", data))
+                    continue
+                d = json.loads(data)["d"]
+                n += 1
+                ok, res = self._handle(d["requestType"], d.get("requestData") or {})
+                msg = json.dumps({"op": 7, "d": {"requestType": d["requestType"], "requestId": d["requestId"],
+                                                 "requestStatus": {"result": ok, "code": 100 if ok else 204},
+                                                 "responseData": res}}).encode()
+                if n == 1:
+                    c.sendall(self._frame(b"hallo?", 9))          # Ping zwischendurch
+                if n == 2:                                          # Antwort in zwei Fragmenten
+                    c.sendall(self._frame(msg[:10], 1, False) + self._frame(msg[10:], 0))
+                else:
+                    c.sendall(self._frame(msg))
+        except (OSError, IndexError, ValueError):
+            pass
+        finally:
+            c.close()
+
+    def _later(self, key, value):
+        import threading
+        threading.Timer(0.3, lambda: self.state.__setitem__(key, value)).start()
+
+    def _handle(self, typ, d):
+        import datetime
+        s = self.state
+        self.calls.append((typ, d))
+        if typ == "GetVersion":
+            return True, {"obsVersion": "33.0.3"}
+        if typ == "GetProfileList":
+            return True, {"currentProfileName": s["profile"], "profiles": s["profiles"]}
+        if typ in ("CreateProfile", "SetCurrentProfile"):
+            name = d["profileName"]
+            if typ == "CreateProfile":
+                s["profiles"].append(name)
+            elif name == "CS2-Tracker":
+                s["reloads"] = s.get("reloads", 0) + 1
+            def load():   # wie OBS: Ausgabemodus gilt erst ab dem Laden des Profils
+                s["loaded_mode"] = s["params"].get((name, "Mode"), "Simple")
+                s["profile"] = name
+            import threading
+            threading.Timer(0.3, load).start()
+            return True, {}
+        if typ == "GetProfileParameter":
+            return True, {"parameterValue": s["params"].get((s["profile"], d["parameterName"]))}
+        if typ == "GetSceneCollectionList":
+            return True, {"currentSceneCollectionName": s["coll"], "sceneCollections": s["colls"]}
+        if typ in ("CreateSceneCollection", "SetCurrentSceneCollection"):
+            if typ == "CreateSceneCollection":
+                s["colls"].append(d["sceneCollectionName"])
+            self._later("coll", d["sceneCollectionName"])
+            return True, {}
+        if typ == "SetProfileParameter":
+            s["params"][(s["profile"], d["parameterName"])] = d["parameterValue"]
+            return True, {}
+        if typ in ("SetVideoSettings", "SetInputMute"):
+            if typ == "SetInputMute":
+                s["muted"].add(d["inputName"])
+            else:
+                s["video"] = d
+            return True, {}
+        if typ == "SetRecordDirectory":
+            s["dir"] = d["recordDirectory"]
+            return True, {}
+        if typ == "GetCurrentProgramScene":
+            return True, {"sceneName": "Szene"}
+        if typ == "GetInputList":
+            return True, {"inputs": [{"inputName": i} for i in s["inputs"]]}
+        if typ == "CreateInput":
+            s["inputs"].append(d["inputName"])
+            s["input_settings"] = d.get("inputSettings") or {}
+            return True, {}
+        if typ == "SetInputSettings":
+            s["input_settings"] = dict(s.get("input_settings") or {}, **d["inputSettings"])
+            return True, {}
+        if typ == "GetSpecialInputs":
+            return True, {"desktop1": "Desktop-Audio", "desktop2": None, "mic1": "Mikrofon", "mic2": None}
+        if typ == "StartRecord":
+            if s["rec"]:
+                return False, {}
+            s["rec"] = "an"
+            return True, {}
+        if typ in ("PauseRecord", "ResumeRecord"):
+            if typ == "PauseRecord" and s.get("loaded_mode") != "Advanced":
+                return True, {}            # wie OBS im einfachen Modus: Erfolg melden, aber nicht pausieren
+            if not s["rec"] or (s["rec"] == "pause") == (typ == "PauseRecord"):
+                return False, {}
+            s["rec"] = "pause" if typ == "PauseRecord" else "an"
+            return True, {}
+        if typ == "GetVideoSettings":
+            return True, s.get("video", {})
+        if typ == "GetSceneItemId":
+            return (True, {"sceneItemId": 1}) if d.get("sourceName") in s["inputs"] else (False, {})
+        if typ == "SetSceneItemTransform":
+            s["transform"] = d["sceneItemTransform"]
+            return True, {}
+        if typ == "GetRecordStatus":
+            return True, {"outputActive": bool(s["rec"]), "outputPaused": s["rec"] == "pause"}
+        if typ == "StopRecord":
+            if not s["rec"]:
+                return False, {}
+            if s["rec"] == "pause":      # wie OBS 33: hebt nur die Pause auf, die Aufnahme hängt danach
+                s["rec"] = "hängt"
+                return True, {"outputPath": str(Path(s["dir"]) / "haengt.mp4")}
+            if s["rec"] == "hängt":
+                return True, {"outputPath": str(Path(s["dir"]) / "haengt.mp4")}
+            s["rec"] = None
+            out = Path(s["dir"]) / f"{datetime.datetime.now():%Y-%m-%d %H-%M-%S-%f}.mp4"
+            out.write_bytes(b"\0\0\0\x18ftypmp42" + bytes(range(256)) * 40)
+            return True, {"outputPath": str(out)}
+        return False, {}
+
+    def close(self):
+        self.srv.close()
+
+
+class FakeVConsole:
+    """VConsole von CS2 als Attrappe: CMND-Pakete annehmen, Echo und das Ende des Demo-Ladens als PRNT melden."""
+
+    def __init__(self):
+        import socket
+        import threading
+        self.cmds: list[str] = []
+        self.ready_after = -1      # Anzahl Befehle, als „fertig geladen“ gemeldet wurde
+        self.players = ["Gegner <1>", "Mitspieler & Co"]   # Kamera-Ziele für spec_next (der Test fügt sich selbst ein)
+        self.slot = 0
+        self.srv = socket.socket()
+        self.srv.bind(("127.0.0.1", 0))
+        self.srv.listen()
+        self.port = self.srv.getsockname()[1]
+        threading.Thread(target=self._accept, daemon=True).start()
+
+    @staticmethod
+    def esc(name: str) -> str:     # CS2 gibt Namen HTML-maskiert aus (->danzn<- wird -&gt;danzn&lt;-)
+        return name.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+    @staticmethod
+    def prnt(text: str) -> bytes:
+        return t.vcon_chunk(b"PRNT", (7).to_bytes(4, "big") + bytes(24) + text.encode() + b"\0")
+
+    def _accept(self):
+        import threading
+        while True:
+            try:
+                c, _ = self.srv.accept()
+            except OSError:
+                return
+            threading.Thread(target=self._client, args=(c,), daemon=True).start()
+
+    def _client(self, c):
+        import struct
+        buf = b""
+        try:
+            c.sendall(t.vcon_chunk(b"AINF", bytes(76)))      # andere Pakete beim Verbinden: überspringen
+            # wie echt: Liste aller Konsolenvariablen, größer als 64 KB (Länge braucht 4 Byte), darin „PRNT“ als Text
+            c.sendall(t.vcon_chunk(b"CVRB", (b"PRNT\0x" * 20000), 0x0002))
+            while True:
+                d = c.recv(65536)
+                if not d:
+                    return
+                buf += d
+                while len(buf) >= 12 and len(buf) >= struct.unpack(">I", buf[6:10])[0]:
+                    n = struct.unpack(">I", buf[6:10])[0]
+                    typ, body, buf = buf[:4], buf[12:n], buf[n:]
+                    if typ != b"CMND":
+                        continue
+                    cmd = body.rstrip(b"\0").decode()
+                    self.cmds.append(cmd)
+                    if cmd.startswith("echo "):
+                        c.sendall(self.prnt(cmd[5:] + "\n"))
+                    elif cmd.startswith("playdemo"):
+                        # wie echte CS2-Ausgabe: zuerst Zeilen, die nicht „fertig geladen“ bedeuten
+                        early = (self.prnt("Client 0 'Dan' signon state SIGNONSTATE_FULL -> SIGNONSTATE_NONE\n")
+                                 + self.prnt("playing demo from 'replays/x.dem'\n"))
+                        c.sendall(early)
+                        time.sleep(0.3)
+                        self.ready_after = len(self.cmds)
+                        p = self.prnt("ChangeGameUIState: CSGO_GAME_UI_STATE_LOADINGSCREEN -> CSGO_GAME_UI_STATE_INGAME\n")
+                        c.sendall(p[:17])                         # Paket über zwei TCP-Stücke verteilt
+                        c.sendall(p[17:])
+                    elif cmd.startswith("demo_gototick"):
+                        c.sendall(self.prnt(f"Demo Skipping finished at tick {cmd.split()[1]}\n"))
+                    elif cmd == "demo_resume":   # wie echt: CS2 wählt nach dem Sprung selbst einen Spieler
+                        self.slot = 0
+                        c.sendall(self.prnt(f"Added TrueView prediction for player slot 0 ({self.esc(self.players[0])})\n"))
+                    elif cmd == "spec_next":
+                        self.slot = (self.slot + 1) % len(self.players)
+                        c.sendall(self.prnt(f"Added TrueView prediction for player slot {self.slot} "
+                                            f"({self.esc(self.players[self.slot])})\n"))
+        except OSError:
+            pass
+        finally:
+            c.close()
+
+    def close(self):
+        self.srv.close()
+
+
+def clip_tests(work: Path) -> None:
+    """Clips: OBS- und CS2-Attrappe, Live-Auftrag über /api/clip, Runde und alle Highlights, Video mit Range."""
+    import http.client
+    import threading
+
+    def req(method, path, headers=None, body=None):
+        c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        c.request(method, path, body=body, headers={"Host": f"127.0.0.1:{port}", **(headers or {})})
+        r = c.getresponse()
+        data = r.read()
+        c.close()
+        return r.status, data, r
+
+    obs_dir = work / "obs"
+    cfg_file = obs_dir / "plugin_config" / "obs-websocket" / "config.json"
+    cfg_file.parent.mkdir(parents=True)
+    obs, vcon = FakeObs(cfg_file), FakeVConsole()
+    cfg_file.write_text(json.dumps({"server_port": obs.port}), encoding="utf-8")
+    waits: list[float] = []
+    old = (t.CLIP_DIR, t.obs_config_dir, t.process_running, t.NETCON_PORT, t.clip_wait, t.clip_window, t.foreground_get)
+    t.CLIP_DIR, t.NETCON_PORT = work / "clips", vcon.port
+    t.obs_config_dir = lambda: obs_dir
+    t.process_running = lambda *a: False
+    t.clip_wait = waits.append
+    t.clip_window = lambda: (1281, 721)   # CS2-Fenster im Tools-Modus (ungerade, um das Runden zu prüfen)
+    t.foreground_get = lambda: None       # im Test nie echte Fenster in den Vordergrund holen
+    con = t.db()
+    srv = None
+    buf = io.StringIO()
+    try:
+        # Fernsteuerung einschalten: Passwort erzeugt, Port bleibt, falsches Passwort wird abgewiesen
+        port_, pw = t.obs_websocket_settings()
+        saved = json.loads(cfg_file.read_text(encoding="utf-8"))
+        check(port_ == obs.port and len(pw) >= 20 and saved["server_enabled"] and saved["auth_required"],
+              "Clips: obs-websocket nicht eingeschaltet")
+        check(t.obs_websocket_settings() == (port_, pw), "Clips: Passwort ändert sich bei jedem Aufruf")
+        try:
+            t.Obs("falsch", obs.port)
+            check(False, "Clips: falsches OBS-Passwort angenommen")
+        except t.ClipError as e:
+            check("4009" in str(e), f"Clips: falsches Passwort, Meldung {e}")
+
+        rows = {f: json.loads(d) for f, d in con.execute("SELECT file, data FROM matches WHERE steamid=?", (ME,))}
+        m = next(dict(m, file=f) for f, m in sorted(rows.items()) if m.get("playdemo") and m.get("replay")
+                 and len(m.get("highlights") or []) >= 2)
+        gz = next((f for f, x in rows.items() if not x.get("playdemo")), None)
+        rid = Path(m["replay"]).stem
+        R = t.load_replay(m["replay"])["rounds"][2]
+        orig = rows[m["file"]]
+        vcon.players.insert(2, m["player_name"] + " <&>")      # Sonderzeichen: CS2 meldet den Namen HTML-maskiert
+        m["player_name"] += " <&>"
+        con.execute("UPDATE matches SET data=? WHERE file=?", (json.dumps(dict(orig, player_name=m["player_name"])), m["file"]))
+        con.commit()
+        with redirect_stdout(buf):
+            srv, live, port = t.start_live(con, t.load_config(), ME, port=0)
+            threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True).start()
+            q = live.subscribe()
+            events = []
+            def until(state, kind, timeout=30):
+                end = time.time() + timeout
+                while time.time() < end:
+                    try:
+                        ev, d = q.get(timeout=0.2)
+                    except Exception:
+                        continue
+                    if ev == "clip":
+                        events.append((d["kind"], d["state"], d.get("msg", "")))
+                        if d["kind"] == kind and d["state"] in ("done", "error"):
+                            return d
+                return None
+            H = {t.LIVE_HEADER: "1", "Content-Type": "application/json"}
+            check(req("POST", "/api/clip", H, json.dumps({"file": m["file"], "kind": "x"}).encode())[0] == 400
+                  and req("POST", "/api/clip", H, json.dumps({"file": m["file"], "kind": True}).encode())[0] == 400,
+                  "Clips: ungültige Art angenommen")
+            req("POST", "/api/clip", H, json.dumps({"file": m["file"], "kind": 2}).encode())
+            d = until("done", 2)
+            check(d and d["state"] == "done", f"Clips: Runde 3 nicht aufgenommen ({d})")
+            check([e[1] for e in events if e[0] == 2] == ["queued", "running", "done"], f"Clips: Ereignisse {events}")
+            f = t.CLIP_DIR / f"{rid}_r03.mp4"
+            check(f.is_file() and not [x for x in t.CLIP_DIR.iterdir() if x.name != f.name],
+                  "Clips: Datei fehlt oder OBS-Datei nicht umbenannt")
+            cmds = list(vcon.cmds)
+            lead = int(t.CLIP_SETTLE_S * t.TICKRATE)
+            check(len(cmds) > 2 and cmds[0].startswith("echo cs2tracker_") and cmds[1] == m["playdemo"]
+                  and 0 < vcon.ready_after <= cmds.index("demo_timescale 1")
+                  and f"demo_gototick {R['s'] - lead}" in cmds and "demoui" in cmds
+                  # Kamera erst nach dem Fortsetzen (CS2 wählt dann selbst), Ego-Sicht, weiterschalten bis zum eigenen Namen
+                  and cmds.index("demo_resume") < cmds.index("spec_mode 2") and cmds.count("spec_next") == 2
+                  and not any(c.startswith("spec_player") for c in cmds),
+                  f"Clips: Befehle an CS2 {cmds}")
+            check(vcon.slot == 2, f"Clips: Kamera steht nicht auf dir (Slot {vcon.slot})")
+            want_s = (R["e"] + t.CLIP_TAIL_S * t.TICKRATE - R["s"]) / t.TICKRATE
+            check(any(abs(w - want_s) < 1e-6 for w in waits), f"Clips: Aufnahmedauer {want_s} s nicht gewartet ({waits})")
+            rec = [c[0] for c in obs.calls if c[0].endswith("Record")]
+            check(rec == ["StartRecord", "StopRecord"], f"Clips: OBS-Aufnahme {rec}")
+            s = obs.state
+            v, tr = s.get("video", {}), s.get("transform", {})
+            check((v.get("baseWidth"), v.get("outputHeight"), v.get("fpsNumerator")) == (1280, 720, 60)
+                  and (tr.get("boundsType"), tr.get("boundsWidth"), tr.get("boundsHeight")) == ("OBS_BOUNDS_SCALE_INNER", 1280, 720),
+                  f"Clips: Aufnahme-Fläche nicht an das CS2-Fenster angepasst ({v}, {tr})")
+            check((s.get("input_settings") or {}).get("capture_cursor") is False
+                  or (s.get("input_settings") or {}).get("show_cursor") is False, "Clips: Mauszeiger wird mit aufgenommen")
+            check(s["params"].get(("CS2-Tracker", "Mode")) == "Advanced"
+                  and s["params"].get(("CS2-Tracker", "RecEncoder")) == t.OBS_ENCODER
+                  and s.get("reloads", 0) >= 1, f"Clips: Ausgabemodus {s['params']} (Profil neu geladen: {s.get('reloads')})")
+            check(s["params"].get(("CS2-Tracker", "RecFormat2")) == "mp4" and s["dir"] == str(t.CLIP_DIR)
+                  and s["inputs"] == ["CS2"] and s["muted"] == {"Desktop-Audio", "Mikrofon"},
+                  f"Clips: OBS nicht vorbereitet ({s['params']}, {s['dir']}, {s['inputs']}, {s['muted']})")
+            check(any(c[0] == "pong" and c[1] == b"hallo?" for c in obs.calls), "Clips: Ping von OBS nicht beantwortet")
+            end = time.time() + 5    # Zurückschalten nach dem Auftrag (verzögert wie in OBS)
+            while time.time() < end and (s["profile"] != "Unbenannt" or live.snapshot()["clip"]):
+                time.sleep(0.1)
+            check(s["profile"] == "Unbenannt" and s["coll"] == "Unbenannt" and not live.snapshot()["clip"],
+                  f"Clips: OBS nicht zurückgeschaltet ({s['profile']}, {s['coll']}) oder Status bleibt")
+            data = json.loads(req("GET", "/api/data")[1])
+            dm = next(x for x in data["matches"] if x["file"] == m["file"])
+            check(dm.get("clips") == {"r2": f"clips/{f.name}"}, f"Clips: nicht in /api/data ({dm.get('clips')})")
+            code, part, r = req("GET", f"/clips/{f.name}", {"Range": "bytes=4-11"})
+            check(code == 206 and part == f.read_bytes()[4:12] and r.getheader("Content-Range") == f"bytes 4-11/{f.stat().st_size}",
+                  f"Clips: Range-Anfrage {code} {part!r}")
+            code, whole, r = req("GET", f"/clips/{f.name}")
+            check(code == 200 and whole == f.read_bytes() and r.getheader("Accept-Ranges") == "bytes",
+                  "Clips: Video nicht vollständig ausgeliefert")
+            check(req("GET", "/clips/../cs2stats.db")[0] == 404 and req("GET", "/clips/x.mp4")[0] == 404,
+                  "Clips: Dateien außerhalb von clips/ erreichbar")
+
+            # Alle Highlights: ein Video, Abschnitte zeitlich sortiert, Pause dazwischen
+            obs.calls.clear(); vcon.cmds.clear(); waits.clear()
+            req("POST", "/api/clip", H, json.dumps({"file": m["file"], "kind": "reel"}).encode())
+            d = until("done", "reel")
+            hs = sorted(m["highlights"], key=lambda h: h["t0"])
+            gotos = [int(c.split()[1]) for c in vcon.cmds if c.startswith("demo_gototick")]
+            rec = [c[0] for c in obs.calls if c[0].endswith("Record")]
+            check(d and d["state"] == "done" and (t.CLIP_DIR / f"{rid}_reel.mp4").is_file(), f"Clips: Highlights {d}")
+            check(gotos == [h["t0"] - lead for h in hs], f"Clips: Highlights angesprungen {gotos}")
+            check(rec == ["StartRecord"] + ["PauseRecord", "ResumeRecord"] * (len(hs) - 1) + ["StopRecord"],
+                  f"Clips: Aufnahme der Highlights {rec}")
+            left = [round(w, 6) for w in waits]
+            for h in hs:                     # jede Highlight-Dauer wurde genau so lange aufgenommen
+                want = round(max(1.0, (h["t1"] - h["t0"]) / t.TICKRATE), 6)
+                if want in left:
+                    left.remove(want)
+                else:
+                    check(False, f"Clips: Dauer {want} s eines Highlights nicht gewartet ({waits})")
+            check(vcon.cmds.count("spec_next") == 2 * len(hs), f"Clips: Kamera pro Highlight {len(hs)} {vcon.cmds}")
+
+            # Kamera findet dich nicht (Name fehlt in der Demo): Fehler statt Clip aus fremder Sicht
+            vcon.players.remove(m["player_name"])
+            req("POST", "/api/clip", H, json.dumps({"file": m["file"], "kind": 0}).encode())
+            d = until("error", 0)
+            check(d and d["state"] == "error" and "Kamera" in d["msg"] and not (t.CLIP_DIR / f"{rid}_r01.mp4").exists(),
+                  f"Clips: fehlender Spieler {d}")
+            vcon.players.insert(2, m["player_name"])
+
+            # Fehler: Runde gibt es nicht, gepackte Demo kann CS2 nicht abspielen
+            req("POST", "/api/clip", H, json.dumps({"file": m["file"], "kind": 99}).encode())
+            d = until("error", 99)
+            check(d and d["state"] == "error" and "Runde" in d["msg"], f"Clips: falsche Runde {d}")
+            if gz:
+                req("POST", "/api/clip", H, json.dumps({"file": gz, "kind": 0}).encode())
+                d = until("error", 0)
+                check(d and d["state"] == "error" and "gepackt" in d["msg"], f"Clips: gepackte Demo {d}")
+        # Statisches Dashboard kennt die Clips auch (relativ zu dashboard.html)
+        payload = t.dashboard_payload(con, ME)
+        pm = next(x for x in payload["matches"] if x["file"] == m["file"])
+        check(set((pm.get("clips") or {})) == {"r2", "reel"}, f"Clips: Dashboard-Daten {pm.get('clips')}")
+    finally:
+        if srv:
+            live.stop.set()
+            srv.shutdown()
+            srv.server_close()
+        t.CLIP_DIR, t.obs_config_dir, t.process_running, t.NETCON_PORT, t.clip_wait, t.clip_window, t.foreground_get = old
+        if "orig" in locals():     # Spielername für die folgenden Tests zurücksetzen
+            con.execute("UPDATE matches SET data=? WHERE file=?", (json.dumps(orig), m["file"]))
+            con.commit()
+        obs.close()
+        vcon.close()
+        con.close()
+    check("Fehler:" not in buf.getvalue(), "Clips: Fehler im Hintergrund\n" + buf.getvalue()[-800:])
+
+
 def main() -> int:
     t0 = time.time()
     unit_tests()
@@ -1251,6 +1703,7 @@ def main() -> int:
         radar_checks(work, html, bgra)
         download_tests(work)
         live_tests(work)
+        clip_tests(work)
         coach_tests(work)
         overview_tests(work)
         backup_tests(work)

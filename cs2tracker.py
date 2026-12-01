@@ -12,14 +12,18 @@ Aufruf:
 from __future__ import annotations
 
 import argparse
+import base64
 import bz2
 import gzip
+import hashlib
 import json
 import math
 import os
 import queue
 import re
+import secrets
 import shutil
+import socket
 import sqlite3
 import struct
 import subprocess
@@ -2786,6 +2790,15 @@ def dashboard_payload(con, me: str, img_base: str | None = None) -> dict:
             m["coach"] = {"text": text, "model": model, "created": created, "unchecked": json.loads(unchecked or "[]")}
         matches.append(m)
     matches.sort(key=lambda m: m["date"])
+    clips = clip_index()
+    try:
+        rel_clips = Path(os.path.relpath(CLIP_DIR, DASHBOARD_PATH.parent)).as_posix()
+    except ValueError:      # anderes Laufwerk (Windows): absoluter Link
+        rel_clips = CLIP_DIR.resolve().as_uri()
+    for m in matches:
+        c = clips.get(Path(m.get("replay") or "").stem)
+        if c:
+            m["clips"] = {k: f"{rel_clips}/{v}" for k, v in c.items()}
     walk = merged_walk(con)
     radar = radar_infos(sorted({m["map"] for m in matches} | set(walk)))
     rel = img_base or Path(os.path.relpath(RADAR_DIR, DASHBOARD_PATH.parent)).as_posix()   # Bilder relativ zum Dashboard
@@ -3484,8 +3497,794 @@ def overview_due(con, me: str) -> bool:
     return n >= OVERVIEW_MIN and (row is None or n - row[0] >= OVERVIEW_EVERY)
 
 
+# --------------------------------------------------------------------------- Clips: echte Spielszenen (CS2 + OBS)
+# CS2 spielt die Demo ab, gesteuert über die Netcon-Konsole (Startoption -netconport), OBS nimmt über eine
+# Spielaufnahme auf, gesteuert über obs-websocket (seit OBS 28 eingebaut). Beides ohne Zusatzpaket.
+CLIP_DIR = BASE / "clips"
+OBS_PORT = 4455               # Standard von obs-websocket
+OBS_NAME = "CS2-Tracker"      # eigenes OBS-Profil und eigene Szenensammlung, die des Nutzers bleiben unberührt
+OBS_START_S = 40              # so lange auf die Fernsteuerung von OBS warten
+NETCON_PORT = 29000           # VConsole von CS2 (nur mit -tools; hört auf allen Netzwerk-Schnittstellen!)
+CS2_START_S = 240             # so lange auf CS2 warten (Start über Steam, Shader beim ersten Start)
+CLIP_WINDOW = "Counter-Strike 2:SDL_app:cs2.exe"   # Fenster für die Spielaufnahme (Titel:Klasse:Programm)
+# Aufnahme-Encoder (erweiterter Modus von OBS): NVENC unter Windows, sonst x264 (läuft überall)
+OBS_ENCODER = "obs_nvenc_h264_tex" if sys.platform == "win32" else "obs_x264"
+OBS_VIDEO = {"baseWidth": 1920, "baseHeight": 1080, "outputWidth": 1920, "outputHeight": 1080,
+             "fpsNumerator": 60, "fpsDenominator": 1}
+
+
+class ClipError(RuntimeError):
+    pass
+
+
+CLIP_FILE = re.compile(r"([0-9a-f]{16})_(r\d{2}|reel)\.mp4")   # <Replay-ID>_r05.mp4 (Runde 5, 1-basiert) / _reel.mp4
+
+
+def clip_path(rid: str, kind: str) -> Path:
+    """kind: Runde (0-basiert, int) oder "reel" (alle Highlights des Matches)."""
+    return CLIP_DIR / (f"{rid}_reel.mp4" if kind == "reel" else f"{rid}_r{int(kind) + 1:02d}.mp4")
+
+
+def clip_index() -> dict[str, dict[str, str]]:
+    """Vorhandene Clips: Replay-ID -> {"r4": Datei (Runde 0-basiert wie im Dashboard, Datei _r05), "reel": Datei}."""
+    out: dict[str, dict[str, str]] = defaultdict(dict)
+    try:
+        files = sorted(CLIP_DIR.iterdir())
+    except OSError:
+        return {}
+    for f in files:
+        m = CLIP_FILE.fullmatch(f.name)
+        if m:
+            k = m.group(2)
+            out[m.group(1)]["reel" if k == "reel" else f"r{int(k[1:]) - 1}"] = f.name
+    return dict(out)
+
+
+class WebSocket:
+    """Minimaler WebSocket-Client (RFC 6455) für obs-websocket: Text-Nachrichten, Ping/Pong, Fragmente."""
+    GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+    def __init__(self, host: str, port: int, protocol: str | None = None, timeout: float = 10):
+        self.sock = socket.create_connection((host, port), timeout=timeout)
+        key = base64.b64encode(os.urandom(16)).decode()
+        req = (f"GET / HTTP/1.1\r\nHost: {host}:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+               f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n"
+               + (f"Sec-WebSocket-Protocol: {protocol}\r\n" if protocol else "") + "\r\n")
+        self.sock.sendall(req.encode())
+        self.buf = b""
+        while b"\r\n\r\n" not in self.buf:
+            chunk = self.sock.recv(4096)
+            if not chunk:
+                raise ClipError("OBS hat die Verbindung beim Aufbau geschlossen.")
+            self.buf += chunk
+        head, self.buf = self.buf.split(b"\r\n\r\n", 1)
+        lines = head.decode("latin-1").split("\r\n")
+        hdr = {k.strip().lower(): v.strip() for k, _, v in (ln.partition(":") for ln in lines[1:])}
+        accept = base64.b64encode(hashlib.sha1((key + self.GUID).encode()).digest()).decode()
+        if " 101 " not in lines[0] + " " or hdr.get("sec-websocket-accept") != accept:
+            raise ClipError(f"Keine WebSocket-Antwort auf Port {port}: {lines[0]}")
+
+    def _read(self, n: int) -> bytes:
+        while len(self.buf) < n:
+            chunk = self.sock.recv(65536)
+            if not chunk:
+                raise ClipError("Verbindung zu OBS getrennt.")
+            self.buf += chunk
+        out, self.buf = self.buf[:n], self.buf[n:]
+        return out
+
+    def send(self, data: str | bytes, opcode: int = 1) -> None:
+        data = data.encode() if isinstance(data, str) else data
+        n, mask = len(data), os.urandom(4)
+        head = bytes([0x80 | opcode])
+        head += bytes([0x80 | n]) if n < 126 else bytes([0xFE]) + n.to_bytes(2, "big") if n < 65536 \
+            else bytes([0xFF]) + n.to_bytes(8, "big")
+        masked = bytes(b ^ mask[i & 3] for i, b in enumerate(data))   # Client-Rahmen müssen maskiert sein
+        self.sock.sendall(head + mask + masked)
+
+    def recv(self) -> str:
+        msg = b""
+        while True:
+            b0, b1 = self._read(2)
+            op, n = b0 & 0x0F, b1 & 0x7F
+            if n == 126:
+                n = int.from_bytes(self._read(2), "big")
+            elif n == 127:
+                n = int.from_bytes(self._read(8), "big")
+            mask = self._read(4) if b1 & 0x80 else None
+            data = self._read(n)
+            if mask:
+                data = bytes(b ^ mask[i & 3] for i, b in enumerate(data))
+            if op == 8:   # Schließen: 2 Byte Code + Grund
+                code = int.from_bytes(data[:2], "big") if len(data) >= 2 else 0
+                raise ClipError(f"OBS hat die Verbindung geschlossen ({code} {data[2:].decode('utf-8', 'replace')})".strip())
+            if op == 9:
+                self.send(data, 10)
+                continue
+            if op == 10:
+                continue
+            msg += data
+            if b0 & 0x80:
+                return msg.decode("utf-8")
+
+    def close(self) -> None:
+        try:
+            self.send(b"\x03\xe8", 8)
+        except OSError:
+            pass
+        self.sock.close()
+
+
+class Obs:
+    """obs-websocket 5: Anmelden (Hello → Identify mit SHA-256-Antwort) und Anfragen (op 6 → op 7)."""
+
+    def __init__(self, password: str, port: int = OBS_PORT, timeout: float = 15):
+        self.ws = WebSocket("127.0.0.1", port, "obswebsocket.json", timeout)
+        self.n = 0
+        hello = json.loads(self.ws.recv()).get("d", {})
+        ident = {"rpcVersion": 1, "eventSubscriptions": 0}
+        auth = hello.get("authentication")
+        if auth:
+            secret = base64.b64encode(hashlib.sha256((password + auth["salt"]).encode()).digest()).decode()
+            ident["authentication"] = base64.b64encode(hashlib.sha256((secret + auth["challenge"]).encode()).digest()).decode()
+        self.ws.send(json.dumps({"op": 1, "d": ident}))
+        try:
+            ok = json.loads(self.ws.recv()).get("op") == 2
+        except ClipError as e:
+            raise ClipError(f"Anmeldung bei OBS fehlgeschlagen (Passwort?): {e}") from None
+        if not ok:
+            raise ClipError("Anmeldung bei OBS fehlgeschlagen.")
+
+    def call(self, typ: str, **data) -> dict:
+        self.n += 1
+        rid = str(self.n)
+        self.ws.send(json.dumps({"op": 6, "d": {"requestType": typ, "requestId": rid, "requestData": data}}))
+        while True:
+            msg = json.loads(self.ws.recv())
+            if msg.get("op") == 7 and msg["d"].get("requestId") == rid:
+                break
+        st = msg["d"].get("requestStatus", {})
+        if not st.get("result"):
+            raise ClipError(f"OBS: {typ} fehlgeschlagen ({st.get('code')}: {st.get('comment', '')})")
+        return msg["d"].get("responseData") or {}
+
+    def ready(self, timeout: float) -> bool:
+        """Direkt nach dem Start antwortet OBS mit 207 (noch nicht bereit), bis Profil und Szenen geladen sind."""
+        end = time.time() + timeout
+        while True:
+            try:
+                self.call("GetVersion")
+                return True
+            except ClipError as e:
+                if "(207:" not in str(e) or time.time() > end:
+                    return False
+            time.sleep(1)
+
+    def close(self) -> None:
+        self.ws.close()
+
+
+def obs_exe() -> Path | None:
+    if sys.platform == "win32":
+        for env in ("ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"):
+            p = Path(os.environ.get(env) or "-") / "obs-studio" / "bin" / "64bit" / "obs64.exe"
+            if p.exists():
+                return p
+        return None
+    w = shutil.which("obs")
+    return Path(w) if w else None
+
+
+def obs_config_dir() -> Path:
+    if sys.platform == "win32":
+        return Path(os.environ.get("APPDATA") or Path.home()) / "obs-studio"
+    return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "obs-studio"
+
+
+def process_running(win_name: str, linux_name: str) -> bool:
+    try:
+        if sys.platform == "win32":
+            r = subprocess.run(["tasklist", "/FI", f"IMAGENAME eq {win_name}", "/NH"], capture_output=True)
+            return win_name.encode() in r.stdout.lower()
+        return subprocess.run(["pgrep", "-x", linux_name], capture_output=True).returncode == 0
+    except OSError:
+        return False
+
+
+def obs_websocket_settings() -> tuple[int, str]:
+    """Schaltet den Fernsteuerungs-Server von OBS ein (nur 127.0.0.1 nutzt ihn, mit zufälligem Passwort) und gibt
+    Port und Passwort zurück. OBS liest die Datei nur beim Start -> Änderung nur, solange OBS nicht läuft."""
+    path = obs_config_dir() / "plugin_config" / "obs-websocket" / "config.json"
+    try:
+        cur = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        cur = {}
+    want = {**cur, "server_enabled": True, "auth_required": True, "alerts_enabled": False, "first_load": False,
+            "server_port": cur.get("server_port") or OBS_PORT,
+            "server_password": cur.get("server_password") or secrets.token_urlsafe(18)}
+    if want != cur:
+        if process_running("obs64.exe", "obs"):
+            raise ClipError("OBS läuft ohne Fernsteuerung: bitte OBS einmal schließen, der Tracker schaltet sie dann ein "
+                            "(oder in OBS: Werkzeuge → WebSocket-Server-Einstellungen → aktivieren).")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(want, indent=4), encoding="utf-8")
+    return int(want["server_port"]), str(want["server_password"])
+
+
+def obs_connect() -> tuple[Obs, subprocess.Popen | None]:
+    """Verbindet sich mit OBS, startet es bei Bedarf minimiert. Gibt (Verbindung, Prozess falls selbst gestartet)."""
+    port, pw = obs_websocket_settings()
+    try:
+        return Obs(pw, port), None
+    except OSError:
+        pass
+    exe = obs_exe()
+    if not exe:
+        raise ClipError("OBS Studio ist nicht installiert (https://obsproject.com"
+                        + (", oder: winget install OBSProject.OBSStudio)." if sys.platform == "win32" else ")."))
+    if process_running("obs64.exe", "obs"):
+        raise ClipError(f"OBS läuft, antwortet aber nicht auf Port {port} (Werkzeuge → WebSocket-Server-Einstellungen).")
+    # Wurde OBS zuletzt nicht sauber beendet, fragt es beim Start nach dem abgesicherten Modus (ohne Fernsteuerung)
+    # und wartet auf einen Klick; --disable-shutdown-check hilft in OBS 33 nicht. Erkannt wird das an Marker-
+    # dateien, die laufende OBS-Instanzen anlegen. OBS läuft gerade nicht -> alle Marker sind alt.
+    for f in (obs_config_dir() / ".sentinel").glob("run_*"):
+        try:
+            f.unlink()
+        except OSError:
+            pass
+    proc = subprocess.Popen([str(exe), "--minimize-to-tray", "--disable-shutdown-check", "--disable-updater"],
+                            cwd=str(exe.parent), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    end = time.time() + OBS_START_S
+    while time.time() < end:
+        time.sleep(1)
+        try:
+            obs = Obs(pw, port)
+        except (OSError, ClipError):
+            if proc.poll() is not None:
+                raise ClipError("OBS wurde direkt wieder beendet.")
+            continue
+        if obs.ready(max(5, end - time.time())):
+            return obs, proc
+        obs.close()
+        break
+    obs_close(proc)
+    raise ClipError(f"OBS ist nach {OBS_START_S} s nicht bereit (Einrichtungs-Assistent offen?).")
+
+
+def obs_close(proc: subprocess.Popen | None) -> None:
+    """Selbst gestartetes OBS wieder schließen: erst freundlich, dann hart."""
+    if not proc or proc.poll() is not None:
+        return
+    if sys.platform == "win32":
+        subprocess.run(["taskkill", "/PID", str(proc.pid)], capture_output=True)
+    else:
+        proc.terminate()
+    try:
+        proc.wait(15)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+
+
+def obs_prepare(obs: Obs) -> dict:
+    """Eigenes Profil und eigene Szenensammlung „CS2-Tracker“: Spielaufnahme von CS2 mit Spielton, Aufnahme als MP4
+    nach clips/. Gibt Profil und Szenensammlung von vorher zurück (zum Zurückschalten)."""
+    prof, coll = obs.call("GetProfileList"), obs.call("GetSceneCollectionList")
+    prev = {"profile": prof.get("currentProfileName"), "coll": coll.get("currentSceneCollectionName")}
+    obs_switch(obs, "profile", OBS_NAME, OBS_NAME in prof.get("profiles", []))
+    # OBS_VIDEO: Aufnahme in 1080p mit 60 Bildern/s, Standard wäre 720p mit 30
+    obs.call("SetVideoSettings", **OBS_VIDEO)
+    # Erweiterter Ausgabemodus mit eigenem Aufnahme-Encoder (NVENC, Standard 10 Mbit/s CBR), nur so lässt sich die
+    # Aufnahme pausieren (für „Alle Highlights“). Geprüft 01.12.2026, OBS 33.0.3: im einfachen Modus startet die
+    # Aufnahme mit eigenem Encoder („Small“/„HQ“, auch x264) gar nicht, mit „wie Stream“ geht Pausieren nicht.
+    # Ausgabemodus und Encoder übernimmt OBS erst beim Laden des Profils -> bei Änderung einmal neu laden.
+    changed = False
+    for cat, name, val in (("Output", "Mode", "Advanced"), ("AdvOut", "RecType", "Standard"),
+                           ("AdvOut", "RecEncoder", OBS_ENCODER), ("AdvOut", "RecFormat2", "mp4"),
+                           ("AdvOut", "RecTracks", "1"), ("AdvOut", "RecFilePath", str(CLIP_DIR))):
+        if obs.call("GetProfileParameter", parameterCategory=cat, parameterName=name).get("parameterValue") != val:
+            obs.call("SetProfileParameter", parameterCategory=cat, parameterName=name, parameterValue=val)
+            changed = True
+    if changed:
+        other = next((p for p in [prev["profile"]] + obs.call("GetProfileList").get("profiles", []) if p != OBS_NAME), None)
+        if other:
+            obs_switch(obs, "profile", other)
+            obs_switch(obs, "profile", OBS_NAME)
+            obs.call("SetVideoSettings", **OBS_VIDEO)
+    CLIP_DIR.mkdir(exist_ok=True)
+    obs.call("SetRecordDirectory", recordDirectory=str(CLIP_DIR))
+    obs_switch(obs, "coll", OBS_NAME, OBS_NAME in coll.get("sceneCollections", []))
+    cur = obs.call("GetCurrentProgramScene")
+    scene = cur.get("sceneName") or cur.get("currentProgramSceneName")
+    names = {i.get("inputName") for i in obs.call("GetInputList").get("inputs", [])}
+    if sys.platform == "win32":    # Mauszeiger nicht mit aufnehmen (sonst steht er mitten im Spielbild)
+        kind, settings = "game_capture", {"capture_mode": "window", "window": CLIP_WINDOW, "capture_audio": True,
+                                          "capture_cursor": False}
+    else:
+        kind, settings = "xcomposite_input", {"capture_window": "cs2", "show_cursor": False}
+    if "CS2" not in names:
+        obs.call("CreateInput", sceneName=scene, inputName="CS2", inputKind=kind, inputSettings=settings)
+    else:
+        obs.call("SetInputSettings", inputName="CS2", inputSettings=settings, overlay=True)
+    # nur der Spielton: Desktop-Audio und Mikrofon der Szenensammlung stumm
+    for k, v in obs.call("GetSpecialInputs").items():
+        if v:
+            obs.call("SetInputMute", inputName=v, inputMuted=True)
+    return prev
+
+
+def obs_switch(obs: Obs, what: str, name: str, exists: bool = True) -> None:
+    """Profil bzw. Szenensammlung umschalten (oder anlegen) und warten, bis OBS umgeschaltet hat: OBS erledigt das
+    verzögert, Einstellungen direkt danach landen sonst noch im alten Profil."""
+    if what == "profile":
+        get, key = "GetProfileList", "currentProfileName"
+        obs.call("SetCurrentProfile" if exists else "CreateProfile", profileName=name)
+    else:
+        get, key = "GetSceneCollectionList", "currentSceneCollectionName"
+        obs.call("SetCurrentSceneCollection" if exists else "CreateSceneCollection", sceneCollectionName=name)
+    end = time.time() + 15
+    while obs.call(get).get(key) != name:
+        if time.time() > end:
+            raise ClipError(f"OBS hat nicht auf „{name}“ umgeschaltet.")
+        time.sleep(0.2)
+
+
+def _user32():
+    import ctypes
+    u = ctypes.windll.user32
+    u.FindWindowW.restype = ctypes.c_void_p        # Fenster-Handles sind 64 Bit, Standard wäre int
+    u.GetForegroundWindow.restype = ctypes.c_void_p
+    return u
+
+
+def foreground_get() -> int | None:
+    return _user32().GetForegroundWindow() if sys.platform == "win32" else None
+
+
+def foreground_set(h) -> bool:
+    """Fenster in den Vordergrund. Windows erlaubt das fremden Programmen nur direkt nach einer Eingabe ->
+    einmal Alt drücken und loslassen (übliches Vorgehen, löst nichts im Spiel aus)."""
+    if sys.platform != "win32" or not h:
+        return False
+    import ctypes
+    u = _user32()
+    if u.GetForegroundWindow() == h:
+        return True
+    u.keybd_event(0x12, 0, 0, 0)          # Alt
+    u.keybd_event(0x12, 0, 2, 0)          # Alt los
+    u.SetForegroundWindow(ctypes.c_void_p(h))
+    return u.GetForegroundWindow() == h
+
+
+def cs2_window() -> tuple[int, int] | None:
+    """Holt CS2 in den Vordergrund und gibt die Innengröße des Fensters zurück. Im Tools-Modus zeichnet CS2 nur mit
+    Fokus (ohne Fokus, minimiert oder verdeckt bleibt die Spielaufnahme auf dem letzten Bild stehen, auch mit
+    engine_no_focus_sleep 0 und „immer im Vordergrund“, geprüft 01.12.2026)."""
+    if sys.platform != "win32":
+        return None
+    import ctypes
+    import ctypes.wintypes as wt
+    u = _user32()
+    h = u.FindWindowW("SDL_app", "Counter-Strike 2")
+    if not h:
+        return None
+    hw = ctypes.c_void_p(h)
+    if u.IsIconic(hw):
+        u.ShowWindow(hw, 9)                # SW_RESTORE
+    foreground_set(h)
+    r = wt.RECT()
+    u.GetClientRect(hw, ctypes.byref(r))
+    return (r.right - r.left, r.bottom - r.top) if r.right > 0 and r.bottom > 0 else None
+
+
+def obs_fit(obs: Obs, size: tuple[int, int] | None) -> None:
+    """Aufnahme-Fläche = Fenstergröße von CS2 (gerade Zahlen), Spielbild füllt sie (im Tools-Modus 1280x720)."""
+    w, h = (size[0] // 2 * 2, size[1] // 2 * 2) if size else (OBS_VIDEO["baseWidth"], OBS_VIDEO["baseHeight"])
+    cur = obs.call("GetVideoSettings")
+    if (cur.get("baseWidth"), cur.get("baseHeight"), cur.get("outputWidth"), cur.get("outputHeight")) != (w, h, w, h):
+        obs.call("SetVideoSettings", **dict(OBS_VIDEO, baseWidth=w, baseHeight=h, outputWidth=w, outputHeight=h))
+    scene = obs.call("GetCurrentProgramScene")
+    scene = scene.get("sceneName") or scene.get("currentProgramSceneName")
+    item = obs.call("GetSceneItemId", sceneName=scene, sourceName="CS2")["sceneItemId"]
+    obs.call("SetSceneItemTransform", sceneName=scene, sceneItemId=item, sceneItemTransform={
+        "positionX": 0, "positionY": 0, "alignment": 5, "boundsType": "OBS_BOUNDS_SCALE_INNER",
+        "boundsWidth": w, "boundsHeight": h, "boundsAlignment": 0})
+
+
+def obs_recording(obs: Obs, timeout: float = 3, active: bool = True) -> bool:
+    """Wartet, bis die Aufnahme läuft (bzw. mit active=False: beendet ist). Start/StopRecord antworten auch dann
+    mit Erfolg, wenn OBS danach scheitert -> Status abfragen."""
+    end = time.time() + timeout
+    while True:
+        if bool(obs.call("GetRecordStatus").get("outputActive")) == active:
+            return True
+        if time.time() > end:
+            return False
+        time.sleep(0.2)
+
+
+def obs_restore(obs: Obs, prev: dict) -> None:
+    try:
+        if prev.get("coll") and prev["coll"] != OBS_NAME:
+            obs_switch(obs, "coll", prev["coll"])
+        if prev.get("profile") and prev["profile"] != OBS_NAME:
+            obs_switch(obs, "profile", prev["profile"])
+    except ClipError:
+        pass
+
+
+def vcon_chunk(typ: bytes, body: bytes, version: int = 0x00D4) -> bytes:
+    """VConsole-Paket: 4 Byte Typ, 2 Byte Version, 4 Byte Gesamtlänge (mit Kopf), 2 Byte Handle, big-endian.
+    (Geprüft 01.12.2026: das CVRB-Paket mit allen Konsolenvariablen ist ~750 KB groß, passt also nicht in 2 Byte.)"""
+    return typ + struct.pack(">HIH", version, 12 + len(body), 0) + body
+
+
+def vcon_text(typ: str, body: bytes) -> str | None:
+    """Text eines PRNT-Pakets: Kanal (4 Byte) + 24 Byte Kopf, danach nullterminierter Text."""
+    if typ != "PRNT" or len(body) < 28:
+        return None
+    return body[28:].split(b"\0", 1)[0].decode("utf-8", "replace")
+
+
+class Netcon:
+    """Konsole von CS2 über VConsole (Port 29000, nur im Tools-Modus -tools; die alte Netcon-Option -netconport
+    öffnet in CS2 keinen Port mehr). Befehle als CMND-Pakete senden, Ausgabe aus PRNT-Paketen mitlesen."""
+
+    def __init__(self, port: int | None = None, timeout: float = 5, log: Path | None = None):
+        self.sock = socket.create_connection(("127.0.0.1", port or NETCON_PORT), timeout=timeout)
+        self.sock.settimeout(None)
+        self.lines: list[str] = []
+        self.cond = threading.Condition()
+        self.log = log.open("a", encoding="utf-8") if log else None
+        threading.Thread(target=self._reader, daemon=True).start()
+
+    def _reader(self) -> None:
+        buf = b""
+        while True:
+            try:
+                chunk = self.sock.recv(65536)
+            except OSError:
+                chunk = b""
+            if not chunk:
+                with self.cond:
+                    self.lines.append("\0closed")
+                    self.cond.notify_all()
+                return
+            buf += chunk
+            texts = []
+            while len(buf) >= 12:
+                n = struct.unpack(">I", buf[6:10])[0]
+                if n < 12:        # kaputtes Paket: Rest verwerfen statt hängen zu bleiben
+                    buf = b""
+                    break
+                if len(buf) < n:
+                    break
+                t = vcon_text(buf[:4].decode("latin-1"), buf[12:n])
+                buf = buf[n:]
+                if t is not None:
+                    texts += t.splitlines() or [""]
+            if not texts:
+                continue
+            with self.cond:
+                for s in texts:
+                    self.lines.append(s)
+                    if self.log:
+                        self.log.write(f"{time.time():.2f} {s}\n")
+                if self.log:
+                    self.log.flush()
+                self.cond.notify_all()
+
+    def send(self, cmd: str) -> None:
+        if self.log:
+            self.log.write(f"{time.time():.2f} >>> {cmd}\n")
+        self.sock.sendall(vcon_chunk(b"CMND", cmd.encode("utf-8")[:65000] + b"\0"))
+
+    def mark(self) -> int:
+        with self.cond:
+            return len(self.lines)
+
+    def wait_for(self, pattern: str, start: int, timeout: float) -> str | None:
+        """Wartet auf eine Ausgabezeile (Regex) ab Zeile start."""
+        rx, end = re.compile(pattern), time.time() + timeout
+        with self.cond:
+            i = start
+            while True:
+                while i < len(self.lines):
+                    if self.lines[i] == "\0closed":
+                        raise ClipError("CS2 wurde beendet.")
+                    if rx.search(self.lines[i]):
+                        return self.lines[i]
+                    i += 1
+                left = end - time.time()
+                if left <= 0:
+                    return None
+                self.cond.wait(left)
+
+    def ping(self, timeout: float = 5) -> bool:
+        tag = f"cs2tracker_{secrets.token_hex(4)}"
+        m = self.mark()
+        self.send(f"echo {tag}")
+        return self.wait_for(re.escape(tag), m, timeout) is not None
+
+    def close(self) -> None:
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+        if self.log:
+            self.log.close()
+
+
+def steam_exe() -> str | None:
+    if sys.platform == "win32":
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam") as k:
+                p = winreg.QueryValueEx(k, "SteamExe")[0]
+                return p if p and Path(p).exists() else None
+        except OSError:
+            return None
+    return shutil.which("steam")
+
+
+def cs2_tools_installed() -> bool:
+    """Workshop Tools (kostenloses Steam-DLC) vorhanden? Ohne sie beendet sich CS2 im Tools-Modus gleich wieder."""
+    for replays in find_cs2_replay_folders():
+        b = replays.parent.parent / "bin" / ("win64" if sys.platform == "win32" else "linuxsteamrt64") / "tools"
+        if any((b / n).exists() for n in ("hammer.dll", "libhammer.so")):   # geprüft 01.12.2026: tools/hammer.dll
+            return True
+    return False
+
+
+def cs2_netcon(log: Path | None = None) -> tuple[Netcon, bool]:
+    """Verbindung zur Konsole von CS2; startet CS2 über Steam im Tools-Modus, falls es nicht läuft.
+    Gibt (Verbindung, selbst gestartet) zurück."""
+    try:
+        return Netcon(log=log), False
+    except OSError:
+        pass
+    if cs2_running():
+        raise ClipError("CS2 läuft gerade normal: bitte schließen, für Clips startet der Tracker es im Tools-Modus.")
+    if not cs2_tools_installed():
+        raise ClipError("Für Clips braucht CS2 die kostenlosen „Counter-Strike 2 Workshop Tools“ "
+                        "(Steam: Bibliothek → Counter-Strike 2 → DLC).")
+    steam = steam_exe()
+    if not steam:
+        raise ClipError("Steam wurde nicht gefunden.")
+    subprocess.Popen([steam, "-applaunch", "730", "-tools", "-novid"],
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    end = time.time() + CS2_START_S
+    while time.time() < end:
+        time.sleep(2)
+        try:
+            nc = Netcon(log=log)
+        except OSError:
+            continue
+        while time.time() < end:   # Port ist früh offen, Befehle laufen aber erst, wenn die Konsole bereit ist
+            if nc.ping(5):
+                return nc, True
+        nc.close()
+    raise ClipError(f"CS2 hat sich nach {CS2_START_S} s nicht gemeldet.")
+
+
+CLIP_SETTLE_S = 4          # so viel früher hinspringen: Zeit für Sprung, Kamera-Suche und Bildaufbau vor dem Start-Tick
+CLIP_TAIL_S = 2            # Runden-Clip: so lange nach dem Rundenende weiter
+DEMO_LOAD_S = 150          # so lange darf das Laden einer Demo dauern
+# Demo fertig geladen (echte Ausgabe, geprüft 01.12.2026). Nicht „playing demo from“ (kommt sofort) oder
+# „SIGNONSTATE_FULL“ (gehört zum Verlassen des Hauptmenüs).
+DEMO_READY = r"ChangeGameUIState: \w*LOADINGSCREEN -> \w*INGAME"
+DEMO_SKIPPED = r"Demo Skipping finished at tick"
+# Geprüft 01.12.2026 im Tools-Modus: cl_draw_only_deathnotices = nur Killfeed, demoui blendet die Demo-Steuerleiste
+# aus (schaltet um, nach dem Laden ist sie sichtbar), spec_mode 2 = Egoperspektive (4 = freie Kamera).
+# Nach jedem Sprung wählt CS2 selbst einen Spieler. spec_player (Name, mit/ohne Anführungszeichen, oder Nummer)
+# wirkte nur manchmal und nach bis zu 11 s, spec_lock_to_accountid gar nicht. Zuverlässig: spec_next, bis die
+# Konsole „TrueView prediction for player slot N (<Name, HTML-maskiert>)“ mit dem eigenen Namen meldet (~0,3 s).
+CLIP_SETUP = ["demo_timescale 1", "cl_draw_only_deathnotices 1", "demoui"]
+CLIP_TARGET = r"TrueView prediction for player slot \d+ \((.*)\)"
+CLIP_SPEC_TRIES = 12           # mehr als Spieler im Match: einmal komplett durchschalten
+CLIP_CLEANUP = ["cl_draw_only_deathnotices 0", "disconnect"]
+
+
+def clip_sleep(seconds: float) -> None:
+    """Warten und CS2 dabei im Vordergrund halten (ohne Fokus zeichnet es im Tools-Modus nicht)."""
+    end = time.time() + seconds
+    while (left := end - time.time()) > 0:
+        time.sleep(min(0.5, left))
+        if left > 0.5:
+            clip_window()
+
+
+clip_wait = clip_sleep    # austauschbar für Tests (Clips dauern sonst so lange wie im Spiel)
+clip_window = cs2_window  # dito: CS2 in den Vordergrund, Fenstergröße
+
+
+def load_replay(rel: str) -> dict | None:
+    """Replay-Datei (JSONP) als Dict, z. B. für die Runden-Grenzen eines Clips."""
+    try:
+        txt = (REPLAY_DIR.parent / rel).read_text(encoding="utf-8")
+        return json.loads(txt[txt.index("=", txt.index("]")) + 1:].rstrip().rstrip(";").replace("<\\/", "</"))
+    except (OSError, ValueError):
+        return None
+
+
+def clip_segments(m: dict, kind) -> list[tuple[int, int]]:
+    """Abschnitte (Start-, End-Tick) eines Clips: eine Runde (kind = Index) oder alle Highlights ("reel")."""
+    if kind == "reel":
+        hs = sorted((h for h in m.get("highlights") or [] if h.get("t0") and h.get("t1")), key=lambda h: h["t0"])
+        return [(h["t0"], h["t1"]) for h in hs]
+    rp = load_replay(m.get("replay") or "")
+    rounds = (rp or {}).get("rounds") or []
+    if not 0 <= int(kind) < len(rounds):
+        return []
+    R = rounds[int(kind)]
+    return [(R["s"], R["e"] + CLIP_TAIL_S * TICKRATE)]
+
+
+def clip_camera(nc: Netcon, name: str, since: int) -> bool:
+    """Ego-Sicht auf den eigenen Spieler: spec_next, bis CS2 den Namen als Kamera-Ziel meldet. since = Zeile vor
+    demo_resume: zuerst die eigene Wahl von CS2 abwarten, sonst vergleicht man jeweils eine Antwort zu früh."""
+    import html
+    want = {html.escape(name, quote=False), html.escape(name), name}
+
+    def last(mk: int) -> str | None:     # zuletzt gemeldetes Kamera-Ziel ab Zeile mk
+        with nc.cond:
+            lines = nc.lines[mk:]
+        for ln in reversed(lines):
+            m = re.search(CLIP_TARGET, ln)
+            if m:
+                return m.group(1)
+        return None
+
+    nc.wait_for(CLIP_TARGET, since, 3)
+    nc.send("spec_mode 2")
+    if last(since) in want:
+        return True
+    for _ in range(CLIP_SPEC_TRIES):
+        mk = nc.mark()
+        nc.send("spec_next")
+        nc.wait_for(CLIP_TARGET, mk, 1.5)
+        time.sleep(0.15)                  # späte Meldungen mitnehmen, zählt die letzte
+        if last(mk) in want:
+            return True
+    return False
+
+
+def clip_record(nc: Netcon, obs: Obs, m: dict, kind, me: str, say=print) -> Path:
+    """Spielt die Demo in CS2 ab und nimmt die Abschnitte mit OBS als ein Video auf (Pause zwischen den Abschnitten)."""
+    segs = clip_segments(m, kind)
+    if not segs:
+        raise ClipError("Keine Highlights in diesem Match." if kind == "reel" else "Runde nicht im Replay.")
+    if not m.get("playdemo"):
+        raise ClipError("Die Demo ist gepackt (.gz/.bz2) oder fehlt, CS2 kann sie nicht abspielen.")
+    rid = Path(m.get("replay") or "").stem
+    if not rid:
+        raise ClipError("Für dieses Match gibt es kein Replay.")
+    name = str(m.get("player_name") or "").replace('"', "")
+    if not name:
+        raise ClipError("Dein Spielername fehlt in den Daten (Kamera kann dir nicht folgen).")
+    say(f"lade Demo ({m['map']}) …")
+    # CS2 liefert gepufferte ältere Ausgabe oft erst nach dem nächsten Befehl -> erst per Echo abgleichen
+    if not nc.ping(15):
+        raise ClipError("CS2 antwortet nicht auf der Konsole.")
+    mark = nc.mark()
+    nc.send(m["playdemo"])
+    if nc.wait_for(DEMO_READY, mark, DEMO_LOAD_S) is None:
+        raise ClipError(f"CS2 hat die Demo nach {DEMO_LOAD_S} s nicht geladen.")
+    clip_wait(3)
+    for c in CLIP_SETUP:
+        nc.send(c)
+    obs_fit(obs, clip_window())
+    started = False
+    lead = int(CLIP_SETTLE_S * TICKRATE)
+    try:
+        for i, (a, b) in enumerate(segs):
+            say(f"Abschnitt {i + 1}/{len(segs)} …")
+            nc.send("demo_pause")
+            mk = nc.mark()
+            # etwas früher hinspringen: die Kamera lässt sich erst bei laufender Demo setzen und braucht einen Moment
+            nc.send(f"demo_gototick {max(0, int(a) - lead)}")
+            nc.wait_for(DEMO_SKIPPED, mk, 30)     # Sprung dauert je nach Abstand bis zu einigen Sekunden
+            since = nc.mark()
+            nc.send("demo_resume")
+            resumed = time.time()
+            clip_window()                         # Fokus zurück, falls er inzwischen woanders liegt
+            if not clip_camera(nc, name, since):
+                raise ClipError(f"Die Kamera findet dich ({name}) in der Demo nicht.")
+            # bis zum Start-Tick weiterlaufen lassen (der Sprung lag CLIP_SETTLE_S davor)
+            clip_wait(max(0.0, CLIP_SETTLE_S - (time.time() - resumed)))
+            obs.call("ResumeRecord" if started else "StartRecord")
+            if not started and not obs_recording(obs):
+                raise ClipError("OBS konnte die Aufnahme nicht starten (Encoder? In OBS ist ein Fehlerdialog offen).")
+            started = True
+            clip_wait(max(1.0, (b - a) / TICKRATE))
+            if i < len(segs) - 1:
+                # Nach dem letzten Abschnitt nicht pausieren: StopRecord auf eine pausierte Aufnahme hebt in OBS nur
+                # die Pause auf, die Ausgabe hängt danach (geprüft 01.12.2026, OBS 33.0.3).
+                obs.call("PauseRecord")
+        out = Path(obs.call("StopRecord").get("outputPath") or "")
+        started = False
+        if not obs_recording(obs, 15, active=False):
+            raise ClipError("OBS beendet die Aufnahme nicht (Ausgabe hängt, OBS bitte neu starten).")
+    finally:
+        if started:      # abgebrochen: erst fortsetzen (Stopp im Pausenzustand lässt OBS hängen), dann verwerfen
+            try:
+                if obs.call("GetRecordStatus").get("outputPaused"):
+                    obs.call("ResumeRecord")
+                bad = Path(obs.call("StopRecord").get("outputPath") or "")
+                obs_recording(obs, 15, active=False)
+                for _ in range(20):
+                    try:
+                        bad.unlink(missing_ok=True)
+                        break
+                    except PermissionError:
+                        clip_wait(0.5)
+            except (ClipError, OSError):
+                pass
+        nc.send("demo_pause")
+        for c in CLIP_CLEANUP:
+            nc.send(c)
+    last = -1
+    for _ in range(30):            # OBS schreibt die MP4 nach dem Stopp noch zu Ende
+        try:
+            size = out.stat().st_size
+        except OSError:
+            size = -1
+        if size > 0 and size == last:
+            break
+        last = size
+        clip_wait(0.5)
+    if last <= 0:
+        raise ClipError(f"OBS hat keine Datei geschrieben ({out}).")
+    target = clip_path(rid, kind)
+    for i in range(40):            # OBS (erweiterter Modus) gibt die Datei erst kurz nach dem Stopp frei
+        try:
+            os.replace(out, target)
+            return target
+        except PermissionError:
+            if i == 39:
+                raise ClipError(f"OBS gibt die Aufnahme nicht frei ({out.name}).") from None
+            clip_wait(0.5)
+    return target
+
+
+class ClipSession:
+    """Hält OBS und CS2 über mehrere Clips offen; was der Tracker selbst gestartet hat, schließt er am Ende wieder."""
+
+    def __init__(self, log: Path | None = None):
+        self.obs = self.nc = self.prev = None
+        self.obs_proc = None
+        self.cs2_started = False
+        self.log = log
+        self.focus = None           # Fenster, das vorher den Fokus hatte (bekommt ihn am Ende zurück)
+
+    def open(self, say=print) -> None:
+        if self.focus is None:
+            self.focus = foreground_get() or 0
+        if not self.obs:
+            say("verbinde mit OBS …")
+            self.obs, self.obs_proc = obs_connect()
+            self.prev = obs_prepare(self.obs)
+        if not self.nc:
+            say("starte CS2 im Tools-Modus …" if not cs2_running() else "verbinde mit CS2 …")
+            self.nc, self.cs2_started = cs2_netcon(self.log)
+
+    def close(self) -> None:
+        if self.nc:
+            if self.cs2_started:
+                self.nc.send("quit")
+                time.sleep(1)       # sofort geschlossene Verbindung: CS2 verwirft den Befehl manchmal
+            self.nc.close()
+        if self.obs:
+            obs_restore(self.obs, self.prev or {})
+            self.obs.close()
+        obs_close(self.obs_proc)
+        self.obs = self.nc = self.obs_proc = None
+        if self.focus:
+            foreground_set(self.focus)
+        self.focus = None
+
+
 # --------------------------------------------------------------------------- Live-Ansicht (--serve)
-LIVE_PORT = 8730             # Standard, falls in config.json kein live_port steht
+LIVE_PORT = 8730           # Standard, falls in config.json kein live_port steht
 LIVE_PORTS = 10              # ist der Port belegt, werden so viele weitere probiert
 LIVE_SCAN_S = 10             # so oft wird nach neuen Demos geschaut
 LIVE_SETTLE_S = 5            # so lange muss eine Demo unverändert sein (Download im Spiel schreibt sonst noch)
@@ -3568,12 +4367,15 @@ class Live:
         self.cs2: bool | None = None
         self.coach_jobs: queue.Queue = queue.Queue()   # (Datei, von Hand angefordert)
         self.coach_wait: list[str] = []                # automatische Berichte, die auf das Schließen von CS2 warten
+        self.clip_jobs: queue.Queue = queue.Queue()    # (Datei, Runde 0-basiert oder "reel")
+        self.clip_pending: set[tuple] = set()           # angefordert oder in Arbeit (doppelte Klicks ignorieren)
+        self.clip_session = ClipSession                 # austauschbar für Tests
         self.build_lock = threading.Lock()             # dashboard.html schreiben zwei Threads
         self.title = ""                  # Fenstertitel (nur serve()), zeigt zusätzlich, was gerade läuft
         self.color = False               # farbige Konsolenausgabe
         self.status = {"app": "cs2-tracker", "busy": "", "msg": "", "checked": "", "cs2": False,
                        "auto_download": bool(cfg.get("auto_download")), "version": 0,
-                       "coach_model": str(cfg.get("coach_model") or ""), "coach": ""}
+                       "coach_model": str(cfg.get("coach_model") or ""), "coach": "", "clip": ""}
 
     # --- Push an die Browser
     def subscribe(self) -> queue.Queue:
@@ -3596,8 +4398,8 @@ class Live:
         with self.lock:
             self.status.update(kw)
             snap = dict(self.status)
-        if self.title and ("busy" in kw or "coach" in kw):
-            doing = snap["busy"] or ("KI-Coach schreibt …" if snap["coach"] else "")
+        if self.title and ("busy" in kw or "coach" in kw or "clip" in kw):
+            doing = snap["busy"] or ("KI-Coach schreibt …" if snap["coach"] else "") or snap.get("clip", "")
             console_title(f"{self.title} · {doing}" if doing else self.title)
         self.publish("status", snap)
 
@@ -3639,6 +4441,8 @@ class Live:
                     job = self.jobs.get(timeout=LIVE_SCAN_S)
                 except queue.Empty:
                     job = None
+                if self.stop.is_set():   # während des Wartens beendet: nicht noch einmal Ordner durchsuchen
+                    break
                 try:
                     self.tick(con, job)
                 except Exception as e:   # der Server läuft weiter, egal was schiefgeht
@@ -3767,6 +4571,67 @@ class Live:
         finally:
             self.set_status(coach="")
 
+    # --- Clips (eigener Thread: CS2 und OBS bleiben offen, solange Aufträge warten)
+    def clip_request(self, file: str, kind) -> bool:
+        key = (file, kind)
+        with self.lock:
+            if key in self.clip_pending:
+                return False
+            self.clip_pending.add(key)
+        self.clip_jobs.put(key)
+        self.publish("clip", {"file": file, "kind": kind, "state": "queued"})
+        return True
+
+    def clip_run(self) -> None:
+        con = db()
+        try:
+            while not self.stop.is_set():
+                try:
+                    job = self.clip_jobs.get(timeout=1)
+                except queue.Empty:
+                    continue
+                session = self.clip_session()
+                try:
+                    while job:
+                        self.clip_task(con, session, *job)
+                        try:
+                            job = self.clip_jobs.get_nowait()
+                        except queue.Empty:
+                            job = None
+                finally:
+                    session.close()
+                    self.set_status(clip="")
+        finally:
+            con.close()
+
+    def clip_task(self, con, session, file: str, kind) -> None:
+        what = "alle Highlights" if kind == "reel" else f"Runde {int(kind) + 1}"
+        say = lambda s: self.set_status(clip=f"Clip {what}: {s}")
+        self.publish("clip", {"file": file, "kind": kind, "state": "running"})
+        t0 = time.time()
+        try:
+            row = con.execute("SELECT data FROM matches WHERE file=? AND steamid=?", (file, self.me)).fetchone()
+            if not row:
+                raise ClipError("Match nicht gefunden.")
+            m = json.loads(row[0])
+            session.open(say)
+            out = clip_record(session.nc, session.obs, m, kind, self.me, say)
+            self.refresh(con)
+        except Exception as e:
+            msg = str(e) if isinstance(e, ClipError) else f"Fehler: {e}"
+            if os.environ.get("CS2_DEBUG") and not isinstance(e, ClipError):
+                traceback.print_exc()
+            self.log(f"Clip ({what}): {msg}")
+            self.publish("clip", {"file": file, "kind": kind, "state": "error", "msg": msg})
+            if isinstance(e, (ClipError, OSError)):   # Verbindung kaputt -> beim nächsten Auftrag neu aufbauen
+                session.close()
+        else:
+            self.log(f"Clip ({what}) fertig: {out.name} ({out.stat().st_size // 1_000_000} MB, {time.time() - t0:.0f} s).")
+            self.publish("clip", {"file": file, "kind": kind, "state": "done"})
+        finally:
+            with self.lock:
+                self.clip_pending.discard((file, kind))
+
     def goals_changed(self) -> None:
         """Ziel angelegt/gelöscht (aus einem HTTP-Thread): Daten neu und an alle Browser."""
         con = db()
@@ -3825,7 +4690,49 @@ class LiveHandler(BaseHTTPRequestHandler):
             f = (REPLAY_DIR if m.group(1) == "replays" else RADAR_DIR) / m.group(2)
             if f.is_file():
                 return self._send(200, f.read_bytes(), LIVE_TYPES[m.group(3)])
+        if path.startswith("/clips/") and CLIP_FILE.fullmatch(path[7:]):
+            return self._video(CLIP_DIR / path[7:])
         self._send(404, b"Nicht gefunden")
+
+    def _video(self, f: Path) -> None:
+        """Clip mit Range-Anfragen (zum Spulen im Video-Player), in Stücken statt komplett in den Speicher."""
+        try:
+            size = f.stat().st_size
+        except OSError:
+            return self._send(404, b"Nicht gefunden")
+        start, end, code = 0, size - 1, 200
+        rng = re.fullmatch(r"bytes=(\d*)-(\d*)", (self.headers.get("Range") or "").strip())
+        if rng and (rng.group(1) or rng.group(2)):
+            if rng.group(1):
+                start = int(rng.group(1))
+                end = min(int(rng.group(2)), size - 1) if rng.group(2) else size - 1
+            else:
+                start = max(0, size - int(rng.group(2)))
+            if start > end or start >= size:
+                return self._send(416, b"", extra={"Content-Range": f"bytes */{size}"})
+            code = 206
+        self.send_response(code)
+        self.send_header("Content-Type", "video/mp4")
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Length", str(end - start + 1))
+        if code == 206:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        if self.command == "HEAD":
+            return
+        try:
+            with f.open("rb") as fh:
+                fh.seek(start)
+                left = end - start + 1
+                while left > 0:
+                    chunk = fh.read(min(left, 1 << 20))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    left -= len(chunk)
+        except OSError:      # Browser bricht beim Spulen Anfragen ab
+            pass
 
     do_HEAD = do_GET
 
@@ -3870,6 +4777,12 @@ class LiveHandler(BaseHTTPRequestHandler):
                 return self._json({"ok": False}, 400)
             self.live.coach_jobs.put((file, True))
             return self._json({"ok": True})
+        if path == "/api/clip":
+            file, kind = body.get("file"), body.get("kind")
+            if not isinstance(file, str) or not 0 < len(file) <= 300 or not (
+                    kind == "reel" or (isinstance(kind, int) and not isinstance(kind, bool) and 0 <= kind < 100)):
+                return self._json({"ok": False}, 400)
+            return self._json({"ok": True, "queued": self.live.clip_request(file, kind)})
         if path == "/api/config":
             if isinstance(body.get("auto_download"), bool):
                 cfg = self.live.cfg
@@ -3938,6 +4851,7 @@ def start_live(con, cfg: dict, me: str, port: int | None = None) -> tuple[LiveSe
             continue
         threading.Thread(target=live.run, name="live-worker", daemon=True).start()
         threading.Thread(target=live.coach_run, name="live-coach", daemon=True).start()
+        threading.Thread(target=live.clip_run, name="live-clip", daemon=True).start()
         return srv, live, srv.server_address[1]
     raise OSError(f"Kein freier Port zwischen {base} und {base + LIVE_PORTS - 1}")
 

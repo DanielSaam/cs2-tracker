@@ -225,6 +225,19 @@
   .hpbar{height:6px;background:#2a2f3a;border-radius:3px;overflow:hidden}
   .hpbar i{display:block;height:100%}
   .rp-kill{font-size:12px;margin:4px 0}
+  .rd{position:relative}
+  /* Clip pro Runde: kleiner Knopf oben rechts, sichtbar bei Maus-Hover oder wenn es den Clip schon gibt */
+  .rclip{position:absolute;top:-7px;right:-7px;width:19px;height:19px;border-radius:50%;border:1px solid var(--line);
+    background:var(--panel2);color:var(--muted);font-size:10px;line-height:17px;padding:0;cursor:pointer;opacity:0;z-index:2}
+  .rd:hover .rclip,.rclip.has,.rclip.busy{opacity:1}
+  .rclip.has{background:var(--accent);color:#1a1204;border-color:var(--accent)}
+  .rclip.busy{animation:pulse 1.2s infinite;color:var(--accent);border-color:var(--accent)}
+  @keyframes pulse{50%{opacity:.35}}
+  .btn.ghost{background:var(--panel2);color:var(--text);border:1px solid var(--line)}
+  .clipbox{position:fixed;inset:0;background:rgba(0,0,0,.82);display:flex;align-items:center;justify-content:center;z-index:60;padding:24px}
+  .clipbox .in{background:var(--panel);border:1px solid var(--line);border-top:3px solid var(--accent);border-radius:4px;padding:14px;width:min(1280px,100%);display:grid;gap:10px}
+  .clipbox .hd{display:flex;gap:8px;align-items:center} .clipbox .hd b{flex:1;font-family:var(--hud);letter-spacing:.04em}
+  .clipbox video{width:100%;max-height:78vh;background:#000;border-radius:3px}
   .rd.click{cursor:pointer}
   .rd.click:hover{outline:1px solid var(--accent)}
   /* CS Rating: schräges Abzeichen in der Farbe der Rating-Stufe (--c), letzte drei Ziffern kleiner */
@@ -1599,7 +1612,7 @@ function openMatch(file) {
         style="--sc:var(--${r.s === "T" ? "t" : r.s === "CT" ? "ct" : "muted"})${h ? ";--k:" + hk[1] : ""}" title="${esc(tip)}">
         <div class="no">${i + 1}${r.b === "pistol" ? " P" : ""}</div><div class="kk">${r.k || "·"}</div><div>${r.d ? "✝" : "♥"}</div>
         <div class="ri">${icons}</div>
-        ${r.c ? `<span class="tag">${r.c}</span>` : r.e ? `<span class="tag">${r.e > 0 ? "OK" : "OT"}</span>` : ""}</div>`;
+        ${r.c ? `<span class="tag">${r.c}</span>` : r.e ? `<span class="tag">${r.e > 0 ? "OK" : "OT"}</span>` : ""}${clipBtn(m, i)}</div>`;
     }).join("");
     const legend = `<div class="rlegend"><span><b style="color:var(--t)">T</b> / <b style="color:var(--ct)">CT</b> = deine Seite (Farbe oben)</span>
       <span><span style="color:#ff6b5a">${ico("bomb")}</span>explodiert</span><span><span style="color:#6f9be0">${ico("defuse")}</span>entschärft</span>
@@ -1609,7 +1622,7 @@ function openMatch(file) {
       ${list.map(p => `<tr class="${p.id === DATA.steamid ? "me" : ""}"><td>${esc(p.name)}</td><td>${p.k}</td><td>${p.d}</td><td>${p.a}</td>
         <td>${fmt(p.adr, 0)}</td><td>${pct(p.k ? p.hs / p.k : NaN)}</td><td>${fmt(p.rating)}</td><td>${rankCell(p.cs)}</td></tr>`).join("")}</tbody></table></div>`;
     body = `<div class="card"><h2>Runden <span class="sub">Zahl = deine Kills · ♥ überlebt · ✝ gestorben · OK/OT = Opening-Kill/-Tod${m.replay ? " · Klick auf eine Runde startet das Replay" : ""}</span>
-        ${m.replay ? `<button class="btn" id="rpOpen">▶ 2D-Replay</button>` : ""}</h2><div class="strip">${strip}</div>${legend}</div>
+        ${m.replay ? `<button class="btn" id="rpOpen">▶ 2D-Replay</button>` : ""}${m.highlights && m.highlights.length ? clipBtn(m, "reel") : ""}</h2><div class="strip">${strip}</div>${legend}</div>
       ${m.highlights && m.highlights.length ? `<div class="card"><h2>Highlights in diesem Match</h2>${m.highlights.map(h => hlRow(m, h, false)).join("")}</div>` : ""}
       <div class="card split">${sbTable("Dein Team", m.scoreboard.filter(p => p.mate))}${sbTable("Gegner", m.scoreboard.filter(p => !p.mate))}</div>`;
   }
@@ -1624,6 +1637,87 @@ function openMatch(file) {
     $("#rpOpen").onclick = () => openReplay(m, 0);
     box.querySelectorAll(".rd.click").forEach(el => el.onclick = () => openReplay(m, +el.dataset.r));
   }
+  bindClips(m);
+}
+
+// ---- Clips: echte Spielszenen, von CS2 abgespielt und mit OBS aufgenommen (nur in der Live-Ansicht aufnehmbar)
+const clipBusy = {};   // "Datei|Art" -> "queued" | "running"
+const clipKey = (file, kind) => `${file}|${kind}`;
+const clipSrc = (m, kind) => (m.clips || {})[kind === "reel" ? "reel" : "r" + kind];
+const clipName = kind => kind === "reel" ? "Alle Highlights" : `Runde ${kind + 1}`;
+
+function clipBtn(m, kind) {
+  const src = clipSrc(m, kind), st = clipBusy[clipKey(m.file, kind)];
+  if (!src && !(LIVE && m.playdemo && m.replay)) return "";
+  const busy = st === "queued" || st === "running";
+  const title = busy ? (st === "running" ? "Wird gerade aufgenommen …" : "Wartet auf die Aufnahme …")
+    : src ? `Clip ansehen: ${clipName(kind)}` : `Clip aufnehmen: ${clipName(kind)} (CS2 spielt die Demo im Vordergrund ab, OBS nimmt auf)`;
+  if (kind === "reel")
+    return `<button class="btn ghost" data-clip="reel" ${busy ? "disabled" : ""} title="${esc(title)}" style="margin-left:6px">🎬 ${
+      busy ? (st === "running" ? "Nimmt auf …" : "Wartet …") : src ? "Alle Highlights" : "Alle Highlights aufnehmen"}</button>`;
+  return `<button class="rclip ${src ? "has" : ""} ${busy ? "busy" : ""}" data-clip="${kind}" title="${esc(title)}">🎬</button>`;
+}
+
+function bindClips(m) {
+  document.querySelectorAll("#overlay [data-clip]").forEach(b => b.onclick = e => {
+    e.stopPropagation();
+    const kind = b.dataset.clip === "reel" ? "reel" : +b.dataset.clip;
+    const st = clipBusy[clipKey(m.file, kind)];
+    if (st === "queued" || st === "running") return;
+    if (clipSrc(m, kind)) openClip(m, kind);
+    else clipRequest(m, kind);
+  });
+}
+
+function clipRequest(m, kind) {
+  clipBusy[clipKey(m.file, kind)] = "queued";
+  refreshClipButtons();
+  livePost("api/clip", { file: m.file, kind });
+  toast(`${clipName(kind)}: Aufnahme angefordert. CS2 startet im Tools-Modus und braucht während der Aufnahme den Vordergrund, bitte so lange nicht am PC arbeiten.`, 9000);
+}
+
+function refreshClipButtons() {
+  const m = openFile && DATA.matches.find(x => x.file === openFile);
+  if (!m) return;
+  document.querySelectorAll("#overlay [data-clip]").forEach(b => {
+    const kind = b.dataset.clip === "reel" ? "reel" : +b.dataset.clip;
+    const t = document.createElement("template");
+    t.innerHTML = clipBtn(m, kind);
+    if (t.content.firstChild) b.replaceWith(t.content.firstChild);
+  });
+  bindClips(m);
+}
+
+function clipEvent(d) {
+  const k = clipKey(d.file, d.kind);
+  if (d.state === "queued" || d.state === "running") clipBusy[k] = d.state;
+  else delete clipBusy[k];
+  if (d.state === "error") toast(`Clip (${clipName(d.kind)}): ${d.msg}`, 8000);
+  if (d.state === "done") toast(`Clip fertig: ${clipName(d.kind)}`);
+  refreshClipButtons();
+}
+
+function openClip(m, kind) {
+  closeClip();
+  const box = document.createElement("div");
+  box.className = "clipbox"; box.id = "clipBox";
+  box.innerHTML = `<div class="in"><div class="hd"><b>${mapName(m.map)} · ${showDate(m)} · ${clipName(kind)}</b>
+      ${LIVE && m.playdemo ? `<button class="mini" id="clipAgain" title="Clip neu aufnehmen">Neu aufnehmen</button>` : ""}
+      <button class="close" id="clipClose">Schließen ✕</button></div>
+    <video controls autoplay preload="auto" src="${esc(clipSrc(m, kind))}"></video>
+    <div class="sub">Aufgenommen in CS2 aus deiner Sicht${kind === "reel" ? ", alle Highlights des Matches hintereinander" : ""} · Datei: ${esc(clipSrc(m, kind))}</div></div>`;
+  document.body.appendChild(box);
+  box.onclick = e => { if (e.target === box) closeClip(); };
+  $("#clipClose").onclick = closeClip;
+  if ($("#clipAgain")) $("#clipAgain").onclick = () => { closeClip(); clipRequest(m, kind); };
+  clipKeys = e => { if (e.key === "Escape") { e.stopPropagation(); closeClip(); } };
+  document.addEventListener("keydown", clipKeys, true);
+}
+let clipKeys = null;
+function closeClip() {
+  const b = $("#clipBox");
+  if (b) { const v = b.querySelector("video"); if (v) v.pause(); b.remove(); }
+  if (clipKeys) { document.removeEventListener("keydown", clipKeys, true); clipKeys = null; }
 }
 function closeMatch() { stopReplay(); openFile = null; $("#overlay").classList.remove("open"); window.onresize = () => render(); }
 
@@ -3412,6 +3506,7 @@ async function liveLoad(news) {
       for (const k in sprayRefCache) delete sprayRefCache[k];   // hängt an allen Matches
       window.__replays = {};                                      // Replays können neu ausgewertet sein
       show();
+      refreshClipButtons();   // neue Clips im offenen Match-Fenster anzeigen
       if (!first && news && news.length) {
         const n = news[news.length - 1];
         toast(news.length > 1 ? `${news.length} neue Matches ausgewertet`
@@ -3432,7 +3527,8 @@ function liveBar(s) {
   dot.className = "dot" + (s.off ? " off" : s.busy ? " busy" : "");
   let msg = s.off ? (s.msg || "Verbindung zum Tracker getrennt. Läuft das Konsolenfenster noch?")
     : s.busy || [s.msg, s.checked && `zuletzt geprüft ${s.checked}`].filter(Boolean).join(" · ") || "Live";
-  if (!s.off && !s.busy && s.cs2) msg += " · CS2 läuft, Download nach dem Schließen";
+  if (!s.off && !s.busy && s.cs2 && !s.clip) msg += " · CS2 läuft, Download nach dem Schließen";
+  if (!s.off && s.clip) msg += " · " + s.clip;
   $("#liveMsg").textContent = msg;
   $("#liveMsg").title = msg;
   ["#liveCheck", "#liveBackup", "#liveRebuild"].forEach(id => $(id).disabled = !!(s.off || s.busy));
@@ -3469,6 +3565,7 @@ function liveInit() {
     if (d.version !== liveVersion) liveLoad(d.new);
   });
   es.addEventListener("coach", e => coachEvent(JSON.parse(e.data)));
+  es.addEventListener("clip", e => clipEvent(JSON.parse(e.data)));
   es.onerror = () => liveBar({ off: true });   // EventSource verbindet sich selbst neu
 }
 init();
