@@ -24,10 +24,25 @@ Spieler bekommt man nur die eigenen Daten, nichts über Gegner (`allplayers*` nu
   kennt das Token nicht. Höchstens `GSI_MAX_BYTES` (64 KB, sonst 413), kein JSON-Objekt = 400.
 - `GameState.update()` hält den letzten Stand. Eigene Werte nur, wenn `player.steamid` = `provider.steamid`: tot zeigt
   CS2 den beobachteten Spieler (`spec`), der eigene letzte Stand (`me`) bleibt.
+- **Namen kommen HTML-kodiert** (vom Nutzer im echten Spiel gesehen 01.12.2026: „->danzn<-“ als „-&gt;danzn&lt;-“,
+  die Seite zeigte „-&GT;DANZN&LT;-“). `gsi_name()` dekodiert (`html.unescape`), die Seite kodiert wie überall mit `esc()`.
 - Schaden/Kills/HS gibt CS2 nur für die laufende Runde (`round_totaldmg`, `round_kills`, `round_killhs`). Der Tracker
   zählt pro Runde mit (Maximum), nur in den Runden-Phasen `live`/`over` (zu Beginn der Kaufzeit könnten noch Werte der
   letzten Runde stehen) und nie im Aufwärmen. Rundennummer = `map.round + 1` aus `freezetime`/`live`; in `over` bleibt sie,
   egal wann CS2 den Zähler erhöht. ADR/HS % nur über abgeschlossene, mitbekommene Runden (`adr_n`).
+- Bombentimer: Sobald `round.bomb` = `planted`, merkt sich `GameState` die Empfangszeit (`planted_at`); kommt in
+  `phase_countdowns` die Phase `bomb` mit Restzeit, gilt die (aus dem Spiel statt aus dem Empfang). Snapshot
+  `round.planted` = Sekunden seit dem Legen bezogen auf das Paket; die Seite zählt mit eigener Uhr weiter
+  (`igBombLeft()`, alle 100 ms `igBombTick()`), so muss die Uhr des Handys nicht zum PC passen. `BOMB_TIMER_S` = 40,
+  `DEFUSE_S` (Kit 5 s, ohne 10 s) über `page_consts()` als `CONST.BOMB`. Ohne Countdown von CS2 liegt der Timer um
+  die Verzögerung von `buffer`/`throttle` (bis ~0,6 s) zu hoch.
+- Rundenuhr: Bei jedem Wechsel der Runden-Phase merkt sich `GameState` den Beginn (`phase_at`), aber nur, wenn der
+  Wechsel selbst zu sehen war (beim ersten Paket unbekannt → keine Uhr). Snapshot `round.since` wie `planted`;
+  `round.left` = Restzeit aus `phase_countdowns`, falls CS2 sie für dieselbe Phase schickt (hat Vorrang). Die Kaufzeit
+  misst der Tracker selbst (`freeze_len`, Wechsel Kaufzeit → Runde, nur 3–60 s), sonst `FREEZE_S`; Rundenzeit
+  `ROUND_TIME_S` (beide pro Modus, Standardwerte von Valve, **ungeprüft**), über `page_consts()` als `CONST.ROUND`.
+  Modi ohne Eintrag (Deathmatch, Arms Race) haben keine Uhr. Mit gelegter Bombe ist die Uhr aus (wie im Spiel), dann
+  läuft der Bombentimer. Ein gemeinsamer 100-ms-Takt (`igTick100()`) zählt Uhr und Bombe weiter.
 - Neues Match: andere Map, Aufwärmen nach gezählten Runden oder Rundenzähler springt zurück (`match` zählt hoch).
 - `GET /api/gsi` = `{"state", "age", "setup"}` (`setup` mit Pfaden nur am PC). Jedes Paket geht als SSE-Ereignis `gsi`
   an alle Browser. Konsole: „CS2 sendet Ingame-Daten.“ und „Ingame: Match auf … erkannt.“
@@ -40,7 +55,9 @@ Spieler bekommt man nur die eigenen Daten, nichts über Gegner (`allplayers*` nu
 
 - `TABS`/`TABS_MAIN` enthalten `ingame` nur bei `LIVE`; Handy-Leiste mit 5 Hauptreitern (`--nt`). `/ingame` leitet auf
   `/#ingame`. Kacheln, Formleiste und Karte „Letztes Match“ sind im Reiter ausgeblendet.
-- `igHtml()`: Kopf (Map, Modus, Stand CT/T mit eigener Seite, Runde, Phase/Bombe, Countdown, Rundenverlauf mit Lücke
+- `igHtml()`: Kopf (Map, Modus, Stand CT/T mit eigener Seite, Runde, Phase oder bei gelegter Bombe der Bombentimer
+  oben mittig mit Balken: grün = ohne Kit entschärfbar, gelb = nur mit Kit, rot = zu spät; darüber die Rundenuhr
+  m:ss, in der Kaufzeit grün, ab 10 s rot, Rundenverlauf mit Lücke
   zur Halbzeit), „Du“ (Geld, Ausrüstungswert, HP/Weste/Helm/Kit, Waffen mit Munition, Runde: Kills/Schaden, tot mit
   beobachtetem Spieler), Kaufen (in der Kaufzeit vor „Du“ und hervorgehoben), „Dieses Match“ (K/A/D, ADR, HS %, MVPs,
   Schaden pro Runde), Tipps für die Map. Ohne frische Daten (`GSI_STALE_S` = 30 s, Heartbeat 10 s) Erklärung,
@@ -67,6 +84,17 @@ Spieler bekommt man nur die eigenen Daten, nichts über Gegner (`allplayers*` nu
   de_anubis 2` schickt ein simuliertes Match (Kaufzeit, Bombe, Tod mit Zuschauen, Rundenende). Geprüft 01.12.2026 am
   Desktop und in 375 × 812 (automatischer Wechsel in den Reiter, Kauf-Karte, nach 30 s ohne Pakete „wartet“), ohne
   JS-Fehler; ADR und HS % gegen die gesendeten Werte nachgerechnet.
-- **Ungeprüft mit echtem CS2:** Host-Zeile der Pakete, ob `round_totaldmg` gedeckelt ist, wann `map.round` hochzählt,
-  ob Spieler `phase_countdowns` und `round.bomb` bekommen. Beim ersten echten Match die Pakete mitschreiben und hier
+- Bombentimer geprüft 01.12.2026 mit `gsi_sim.py` (zählt pro Sekunde 1,0 herunter, Farben/Texte der drei Stufen in
+  375 × 812).
+- Vom Nutzer im echten Spiel geprüft (01.12.2026): Empfang und Anzeige funktionieren, `round.bomb` kommt auch als
+  Spieler (Foto: „Bombe entschärft“ am Rundenende). Auf demselben Foto fehlte „noch … s“: Spieler bekommen
+  `phase_countdowns` vermutlich nicht, der Bombentimer läuft dann über die eigene Zeitmessung.
+- Handy-Kopf (Foto 01.12.2026): „Bombe entschärft · Runde verloren“ in einer Zeile ohne Umbruch drückte die Spalten
+  CT/T auf wenige Pixel. Jetzt feste Spalten (`minmax(64px,1fr) minmax(0,1.5fr) minmax(64px,1fr)`), Ergebnis als
+  Plakette, das Rundenende klein darunter.
+- Rundenuhr geprüft 01.12.2026 mit `gsi_sim.py` (sendet wie das echte Spiel kein `phase_countdowns`): Kaufzeit 0:15
+  grün, Runde ab 1:55 zählt sekundengenau herunter.
+- **Ungeprüft mit echtem CS2:** Rundenzeit/Kaufzeit-Werte pro Modus (`ROUND_TIME_S`, `FREEZE_S`), Bombentimer gegen
+  die Explosion, Host-Zeile der Pakete, ob `round_totaldmg` gedeckelt
+  ist, wann `map.round` hochzählt. Beim ersten echten Match die Pakete mitschreiben und hier
   nachtragen.

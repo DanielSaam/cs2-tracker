@@ -37,7 +37,7 @@ def packet(token: str, map_name: str, r: int, phase: str, ct: int, t: int, money
                                             "ammo_clip_max": 30, "ammo_reserve": 90, "state": "active"},
                                "weapon_3": {"name": "weapon_flashbang", "type": "Grenade", "ammo_reserve": 2, "state": "holstered"},
                                "weapon_4": {"name": "weapon_smokegrenade", "type": "Grenade", "ammo_reserve": 1, "state": "holstered"}}},
-        "phase_countdowns": {"phase": phase, "phase_ends_in": "15.0" if phase == "freezetime" else "80.0"},
+        # kein „phase_countdowns“: als Spieler kam der im echten Spiel nicht an (Foto vom Nutzer, 01.12.2026)
         "auth": {"token": token},
     }
 
@@ -74,7 +74,8 @@ def main() -> None:
             money += 1400 + 300
             send(packet(token, map_name, r, "over", ct, t, money, 127, 1, 0, wins, win="CT", t_loss=1))
         else:
-            send(packet(token, map_name, r, "live", ct, t, money, 214, 2, 64, wins, bomb="planted"))
+            for _ in range(3):   # Bombe liegt ein paar Schritte (Timer im Reiter zählt selbst weiter)
+                send(packet(token, map_name, r, "live", ct, t, money, 214, 2, 64, wins, bomb="planted"))
             wins[str(r + 1)] = "t_win_bomb"
             t += 1
             money += 3500 + 600

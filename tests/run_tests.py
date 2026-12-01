@@ -967,6 +967,36 @@ def gsi_tests(work: Path) -> None:
     check(not new and s4["map"] is None and s4["activity"] == "menu", "GSI: Menü ohne Map falsch")
     g.update({"map": "kaputt", "player": [1, 2], "round": None})      # Unsinn darf nicht abstürzen
 
+    # Bombentimer: Zeitpunkt des Legens selbst gemerkt, Restzeit von CS2 (Phase „bomb“) hat Vorrang
+    g = t.GameState()
+    def bomb(bomb_state, now, cd=None):
+        p = gsi_packet(None, "live", "live", 5, bomb=bomb_state)
+        p["phase_countdowns"] = {"phase": "bomb", "phase_ends_in": cd} if cd is not None else {"phase": "live", "phase_ends_in": "60.0"}
+        return g.update(p, now=now)[0]["round"]["planted"]
+    pl = [bomb(None, 100), bomb("planted", 110), bomb("planted", 115), bomb("planted", 116, "30.0"), bomb("planted", 117),
+          bomb("planted", 118, "kaputt"), bomb("defused", 120), bomb("planted", 130)]
+    check(pl == [None, 0.0, 5.0, 10.0, 11.0, 12.0, None, 0.0], f"GSI: Bombentimer {pl}")
+    # Rundenuhr: Phasenbeginn nur, wenn der Wechsel zu sehen war; Kaufzeit wird gemessen; Restzeit von CS2 hat Vorrang
+    g = t.GameState()
+    def clock(rphase, now, cd=None):
+        p = gsi_packet(None, "live", rphase, 5)
+        p["phase_countdowns"] = {"phase": rphase, "phase_ends_in": cd} if cd is not None else {}
+        r = g.update(p, now=now)[0]["round"]
+        return r["since"], r["left"], r["freeze_len"]
+    ck = [clock("live", 90), clock("over", 95), clock("freezetime", 100), clock("freezetime", 105), clock("live", 117),
+          clock("live", 127), clock("live", 128, "80.5"), clock("over", 130, "5")]
+    check(ck == [(None, None, None), (0.0, None, None), (0.0, None, None), (5.0, None, None), (0.0, None, 17.0),
+                 (10.0, None, 17.0), (11.0, 80.5, 17.0), (0.0, None, 17.0)], f"GSI: Rundenuhr {ck}")
+    check(set(t.page_consts()["ROUND"]["time"]) == set(t.page_consts()["ROUND"]["freeze"]), "GSI: Rundenzeit/Kaufzeit-Modi verschieden")
+    # Namen schickt CS2 HTML-kodiert (vom Nutzer im echten Spiel gesehen), die Seite kodiert selbst
+    p = gsi_packet(None)
+    p["player"]["name"] = "-&gt;danzn&lt;- &amp; Co"
+    me_name = g.update(p)[0]["me"]["name"]
+    p = gsi_packet(None, mine=False)
+    p["player"]["name"] = "Ul&quot;ric"
+    check(me_name == "->danzn<- & Co" and g.update(p)[0]["spec"] == 'Ul"ric', f"GSI: Name nicht dekodiert {me_name!r}")
+    check(t.page_consts()["BOMB"] == {"timer": t.BOMB_TIMER_S, "kit": 5, "nokit": 10}, "GSI: Bomben-Konstanten fehlen")
+
     # --- Konfigdatei (KeyValues) mit Port, Token und allen Datenblöcken
     kv = t.parse_kv(t.gsi_config_text(8733, "geheim"))["cs2-tracker"]
     check(kv["uri"] == "http://127.0.0.1:8733/api/gsi" and kv["auth"] == {"token": "geheim"}
@@ -1036,6 +1066,7 @@ def gsi_tests(work: Path) -> None:
             st = json.loads(body)
             s = st["state"]
             check(s["rounds"] == [[4, 101, 1, 1]] and s["adr"] == 101.0 and s["round"]["bomb"] == "planted"
+                  and s["round"]["planted"] == 0.0
                   and 0 <= st["age"] < 5 and st["setup"]["ok"], f"GSI: Zustand über HTTP {st}")
             check("CS2 sendet Ingame-Daten." in buf.getvalue() and "Match auf de_mirage erkannt" in buf.getvalue(),
                   "GSI: Konsolenmeldung fehlt")

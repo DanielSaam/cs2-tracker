@@ -621,7 +621,7 @@
   .ig-top{position:relative;display:flex;justify-content:space-between;align-items:center;gap:8px}
   .ig-map{font:700 24px/1 var(--hud);letter-spacing:2.5px;text-transform:uppercase;color:var(--mc);min-width:0;overflow:hidden;text-overflow:ellipsis}
   .ig-mode{font:600 11px var(--hud);letter-spacing:1.2px;text-transform:uppercase;color:var(--muted);border:1px solid var(--line);padding:2px 7px;flex:none}
-  .ig-score{position:relative;display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:center;gap:10px;margin-top:12px}
+  .ig-score{position:relative;display:grid;grid-template-columns:minmax(64px,1fr) minmax(0,1.5fr) minmax(64px,1fr);align-items:center;gap:10px;margin-top:12px}
   .ig-score .sd{text-align:center;padding:6px 4px;border:1px solid var(--line);background:rgba(0,0,0,.28)}
   .ig-score .sd b{display:block;font:700 46px/1 var(--hud);font-variant-numeric:tabular-nums}
   .ig-score .sd small{font:600 11px var(--hud);letter-spacing:1.2px;text-transform:uppercase;color:var(--muted)}
@@ -630,13 +630,23 @@
   .ig-score .mid{text-align:center;min-width:0}
   .ig-rn{font:600 13px var(--hud);letter-spacing:1.5px;text-transform:uppercase;color:var(--muted)}
   .ig-ph{display:inline-block;margin-top:5px;padding:3px 9px;border-radius:3px;font:600 13px var(--hud);letter-spacing:1px;
-    text-transform:uppercase;background:var(--panel2);white-space:nowrap}
+    text-transform:uppercase;background:var(--panel2);max-width:100%}
   .ig-ph.buy{background:color-mix(in srgb,var(--good) 22%,transparent);color:var(--good)}
   .ig-ph.bomb{background:color-mix(in srgb,var(--bad) 28%,transparent);color:var(--bad);animation:igpulse .8s infinite alternate}
   .ig-ph.won{color:var(--good)} .ig-ph.lost{color:var(--bad)}
   @keyframes igpulse{to{opacity:.55}}
   @media(prefers-reduced-motion:reduce){.ig-ph.bomb{animation:none}}
   .ig-cd{font:600 12px var(--hud);color:var(--muted);margin-top:4px;font-variant-numeric:tabular-nums}
+  .ig-clock{font:700 30px/1 var(--hud);font-variant-numeric:tabular-nums;letter-spacing:1px;margin-bottom:4px}
+  .ig-clock.buy{color:var(--good)} .ig-clock.late{color:var(--bad)}
+  /* Bombentimer: grün = ohne Kit entschärfbar, gelb = nur mit Kit, rot = zu spät */
+  .ig-bomb{--bc:var(--good);margin-top:4px}
+  .ig-bomb.kit{--bc:var(--meh)} .ig-bomb.late{--bc:var(--bad)}
+  .ig-bomb .bt{font:700 36px/1 var(--hud);font-variant-numeric:tabular-nums;color:var(--bc);white-space:nowrap}
+  .ig-bomb .bt .ico{width:24px;height:24px;vertical-align:-1px;margin-right:4px}
+  .ig-bomb .bb{height:6px;background:var(--panel2);margin-top:6px;overflow:hidden}
+  .ig-bomb .bb span{display:block;height:100%;background:var(--bc)}
+  .ig-bomb .bd{font:600 11px var(--hud);letter-spacing:.8px;text-transform:uppercase;color:var(--bc);margin-top:5px;white-space:nowrap}
   .ig-hist{position:relative;display:flex;flex-wrap:wrap;gap:3px;margin-top:12px}
   .ig-hist i{width:11px;height:11px;border-radius:2px;background:var(--t)} .ig-hist i.ct{background:var(--ct)}
   .ig-hist i.half{margin-left:8px}
@@ -4460,7 +4470,49 @@ function igDraw() {
   decorateTitles(box);
 }
 
+// Bombentimer: Sekunden bis zur Explosion. Der Server meldet, wie lange die Bombe beim letzten Paket schon lag; die
+// Seite zählt mit der eigenen Uhr weiter (die Uhr des Handys muss dafür nicht zum PC passen)
+let igTimer = null;
+// Rundenuhr: Restzeit der Kauf- oder Rundenzeit. Von CS2 (phase_countdowns), sonst ab dem gesehenen Phasenbeginn mit
+// Kaufzeit (gemessen oder CONST.ROUND.freeze) bzw. Rundenzeit aus Python. Mit gelegter Bombe aus, wie im Spiel.
+function igClockLeft() {
+  const s = IG, rd = s && s.round, R = CONST.ROUND;
+  if (!rd || !R || !s.map || s.map.phase !== "live" || igAge() >= IG_STALE() || rd.bomb === "planted") return null;
+  if (rd.phase !== "freezetime" && rd.phase !== "live") return null;
+  if (rd.left != null) return rd.left - igAge();
+  const total = R.time[s.map.mode] && (rd.phase === "live" ? R.time[s.map.mode] : rd.freeze_len || R.freeze[s.map.mode]);
+  return total && rd.since != null ? total - rd.since - igAge() : null;
+}
+function igClockTick() {
+  const el = $("#igClock"), left = igClockLeft();
+  if (!el || left == null) return false;
+  const L = Math.max(0, Math.ceil(left));
+  el.textContent = `${Math.floor(L / 60)}:${String(L % 60).padStart(2, "0")}`;
+  el.className = "ig-clock " + (IG.round.phase === "freezetime" ? "buy" : L <= 10 ? "late" : "");
+  return true;
+}
+function igTick100() {
+  const a = igClockTick(), b = igBombTick();
+  if (!a && !b) { clearInterval(igTimer); igTimer = null; }
+}
+function igBombLeft() {
+  const rd = IG && IG.round;
+  if (!rd || rd.bomb !== "planted" || rd.planted == null || !CONST.BOMB || igAge() >= IG_STALE()) return null;
+  return CONST.BOMB.timer - rd.planted - igAge();
+}
+function igBombTick() {
+  const el = $("#igBomb"), left = igBombLeft();
+  if (!el || left == null) return false;
+  const B = CONST.BOMB, L = Math.max(0, left);
+  el.className = "ig-bomb " + (L > B.nokit ? "" : L > B.kit ? "kit" : "late");
+  el.querySelector(".bt b").textContent = L.toFixed(1).replace(".", ",");
+  el.querySelector(".bb span").style.width = (L / B.timer * 100).toFixed(1) + "%";
+  el.querySelector(".bd").textContent = L > B.nokit ? "ohne Kit möglich" : L > B.kit ? "nur mit Kit" : "zu spät";
+  return true;
+}
+
 function igBind() {
+  if ((igClockTick() | igBombTick()) && !igTimer) igTimer = setInterval(igTick100, 100);
   const b = $("#igSetup");
   if (!b) return;
   b.onclick = async () => {
@@ -4508,9 +4560,10 @@ function igPhase(s) {
   if (rd.bomb === "planted") return ["bomb", "Bombe liegt"];
   if (rd.phase === "over") {
     const win = rd.win === "CT" || rd.win === "T" ? rd.win : "";
-    const what = rd.bomb === "exploded" ? "Bombe explodiert · " : rd.bomb === "defused" ? "Bombe entschärft · " : "";
-    if (!win) return ["", what + "Rundenende"];
-    return [side ? (win === side ? "won" : "lost") : "", what + (side ? (win === side ? "Runde gewonnen" : "Runde verloren") : `Runde an ${win}`)];
+    // Wie die Runde endete, steht klein darunter: in einer Zeile drückte der Text am Handy die Spielstände zusammen
+    const what = rd.bomb === "exploded" ? "Bombe explodiert" : rd.bomb === "defused" ? "Bombe entschärft" : "";
+    if (!win) return ["", "Rundenende", what];
+    return [side ? (win === side ? "won" : "lost") : "", side ? (win === side ? "Runde gewonnen" : "Runde verloren") : `Runde an ${win}`, what];
   }
   if (rd.phase === "freezetime") return ["buy", "Kaufzeit"];
   if (rd.phase === "live") return ["", "Runde läuft"];
@@ -4518,16 +4571,18 @@ function igPhase(s) {
 }
 
 function igHead(s) {
-  const m = s.map, rd = s.round || {}, side = s.me && s.me.team, [pk, pt] = igPhase(s);
+  const m = s.map, rd = s.round || {}, side = s.me && s.me.team, [pk, pt, ps] = igPhase(s);
   const H = (CONST.BUY && (CONST.BUY.half[m.mode] || CONST.BUY.half.default)) || 12;
-  const cd = s.countdown && s.countdown.s != null && isFinite(+s.countdown.s) && +s.countdown.s > 0 ? `<div class="ig-cd">noch ${Math.ceil(+s.countdown.s)} s</div>` : "";
   const sd = (k, n) => `<div class="sd ${k.toLowerCase()} ${side === k ? "me" : ""}"><small>${k}${side === k ? " · du" : ""}</small><b>${n}</b></div>`;
   const rad = typeof radarSrc === "function" && radarSrc(m.name);
   return `<section class="card ig-head" style="--mc:${mapColor(m.name)}">
     ${rad ? `<div class="rad" style="background-image:url('${rad}')"></div>` : ""}
     <div class="ig-top"><span class="ig-map">${esc(mapName(m.name))}</span><span class="ig-mode">${esc(IG_MODES[m.mode] || m.mode || "")}</span></div>
     <div class="ig-score">${sd("CT", m.ct)}
-      <div class="mid"><div class="ig-rn">Runde ${rd.n || m.round + 1}</div>${pt ? `<div class="ig-ph ${pk}">${pt}</div>` : ""}${cd}</div>
+      <div class="mid">${igClockLeft() != null ? `<div class="ig-clock" id="igClock"></div>` : ""}<div class="ig-rn">Runde ${rd.n || m.round + 1}</div>${igBombLeft() != null
+        ? `<div class="ig-bomb" id="igBomb" title="Ohne Defuse-Kit dauert das Entschärfen ${CONST.BOMB.nokit} s, mit Kit ${CONST.BOMB.kit} s">
+            <div class="bt">${ico("bomb")}<b></b></div><div class="bb"><span></span></div><div class="bd"></div></div>`
+        : `${pt ? `<div class="ig-ph ${pk}">${pt}</div>` : ""}${ps ? `<div class="ig-cd">${ps}</div>` : ""}`}</div>
       ${sd("T", m.t)}</div>
     ${m.wins.length ? `<div class="ig-hist" title="Rundenverlauf: Farbe = Seite, die die Runde gewonnen hat">${m.wins.map((w, i) =>
       `<i class="${w.startsWith("ct") ? "ct" : "t"} ${i === H ? "half" : ""}" title="Runde ${i + 1}: ${esc(w.replace(/_/g, " "))}"></i>`).join("")}</div>` : ""}

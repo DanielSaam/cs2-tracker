@@ -38,6 +38,7 @@ import zlib
 from collections import Counter, defaultdict
 from contextlib import contextmanager
 from datetime import datetime
+from html import unescape as html_unescape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -2849,7 +2850,8 @@ def page_consts() -> dict:
         "metrics": {k: {"label": v[0], "fmt": v[1], "higher": v[2], "ref": v[3], "min": v[4]} for k, v in METRICS.items()},
         "ALONE_M": ALONE_M, "OVERPEEK_S": OVERPEEK_S, "SESSION_GAP_H": SESSION_GAP_H, "LATE_FROM": LATE_FROM,
         "RANK_PREMIER": RANK_PREMIER, "OVERVIEW_MIN": OVERVIEW_MIN,
-        "BUY": BUY_RULES, "GSI_STALE_S": GSI_STALE_S,
+        "BUY": BUY_RULES, "GSI_STALE_S": GSI_STALE_S, "BOMB": {"timer": BOMB_TIMER_S, **DEFUSE_S},
+        "ROUND": {"time": ROUND_TIME_S, "freeze": FREEZE_S},
     }
 
 
@@ -4757,6 +4759,12 @@ GSI_DATA = ("provider", "map", "round", "player_id", "player_state", "player_wea
 GSI_MAX_BYTES = 64 << 10      # ein Paket hat ~2 KB; größere werden abgewiesen
 GSI_STALE_S = 30              # so lange ohne Paket (Heartbeat alle 10 s) gilt CS2 als geschlossen
 GSI_TIPS = 3                  # so viele Hinweise aus den eigenen Schwächen in der Ingame-Ansicht
+BOMB_TIMER_S = 40             # Zeit vom Legen bis zur Explosion (mp_c4timer in CS2)
+DEFUSE_S = {"kit": 5, "nokit": 10}   # Entschärfen mit / ohne Defuse-Kit
+# Rundenuhr im Reiter Ingame: Rundenzeit und Kaufzeit pro Modus (Standardwerte von Valve, ungeprüft). Die Kaufzeit
+# misst der Tracker selbst, sobald er eine ganze gesehen hat; Modi ohne Eintrag (Deathmatch, Arms Race) ohne Uhr
+ROUND_TIME_S = {"competitive": 115, "premier": 115, "scrimcomp2v2": 90, "casual": 135}
+FREEZE_S = {"competitive": 15, "premier": 15, "scrimcomp2v2": 10, "casual": 15}
 # Kauf-Tipp im Dashboard (buyTip()): Preise und Regeln nur hier pflegen, die Seite bekommt sie über page_consts()
 BUY_RULES = {
     # voller Kauf: Gewehr (AK 2700 / M4 2900) + Weste mit Helm (1000) + Granaten (~600), CT dazu Defuse-Kit (400)
@@ -4878,6 +4886,20 @@ def _int(v, default: int = 0) -> int:
         return default
 
 
+def gsi_name(v) -> str:
+    """Spielername aus GSI: CS2 schickt ihn HTML-kodiert („->danzn<-“ kam als „-&gt;danzn&lt;-“, vom Nutzer
+    gesehen 01.12.2026). Die Seite kodiert selbst (esc()), sonst stünde „&gt;“ im Namen."""
+    return html_unescape(str(v or ""))
+
+
+def _float(v) -> float | None:
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return f if math.isfinite(f) else None
+
+
 def _obj(x) -> dict:
     return x if isinstance(x, dict) else {}
 
@@ -4898,6 +4920,10 @@ class GameState:
         self.snap: dict | None = None
         self.at = 0.0
         self.packets = 0
+        self.planted_at: float | None = None   # Zeitpunkt des Legens (Empfangszeit beim Tracker)
+        self.rphase = ""                  # letzte Runden-Phase (freezetime/live/over)
+        self.phase_at: float | None = None   # Beginn dieser Phase (None = Beginn nicht gesehen)
+        self.freeze_len: float | None = None   # gemessene Länge der Kaufzeit
 
     def tips(self, name: str) -> dict | None:
         if not self.tips_for or not name:
@@ -4936,9 +4962,29 @@ class GameState:
                 if name != self.map_name or (phase == "warmup" and self.rounds) or (self.rn and r + 1 < self.rn):
                     self.match_id += 1
                     self.map_name, self.rounds, self.rn, self.me_state = name, {}, 0, None
+                    self.planted_at = None
                     new = True
                 if phase != "warmup" and rphase in ("freezetime", "live"):
                     self.rn = r + 1          # in „over“ bleibt die Runde, egal wann CS2 den Zähler erhöht
+                # Phasenwechsel für die Rundenuhr: Beginn nur, wenn der Wechsel selbst zu sehen war
+                if rphase != self.rphase:
+                    if self.rphase == "freezetime" and rphase == "live" and self.phase_at is not None:
+                        n = self.at - self.phase_at
+                        if 3 <= n <= 60:
+                            self.freeze_len = round(n, 1)
+                    self.phase_at = self.at if self.rphase else None
+                    self.rphase = rphase
+                # Bombe: Zeitpunkt selbst merken (ob Spieler den Countdown von CS2 bekommen, ist ungeprüft). Meldet
+                # CS2 die Phase „bomb“ mit Restzeit, gilt die: sie stammt aus dem Spiel statt aus dem Empfang
+                if rd.get("bomb") == "planted":
+                    cd = _obj(d.get("phase_countdowns"))
+                    left = _float(cd.get("phase_ends_in")) if cd.get("phase") == "bomb" else None
+                    if left is not None and 0 <= left <= BOMB_TIMER_S:
+                        self.planted_at = self.at - (BOMB_TIMER_S - left)
+                    elif self.planted_at is None:
+                        self.planted_at = self.at
+                else:
+                    self.planted_at = None
                 st = _obj(pl.get("state"))
                 # Nur in „live“/„over“ mitzählen: zu Beginn der Kaufzeit stehen eventuell noch Werte der letzten Runde
                 if mine and st and phase != "warmup" and self.rn and rphase in ("live", "over"):
@@ -4963,7 +5009,7 @@ class GameState:
                             "clip": w.get("ammo_clip"), "clip_max": w.get("ammo_clip_max"),
                             "reserve": w.get("ammo_reserve"), "active": w.get("state") == "active"})
         return {
-            "name": str(pl.get("name") or ""), "team": str(pl.get("team") or ""),
+            "name": gsi_name(pl.get("name")), "team": str(pl.get("team") or ""),
             "health": _int(st.get("health")), "armor": _int(st.get("armor")), "helmet": bool(st.get("helmet")),
             "kit": bool(st.get("defusekit")), "money": _int(st.get("money")), "equip": _int(st.get("equip_value")),
             "flashed": _int(st.get("flashed")), "rk": _int(st.get("round_kills")), "rhs": _int(st.get("round_killhs")),
@@ -4986,11 +5032,18 @@ class GameState:
                     "ct_loss": _int(ct.get("consecutive_round_losses")), "t_loss": _int(tt.get("consecutive_round_losses")),
                     "wins": [str(wins[r]) for r in sorted(wins, key=_int)]} if mp else None,
             "round": {"n": self.rn, "phase": str(rd.get("phase") or ""), "bomb": str(rd.get("bomb") or ""),
+                      # Sekunden seit dem Legen, bezogen auf dieses Paket (die Seite zählt selbst weiter)
+                      "planted": round(self.at - self.planted_at, 2) if self.planted_at is not None else None,
+                      # Rundenuhr: Sekunden seit Beginn der Phase (wie „planted“), Restzeit von CS2 falls vorhanden
+                      "since": round(self.at - self.phase_at, 2) if self.phase_at is not None else None,
+                      "left": _float(cd.get("phase_ends_in")) if cd.get("phase") in ("freezetime", "live")
+                      and cd.get("phase") == rd.get("phase") else None,
+                      "freeze_len": self.freeze_len,
                       "win": str(rd.get("win_team") or "")} if mp else None,
             "countdown": {"phase": str(cd.get("phase") or ""), "s": cd.get("phase_ends_in")} if cd else None,
             "activity": str(pl.get("activity") or ""),
             "me": self.me_state,
-            "spec": "" if mine or not pl else str(pl.get("name") or ""),   # tot: CS2 zeigt den beobachteten Spieler
+            "spec": "" if mine or not pl else gsi_name(pl.get("name")),   # tot: CS2 zeigt den beobachteten Spieler
             "rounds": [[r, self.rounds[r]["dmg"], self.rounds[r]["k"], self.rounds[r]["hs"]] for r in sorted(self.rounds)],
             "adr": round(dmg / len(done), 1) if done else None, "adr_n": len(done),
             "hs": round(sum(self.rounds[r]["hs"] for r in done) / k, 3) if k else None,
