@@ -85,6 +85,17 @@ Spieler bekommt man nur die eigenen Daten, nichts über Gegner (`allplayers*` nu
   Stand seit Zielbeginn.
 - Karte als 3 × 2-Raster (`.ig-st`): K/A/D, Rating ≈, K/D, ADR, HS %, MVPs.
 
+## Todesorte (Karte „Hier stirbst du als …“)
+
+- `death_spots()` in `gsi_tips()`: eigene Tode (`positions.d`) aus den letzten `GSI_DEATHS_MATCHES` (20) Matches auf
+  der Map, pro Seite zu Zellen von `GSI_DEATH_CELL` (128 Einheiten) verdichtet → `here.deaths = {"matches", "T": {"n",
+  "cells": [[x, y, Ebene, Anzahl], …]}, "CT": …}`, häufigste zuerst. Unter 1 KB pro Map, das Handy braucht dafür nicht
+  das ganze Payload.
+- `igDeaths()`/`igDeathsDraw()`: Seite = `me.team`, Radarbild und Umrechnung wie die Heatmap (`radarFor()`,
+  `radarBounds()`, `drawRadar()`), ohne Radarbild keine Karte. Punktgröße nach absoluter Anzahl (1 Tod klein, 4 doppelt
+  so groß), häufigste Stelle weiß umrandet. Maps mit zwei Ebenen: je Ebene eine Karte (ungeprüft wie die Heatmap).
+- Kaufzeit: Karte vor „Du“ (Zeit zum Ansehen), sonst am Ende des Reiters. Neu gezeichnet mit jedem `igDraw()`.
+
 ## Gegner-Wirtschaft (`enemy_econ()`, Karte „Gegner“)
 
 - Als Spieler sieht man kein Geld der Gegner. `enemy_econ()` rechnet es pro Spieler nach: ab dem letzten Geld-Reset

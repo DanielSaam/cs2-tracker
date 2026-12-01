@@ -683,6 +683,9 @@
   .ig-rounds i{flex:1 1 0;max-width:18px;min-height:2px;background:var(--muted)}
   .ig-rounds i.good{background:var(--good)}
   .ig-tips ul{margin:10px 0 0;padding-left:18px} .ig-tips li{margin-bottom:9px}
+  .ig-dm{display:grid;grid-template-columns:repeat(auto-fit,minmax(0,1fr));gap:8px;margin-top:6px}
+  .ig-dm canvas{display:block;width:100%;max-width:420px;aspect-ratio:1;margin:0 auto;background:rgba(0,0,0,.25)}
+  .ig-dm small{display:block;font:500 10px var(--hud);letter-spacing:.8px;color:var(--muted);text-transform:uppercase;margin-bottom:3px}
   .ig-path{font:12px ui-monospace,Consolas,monospace;color:var(--muted);word-break:break-all;margin:0 0 10px}
   @media(max-width:700px){
     #ig{grid-template-columns:minmax(0,1fr);gap:12px}
@@ -4522,6 +4525,7 @@ function igBombTick() {
 }
 
 function igBind() {
+  igDeathsDraw();
   if ((igClockTick() | igBombTick()) && !igTimer) igTimer = setInterval(igTick100, 100);
   const b = $("#igSetup");
   if (!b) return;
@@ -4702,6 +4706,45 @@ function igTips(s) {
   </section>`;
 }
 
+// Todesorte auf dieser Map für die eigene Seite (gsi_tips() → here.deaths), auf dem Radarbild wie die Heatmap.
+// Kaufzeit: oben (vor „Du“), sonst am Ende des Reiters.
+function igDeathData(s) {
+  const d = (s.here || {}).deaths, side = s.me && s.me.team;
+  if (!d || (side !== "T" && side !== "CT") || !d[side] || !d[side].n || !radarFor(s.map.name)) return null;
+  return { side, ...d[side], matches: d.matches };
+}
+function igDeaths(s) {
+  const d = igDeathData(s);
+  if (!d) return "";
+  const lvls = [...new Set(d.cells.map(c => c[2]))].sort();
+  const top = d.cells[0];
+  return `<section class="card ig-deaths"><h2>Hier stirbst du als ${d.side} <span class="sub">${d.matches} Match${d.matches === 1 ? "" : "es"}</span></h2>
+    <div class="ig-dm">${lvls.map(l => `<div>${lvls.length > 1 ? `<small>${l ? "untere Ebene" : "obere Ebene"}</small>` : ""}<canvas data-lvl="${l}"></canvas></div>`).join("")}</div>
+    <p class="sub" style="margin-top:8px">${d.n} Tod${d.n === 1 ? "" : "e"} als ${d.side} auf ${esc(mapName(s.map.name))}${top[3] > 1 ? `, an der häufigsten Stelle ${top[3]}×` : ""}. Je größer der Punkt, desto öfter.</p>
+  </section>`;
+}
+function igDeathsDraw() {
+  const s = IG, d = s && s.map && igDeathData(s), R = d && radarFor(s.map.name);
+  if (!R) return;
+  const [[x0, x1], [y0, y1]] = radarBounds(R);
+  const span = Math.max(x1 - x0, y1 - y0), cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+  const maxK = d.cells.reduce((m, c) => Math.max(m, c[3]), 1);
+  const bad = getComputedStyle(document.documentElement).getPropertyValue("--bad").trim() || "#ef4444";
+  document.querySelectorAll(".ig-deaths canvas").forEach(cv => {
+    const size = Math.round((cv.clientWidth || 300) * (window.devicePixelRatio || 1)), lvl = +cv.dataset.lvl;
+    cv.width = cv.height = size;
+    const g = cv.getContext("2d");
+    const sx = x => (x - (cx - span / 2)) / span * size, sy = y => size - (y - (cy - span / 2)) / span * size;
+    drawRadar(g, R, lvl, sx, sy, 0.8, igDeathsDraw);
+    d.cells.filter(c => c[2] === lvl).forEach((c, i) => {
+      const r = size * Math.min(0.03, 0.009 + 0.006 * (Math.sqrt(c[3]) - 1));   // 1 Tod klein, 4 Tode doppelt so groß
+      g.beginPath(); g.arc(sx(c[0]), sy(c[1]), r, 0, 7);
+      g.globalAlpha = 0.6 + 0.35 * c[3] / maxK; g.fillStyle = bad; g.fill(); g.globalAlpha = 1;
+      g.lineWidth = Math.max(1, size / 300); g.strokeStyle = c[3] === maxK && maxK > 1 ? "#fff" : "rgba(0,0,0,.7)"; g.stroke();
+    });
+  });
+}
+
 function igSetupHtml() {
   if (REMOTE) return `<p class="sub">Eingerichtet wird am PC in diesem Reiter.</p>`;
   const st = igSetup;
@@ -4729,8 +4772,8 @@ function igIdle(s, fresh) {
 function igHtml() {
   const s = IG, fresh = igAge() < IG_STALE();
   if (!s || !fresh || !s.map) return igIdle(s, fresh);
-  const buy = igBuy(s) + igEnemy(s), first = (s.round || {}).phase === "freezetime";
-  return igHead(s) + (first ? buy + igMe(s) : igMe(s) + buy) + igMatch(s) + igTips(s);
+  const buy = igBuy(s) + igEnemy(s), first = (s.round || {}).phase === "freezetime", dm = igDeaths(s);
+  return igHead(s) + (first ? buy + dm + igMe(s) : igMe(s) + buy) + igMatch(s) + igTips(s) + (first ? "" : dm);
 }
 
 let liveES = null;

@@ -4759,6 +4759,8 @@ GSI_DATA = ("provider", "map", "round", "player_id", "player_state", "player_wea
 GSI_MAX_BYTES = 64 << 10      # ein Paket hat ~2 KB; größere werden abgewiesen
 GSI_STALE_S = 30              # so lange ohne Paket (Heartbeat alle 10 s) gilt CS2 als geschlossen
 GSI_TIPS = 3                  # so viele Hinweise aus den eigenen Schwächen in der Ingame-Ansicht
+GSI_DEATHS_MATCHES = 20       # Todesorte im Reiter Ingame: aus so vielen letzten Matches auf der Map
+GSI_DEATH_CELL = 128          # Rasterzelle für die Todesorte in Spieleinheiten (~3 m)
 BOMB_TIMER_S = 40             # Zeit vom Legen bis zur Explosion (mp_c4timer in CS2)
 DEFUSE_S = {"kit": 5, "nokit": 10}   # Entschärfen mit / ohne Defuse-Kit
 # Rundenuhr im Reiter Ingame: Rundenzeit und Kaufzeit pro Modus (Standardwerte von Valve, ungeprüft). Die Kaufzeit
@@ -4866,6 +4868,20 @@ def gsi_sync(cfg: dict, port: int) -> str:
     return f"Ingame-Daten: Datei auf Port {port} angepasst. Läuft CS2 schon, einmal neu starten."
 
 
+def death_spots(ms: list[dict]) -> dict:
+    """Eigene Tode aus den letzten GSI_DEATHS_MATCHES Matches (positions.d: [x, y, Ebene, Seite 2=T/3=CT, Runde]) pro
+    Seite zu Rasterzellen verdichtet: [x, y (Zellmitte), Ebene, Anzahl], häufigste zuerst."""
+    C, used = GSI_DEATH_CELL, [m for m in ms if isinstance(m.get("positions"), dict)][-GSI_DEATHS_MATCHES:]
+    cells: dict[str, Counter] = {"T": Counter(), "CT": Counter()}
+    for m in used:
+        for p in m["positions"].get("d") or []:
+            side = {2: "T", 3: "CT"}.get(p[3] if len(p) > 3 else None)
+            if side:
+                cells[side][(int(p[0]) // C, int(p[1]) // C, int(p[2] or 0))] += 1
+    return {"matches": len(used), **{side: {"n": sum(c.values()), "cells": [[x * C + C // 2, y * C + C // 2, lvl, k]
+            for (x, y, lvl), k in c.most_common()]} for side, c in cells.items()}}
+
+
 def gsi_tips(con, me: str, map_name: str) -> dict:
     """Map-Bilanz und die schwächsten Kennzahlen (Abstand zum Richtwert) auf dieser Map. Reicht die Datenmenge der
     Map nicht (Mindestmenge aus METRICS), zählt der Wert über alle Maps."""
@@ -4892,6 +4908,7 @@ def gsi_tips(con, me: str, map_name: str) -> dict:
         # Volle Ausrüstung gegen Eco der Gegner über alle Maps: [Runden, gewonnen] (Hinweis bei geschätzter Gegner-Eco)
         "anti_eco": [sum(a[0] for a in econ), sum(a[1] for a in econ)],
         "all": {"n": len(ms), "rating": st_all and st_all["rating"], "adr": st_all and st_all["adr"]},
+        "deaths": death_spots(here),
         # Laufende Ziele (Gesamtbild/Coach): Stand über die Matches seit dem Start, live verglichen in der Seite
         "goals": [{"metric": g["metric"], "label": METRICS[g["metric"]][0], "target": g["target"],
                    "target_fmt": metric_fmt(g["metric"], g["target"]), "higher": METRICS[g["metric"]][2],

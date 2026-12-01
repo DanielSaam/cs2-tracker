@@ -1136,6 +1136,14 @@ def gsi_tests(work: Path) -> None:
             check(len(here["tips"]) <= t.GSI_TIPS, "GSI: zu viele Hinweise")
             check(abs(here["all"]["rating"] - t.coach_stats(ms)["rating"]) < 1e-9 and here["all"]["n"] == len(ms)
                   and here["goals"] == [], f"GSI: Gesamtschnitt/Ziele {here['all']} {here['goals']}")
+            # Todesorte: Summe je Seite = eigene Tode aus positions.d der letzten Matches auf der Map, Zellen sortiert
+            dd, used = here["deaths"], [m for m in on if m.get("positions")][-t.GSI_DEATHS_MATCHES:]
+            for side, team in (("T", 2), ("CT", 3)):
+                raw = [p for m in used for p in m["positions"]["d"] if p[3] == team]
+                cl = dd[side]["cells"]
+                check(dd[side]["n"] == len(raw) == sum(c[3] for c in cl) and cl == sorted(cl, key=lambda c: -c[3])
+                      and all(c[0] % t.GSI_DEATH_CELL == t.GSI_DEATH_CELL // 2 for c in cl), f"GSI: Todesorte {side} {dd[side]}")
+            check(dd["matches"] == len(used) and dd["T"]["n"] + dd["CT"]["n"] > 0, f"GSI: Todesorte {dd['matches']}")
             # Laufendes Ziel erscheint, ein abgelaufenes nicht
             g_run = t.add_goal(con, ME, "adr", 80, 5)
             g_old = t.add_goal(con, ME, "hs", 0.5, 1)
