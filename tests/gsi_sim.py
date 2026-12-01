@@ -17,12 +17,13 @@ ME = "76561198000000001"
 
 
 def packet(token: str, map_name: str, r: int, phase: str, ct: int, t: int, money: int, dmg: int, kills: int,
-           health: int, wins: dict, bomb: str = "", win: str = "", t_loss: int = 0, mine: bool = True) -> dict:
+           health: int, wins: dict, bomb: str = "", win: str = "", loss: tuple = (1, 1), mine: bool = True) -> dict:
     return {
         "provider": {"name": "Counter-Strike: Global Offensive", "appid": 730, "version": 14070, "steamid": ME,
                      "timestamp": int(time.time())},
         "map": {"mode": "competitive", "name": map_name, "phase": "live", "round": r,
-                "team_ct": {"score": ct, "consecutive_round_losses": 0}, "team_t": {"score": t, "consecutive_round_losses": t_loss},
+                "team_ct": {"score": ct, "consecutive_round_losses": loss[0]},
+                "team_t": {"score": t, "consecutive_round_losses": loss[1]},
                 "round_wins": wins},
         "round": {"phase": phase, **({"bomb": bomb} if bomb else {}), **({"win_team": win} if win else {})},
         "player": {"steamid": ME if mine else "76561198000000002", "name": "Ich" if mine else "Mitspieler", "team": "T",
@@ -59,27 +60,34 @@ def main() -> None:
     ct = t = 0
     wins: dict[str, str] = {}
     money = 4250
+    loss = [1, 1]     # Verlustzähler CT, T wie in CS2: Start 1, Niederlage +1 (höchstens 5), Sieg −1
+
+    def lose(team: int) -> None:
+        loss[team] = min(loss[team] + 1, 5)
+        loss[1 - team] = max(loss[1 - team] - 1, 0)
+
     for r in range(30):
-        loss = 1 if wins.get(str(r), "").startswith("ct") else 0     # letzte Runde verloren (wir sind T)
-        send(packet(token, map_name, r, "freezetime", ct, t, money, 0, 0, 100, wins, t_loss=loss))
+        send(packet(token, map_name, r, "freezetime", ct, t, money, 0, 0, 100, wins, loss=tuple(loss)))
         money = max(0, money - 3700)
-        send(packet(token, map_name, r, "live", ct, t, money, 45, 0, 100, wins))
-        send(packet(token, map_name, r, "live", ct, t, money, 127, 1, 64, wins))
+        send(packet(token, map_name, r, "live", ct, t, money, 45, 0, 100, wins, loss=tuple(loss)))
+        send(packet(token, map_name, r, "live", ct, t, money, 127, 1, 64, wins, loss=tuple(loss)))
         lost = r % 3 == 2
         if lost:   # gestorben: CS2 zeigt den beobachteten Mitspieler
-            send(packet(token, map_name, r, "live", ct, t, money, 127, 1, 0, wins))
-            send(packet(token, map_name, r, "live", ct, t, money, 40, 0, 80, wins, mine=False))
+            send(packet(token, map_name, r, "live", ct, t, money, 127, 1, 0, wins, loss=tuple(loss)))
+            send(packet(token, map_name, r, "live", ct, t, money, 40, 0, 80, wins, mine=False, loss=tuple(loss)))
             wins[str(r + 1)] = "ct_win_elimination"
             ct += 1
+            lose(1)
             money += 1400 + 300
-            send(packet(token, map_name, r, "over", ct, t, money, 127, 1, 0, wins, win="CT", t_loss=1))
+            send(packet(token, map_name, r, "over", ct, t, money, 127, 1, 0, wins, win="CT", loss=tuple(loss)))
         else:
             for _ in range(3):   # Bombe liegt ein paar Schritte (Timer im Reiter zählt selbst weiter)
-                send(packet(token, map_name, r, "live", ct, t, money, 214, 2, 64, wins, bomb="planted"))
+                send(packet(token, map_name, r, "live", ct, t, money, 214, 2, 64, wins, bomb="planted", loss=tuple(loss)))
             wins[str(r + 1)] = "t_win_bomb"
             t += 1
+            lose(0)
             money += 3500 + 600
-            send(packet(token, map_name, r, "over", ct, t, money, 214, 2, 64, wins, bomb="exploded", win="T"))
+            send(packet(token, map_name, r, "over", ct, t, money, 214, 2, 64, wins, bomb="exploded", win="T", loss=tuple(loss)))
         money = min(money, 16000)
         print(f"Runde {r + 1}: {t}:{ct}, ${money}", flush=True)
 

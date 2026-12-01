@@ -72,6 +72,29 @@ Spieler bekommt man nur die eigenen Daten, nichts über Gegner (`allplayers*` nu
   voll, Geld + Verlustbonus (`loss_base` + `loss_step` × `consecutive_round_losses`, höchstens `loss_max`) ≥ voller
   Kauf → sparen, sonst ab `force_min` Force-Buy oder sparen, darunter sparen. Teamgeld kennt man als Spieler nicht.
 
+## Gegner-Wirtschaft (`enemy_econ()`, Karte „Gegner“)
+
+- Als Spieler sieht man kein Geld der Gegner. `enemy_econ()` rechnet es pro Spieler nach: ab dem letzten Geld-Reset
+  (`econ_segment()`: Halbzeit, Ende der regulären Zeit, Verlängerung alle `ot_half`, Startgeld `ECON.start` bzw.
+  `ot_start`) Runde für Runde aus `map.round_wins` (Ergebnis mit Art: `_bomb`/`_defuse` = Bombenprämie, T verlieren mit
+  `ct_win_defuse` = Bombenbonus `plant`). Verlustzähler selbst geführt: Start `start_losses` (1 → Verlierer der
+  Pistolenrunde bekommen 1900), Niederlage +1 (Deckel `loss_max`), Sieg −`win_lowers` (CS2: um 1 statt auf 0).
+  Kill-Prämien geschätzt (`kills_win`/`kills_loss`), Ausgaben aus der angenommenen Kaufart jeder Runde.
+- Kaufart: Pistolenrunde; letzte Runde vor dem Reset oder eigener Matchpunkt → alles; letzte Runde gewonnen mit vollem
+  Kauf → voll (Waffen behalten, `refill`); Geld ≥ `ECON.rifle` (Gewehr + Weste, ohne Kit/Granaten) → voll; nach
+  gewonnener Pistolenrunde → Force; Geld + nächster Verlustbonus ≥ `rifle` → Eco; ab `force_min` → „Eco oder Force“
+  (weitergerechnet wird mit Eco); sonst Eco.
+- Snapshot `enemy` (`GameState._enemy()`): laufende Runde, im Rundenende und zur Halbzeit die nächste. Fehlt die gerade
+  beendete Runde noch in `round_wins`, wird sie aus `round.win_team` + `round.bomb` ergänzt. Fehlt eine ältere Runde
+  (Tracker zu spät gestartet), `level` = `unknown` → keine Karte. Nur in `BUY_RULES.modes`.
+- `loss_gsi` = `consecutive_round_losses` der Gegner von CS2, nur zum Vergleich mit dem eigenen Zähler `loss` (steht
+  klein in der Karte). **Ungeprüft:** ob CS2 dort die Serie oder die Bonusstufe meldet und ab wann `round_wins` die
+  letzte Runde enthält; Einkommenswerte aus `ECON` (Valve-Standard). Beim ersten echten Match vergleichen.
+- Karte „Gegner · Schätzung“ (`igEnemy()`) hinter „Kaufen“; Farbe aus eigener Sicht (Eco grün, Force gelb, voll rot).
+  Bei Eco/„Eco oder Force“ und Schwäche Anti-Eco (`here.anti_eco` = [Runden, gewonnen] über alle Matches aus
+  `econ.anti_eco`, Grenzen `ANTI_ECO_MIN` als `CONST.ANTI_ECO`, dieselbe Prüfung `antiEcoWeak()` wie in `tips()`)
+  zusätzlich „nicht einzeln peeken“.
+
 ## Testen
 
 - `run_tests.py` → `gsi_tests()`: `GameState` mit Rundenfolge (Aufwärmen, Kaufzeit mit alten Werten, Tod mit

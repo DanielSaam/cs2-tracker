@@ -997,6 +997,48 @@ def gsi_tests(work: Path) -> None:
     check(me_name == "->danzn<- & Co" and g.update(p)[0]["spec"] == 'Ul"ric', f"GSI: Name nicht dekodiert {me_name!r}")
     check(t.page_consts()["BOMB"] == {"timer": t.BOMB_TIMER_S, "kit": 5, "nokit": 10}, "GSI: Bomben-Konstanten fehlen")
 
+    # Gegner-Wirtschaft: Geld pro Spieler aus den Rundenergebnissen nachgerechnet (Werte aus ECON/BUY_RULES)
+    E, B = t.ECON, t.BUY_RULES
+    ee = lambda r, w, side="T", sc=0, mode="premier": t.enemy_econ(mode, r, w, side, sc)
+    T_, CT_ = "t_win_elimination", "ct_win_elimination"
+    e = ee(0, {})
+    check(e["level"] == "pistol" and e["money"] == E["start"] and e["side"] == "CT", f"GSI Gegner: Pistolenrunde {e}")
+    e = ee(1, {1: T_})                                     # Gegner (CT) verlieren die Pistolenrunde
+    lost1 = t.loss_bonus(E["start_losses"] + 1) + E["kills_loss"]
+    check(e["level"] == "eco" and e["money"] == lost1 and t.loss_bonus(E["start_losses"] + 1) == 1900,
+          f"GSI Gegner: Eco nach verlorener Pistolenrunde {e}")
+    e = ee(2, {1: T_, 2: "t_win_bomb"})
+    check(e["level"] == "full" and e["money"] == lost1 - E["eco_spend"] + 2400 + E["kills_loss"], f"GSI Gegner: Kauf in Runde 3 {e}")
+    e = ee(1, {1: CT_})                                    # Gegner gewinnen die Pistolenrunde
+    check(e["level"] == "force" and e["money"] == E["win"] + E["kills_win"], f"GSI Gegner: nach gewonnener Pistole {e}")
+    e = ee(1, {1: "ct_win_defuse"}, side="CT")             # Gegner (T) verlieren nach gelegter Bombe: Bombenbonus
+    check(e["side"] == "T" and e["money"] == 1900 + E["kills_loss"] + E["plant"], f"GSI Gegner: Bombenbonus {e}")
+    e = ee(4, {1: T_, 2: T_, 3: CT_, 4: T_})               # Sieg senkt den Zähler um 1 (CS2), nicht auf 0
+    check(e["loss"] == E["start_losses"] + 2 and E["win_lowers"] == 1, f"GSI Gegner: Verlustzähler nach Sieg {e}")
+    e = ee(11, {i: "ct_win_time" for i in range(1, 12)})
+    check(e["level"] == "full" and e["money"] == E["max"] and "Geld-Reset" in e["why"][0], f"GSI Gegner: letzte Runde vor Halbzeit {e}")
+    H2 = B["half"]["scrimcomp2v2"]
+    check(ee(B["half"]["default"], {i: CT_ for i in range(1, 13)})["level"] == "pistol"
+          and ee(H2, {i: CT_ for i in range(1, H2 + 1)}, mode="scrimcomp2v2")["level"] == "pistol"
+          and ee(H2, {}, mode="premier")["level"] == "unknown", "GSI Gegner: Halbzeit (MR12, Wingman)")
+    e = ee(24, {})
+    check(e["level"] == "full" and e["money"] == E["ot_start"], f"GSI Gegner: Verlängerung {e}")
+    e = ee(5, {i: T_ for i in range(1, 6)}, sc=12)
+    check("Matchpunkt" in e["why"][0], f"GSI Gegner: Matchpunkt {e}")
+    check(ee(3, {1: T_, 2: CT_})["level"] == "unknown" and ee(3, {}, side="")is None
+          and ee(3, {}, mode="casual") is None, "GSI Gegner: fehlende Runde/Seite/Modus")
+    check(t.page_consts()["ANTI_ECO"] == t.ANTI_ECO_MIN, "GSI: Anti-Eco-Grenzen fehlen")
+    # Im Snapshot: laufende Runde, im Rundenende die nächste (round_wins von CS2 evtl. noch ohne die letzte Runde)
+    g = t.GameState()
+    s = g.update(gsi_packet(None, "live", "freezetime", 1, wins={"1": CT_}))[0]
+    check(s["enemy"] == t.enemy_econ("competitive", 1, {1: CT_}, "T", 1, 0) and s["enemy"]["level"] == "force",
+          f"GSI Gegner: Snapshot Kaufzeit {s['enemy']}")
+    p = gsi_packet(None, "live", "over", 1, wins={"1": CT_})
+    p["round"]["win_team"] = "T"
+    s = g.update(p)[0]
+    check(s["enemy"]["round"] == 3 and s["enemy"]["money"] == 1400 + E["kills_loss"] and s["enemy"]["level"] == "eco",
+          f"GSI Gegner: Snapshot Rundenende {s['enemy']}")
+
     # --- Konfigdatei (KeyValues) mit Port, Token und allen Datenblöcken
     kv = t.parse_kv(t.gsi_config_text(8733, "geheim"))["cs2-tracker"]
     check(kv["uri"] == "http://127.0.0.1:8733/api/gsi" and kv["auth"] == {"token": "geheim"}
@@ -1088,6 +1130,9 @@ def gsi_tests(work: Path) -> None:
                 check(k in t.GSI_TIP_TEXT and n >= t.METRICS[k][4] and t.metric_score(k, v) < 0
                       and tip["value"] == t.metric_fmt(k, v), f"GSI: Hinweis {tip}")
             check(len(here["tips"]) <= t.GSI_TIPS, "GSI: zu viele Hinweise")
+            ae = [m["econ"]["anti_eco"] for m in ms if m.get("econ")]
+            check(here["anti_eco"] == [sum(a[0] for a in ae), sum(a[1] for a in ae)] and here["anti_eco"][0] > 0,
+                  f"GSI: Anti-Eco-Bilanz {here['anti_eco']}")
 
             # Handy im LAN: Pakete von dort abgewiesen, Zustand lesbar, aber ohne Pfade und ohne Einrichtung
             class Phone(live.handler_cls):

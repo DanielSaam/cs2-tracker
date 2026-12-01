@@ -669,6 +669,14 @@
   .ig-buy.b-force{--bc:var(--bad)} .ig-buy.b-pistol{--bc:var(--accent)}
   .ig-buy .bh{font:700 26px/1.1 var(--hud);letter-spacing:1px;text-transform:uppercase;color:var(--bc);margin-bottom:6px}
   .ig-buy.now{border-color:var(--bc);box-shadow:inset 0 0 0 1px var(--bc)}
+  /* Gegner-Wirtschaft (Schätzung): Farbe aus deiner Sicht, Eco = gut für dich, voller Kauf = Vorsicht */
+  .ig-enemy{--ec:var(--text)} .ig-enemy.e-eco{--ec:var(--good)} .ig-enemy.e-eco_force,.ig-enemy.e-force{--ec:var(--meh)}
+  .ig-enemy.e-full{--ec:var(--bad)} .ig-enemy.e-pistol{--ec:var(--accent)}
+  .ig-enemy .eh{display:flex;align-items:baseline;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:6px}
+  .ig-enemy .eh b{font:700 24px/1.1 var(--hud);letter-spacing:1px;text-transform:uppercase;color:var(--ec)}
+  .ig-enemy .eh small{color:var(--muted);font:500 13px var(--hud);letter-spacing:.5px;font-variant-numeric:tabular-nums}
+  .ig-enemy .ew div{margin-top:3px}
+  .ig-enemy .ae{margin-top:8px;padding:6px 8px;border-left:3px solid var(--meh);background:rgba(0,0,0,.2)}
   .ig-rounds{display:flex;align-items:flex-end;gap:2px;height:56px;margin-top:12px;border-bottom:1px solid var(--line)}
   .ig-rounds i{flex:1 1 0;max-width:18px;min-height:2px;background:var(--muted)}
   .ig-rounds i.good{background:var(--good)}
@@ -4143,7 +4151,7 @@ function tips(a, recent, before, hasCmp) {
   const awp = wd.mine.find(x => x.w === "AWP");
   if (awp) { const [w, l] = awp.dist[0]; if (w + l >= 6 && w / (w + l) < 0.4) t.push(`Mit der AWP verlierst du die meisten Duelle unter 10 m (${pct(w / (w + l))} gewonnen). Halte mit ihr eher lange Winkel und weiche engen Ecken aus.`); }
   const e = a.econ;
-  if (e.antiEco[0] >= 8 && e.antiEco[1] / e.antiEco[0] < 0.8) t.push(`Gegen Eco-Runden der Gegner gewinnt ihr nur ${pct(e.antiEco[1] / e.antiEco[0])}. Mit voller Ausrüstung gegen Pistolen nicht einzeln peeken, sondern zusammen spielen und auf Distanz bleiben.`);
+  if (antiEcoWeak(e.antiEco)) t.push(`Gegen Eco-Runden der Gegner gewinnt ihr nur ${pct(e.antiEco[1] / e.antiEco[0])}. Mit voller Ausrüstung gegen Pistolen nicht einzeln peeken, sondern zusammen spielen und auf Distanz bleiben.`);
   if (e.n >= 3 && e.soloBuy + e.soloSave >= Math.max(3, e.rounds * 0.08)) t.push(`In ${e.soloBuy + e.soloSave} Runden hast du anders gekauft als dein Team (${e.soloBuy}× alleine gekauft, ${e.soloSave}× alleine gespart). Gemeinsam kaufen oder sparen gewinnt mehr Runden als ein einzelnes Gewehr.`);
   if (a.fa < a.n * 0.5) t.push(`Nur ${a.fa} Flash-Assists in ${a.n} Matches. Ein paar Popflashes für Teamkollegen lernen bringt viel.`);
   if (hasCmp) {
@@ -4618,6 +4626,26 @@ function igBuy(s) {
     <div class="bh">${b.h}</div><div>${b.t}</div></section>`;
 }
 
+// Schwäche „Anti-Eco“: volle Ausrüstung gegen Eco der Gegner zu selten gewonnen (Grenzen aus Python)
+const antiEcoWeak = a => { const A = CONST.ANTI_ECO || { rounds: 8, rate: 0.8 }; return !!a && a[0] >= A.rounds && a[1] / a[0] < A.rate; };
+const IG_ECON = { pistol: "Pistolenrunde", eco: "Eco", eco_force: "Eco oder Force", force: "Force-Buy", full: "Voller Kauf" };
+
+// Gegner-Wirtschaft: Schätzung aus Python (enemy_econ()), in Kaufzeit, Runde und Rundenende
+function igEnemy(s) {
+  const e = s.enemy, rd = s.round || {};
+  if (!e || !IG_ECON[e.level] || (s.map && s.map.phase === "gameover")) return "";
+  const nxt = rd.phase === "over" || (s.map && s.map.phase === "intermission");
+  const ae = (s.here || {}).anti_eco;
+  const warn = (e.level === "eco" || e.level === "eco_force") && antiEcoWeak(ae)
+    ? `<div class="ae">Gegen Eco gewinnt ihr nur ${pct(ae[1] / ae[0])} (${ae[0]} Runden). Nicht einzeln peeken: zusammen spielen und auf Distanz bleiben, Pistolen sind auf kurze Distanz gefährlich.</div>` : "";
+  const loss = e.loss != null ? `Verlustbonus-Stufe geschätzt ${e.loss}${e.loss_gsi != null ? `, laut CS2 ${e.loss_gsi}` : ""}. ` : "";
+  return `<section class="card ig-enemy e-${e.level}"><h2>Gegner${nxt ? ` · Runde ${e.round}` : ""} <span class="sub">Schätzung</span></h2>
+    <div class="eh"><b>${IG_ECON[e.level]}</b>${e.money != null ? `<small>≈ ${igMoney(e.money)} pro Spieler</small>` : ""}</div>
+    <div class="ew">${e.why.map(w => `<div>${esc(w)}</div>`).join("")}</div>${warn}
+    <p class="sub" style="margin-top:8px">${loss}Gerechnet aus Rundenergebnissen, Verlust- und Bombenbonus. Kills, Überlebende und gerettete Waffen der Gegner zeigt CS2 dir nicht.</p>
+  </section>`;
+}
+
 function igMatch(s) {
   const me = s.me, st = me && me.stats;
   const ref = REF("adr");
@@ -4678,7 +4706,7 @@ function igIdle(s, fresh) {
 function igHtml() {
   const s = IG, fresh = igAge() < IG_STALE();
   if (!s || !fresh || !s.map) return igIdle(s, fresh);
-  const buy = igBuy(s), first = (s.round || {}).phase === "freezetime";
+  const buy = igBuy(s) + igEnemy(s), first = (s.round || {}).phase === "freezetime";
   return igHead(s) + (first ? buy + igMe(s) : igMe(s) + buy) + igMatch(s) + igTips(s);
 }
 

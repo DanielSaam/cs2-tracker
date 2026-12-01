@@ -2851,7 +2851,7 @@ def page_consts() -> dict:
         "ALONE_M": ALONE_M, "OVERPEEK_S": OVERPEEK_S, "SESSION_GAP_H": SESSION_GAP_H, "LATE_FROM": LATE_FROM,
         "RANK_PREMIER": RANK_PREMIER, "OVERVIEW_MIN": OVERVIEW_MIN,
         "BUY": BUY_RULES, "GSI_STALE_S": GSI_STALE_S, "BOMB": {"timer": BOMB_TIMER_S, **DEFUSE_S},
-        "ROUND": {"time": ROUND_TIME_S, "freeze": FREEZE_S},
+        "ROUND": {"time": ROUND_TIME_S, "freeze": FREEZE_S}, "ANTI_ECO": ANTI_ECO_MIN,
     }
 
 
@@ -4775,6 +4775,19 @@ BUY_RULES = {
     "ot_half": 3,                                             # Verlängerung: Geld wird nach je 3 Runden zurückgesetzt
     "modes": ["competitive", "premier", "scrimcomp2v2"],      # nur dort lohnt sich ein Kauf-Tipp
 }
+# Gegner-Wirtschaft im Reiter Ingame (enemy_econ()): Geld pro Spieler nach den Standardwerten von Valve (ungeprüft wie
+# die Rundenzeit). Kills, Überlebende und gerettete Waffen der Gegner sieht man als Spieler nicht -> nur eine Schätzung
+ECON = {
+    "start": 800, "ot_start": 12500, "max": 16000,   # Startgeld je Halbzeit / Verlängerungs-Hälfte, Höchstbetrag
+    "win": 3250, "win_bomb": 3500,       # Sieg durch Eliminierung/Zeit bzw. durch Explosion/Entschärfen
+    "plant": 800,                        # T verlieren nach gelegter (entschärfter) Bombe: jeder T bekommt 800 extra
+    "start_losses": 1,                   # Verlustzähler zu Beginn jeder Hälfte: Verlierer der Pistolenrunde bekommen 1900
+    "win_lowers": 1,                     # CS2: ein Sieg senkt den Verlustzähler um 1 (statt auf 0 wie in CS:GO)
+    "kills_win": 500, "kills_loss": 150,  # geschätzte Kill-Prämien pro Spieler und Runde (Sieger / Verlierer)
+    "eco_spend": 200, "refill": 1000,    # Ausgaben in einer Eco / Nachkaufen mit behaltenen Waffen (Weste, Granaten)
+    "rifle": {"T": 3700, "CT": 4000},    # Gewehr + Weste mit Helm: ab hier kauft ein Team meist (ohne Kit/Granaten)
+}
+ANTI_ECO_MIN = {"rounds": 8, "rate": 0.8}   # Schwäche „Anti-Eco“: ab so vielen Runden, unter dieser Siegquote
 # Kurze Hinweise für die Ingame-Ansicht zu den schwächsten Kennzahlen (METRICS); Ergebniswerte (Rating, K/D) fehlen
 # bewusst: daran kann man in der nächsten Runde nichts direkt ändern
 GSI_TIP_TEXT = {
@@ -4871,12 +4884,105 @@ def gsi_tips(con, me: str, map_name: str) -> dict:
                 break
     weak.sort(key=lambda x: x[0])
     st = coach_stats(here) if here else None
+    econ = [m["econ"]["anti_eco"] for m in ms if isinstance(m.get("econ"), dict) and m["econ"].get("anti_eco")]
     return {
         "map": {"n": len(here), "won": sum(1 for m in here if m.get("result") == "W"),
                 "rating": st and st["rating"], "adr": st and st["adr"]},
+        # Volle Ausrüstung gegen Eco der Gegner über alle Maps: [Runden, gewonnen] (Hinweis bei geschätzter Gegner-Eco)
+        "anti_eco": [sum(a[0] for a in econ), sum(a[1] for a in econ)],
         "tips": [{"key": k, "label": METRICS[k][0], "value": metric_fmt(k, v), "ref": metric_fmt(k, METRICS[k][3]),
                   "map": on_map, "text": GSI_TIP_TEXT[k]} for _, k, v, on_map in weak[:GSI_TIPS]],
     }
+
+
+def econ_segment(mode: str, r: int) -> tuple[int, int, bool, int]:
+    """Runde r (0-basiert) im Geld-Abschnitt: (erste Runde des Abschnitts, Startgeld, letzte Runde vor dem Reset,
+    Siege zum Matchgewinn). Reset zur Halbzeit, am Ende der regulären Zeit und in der Verlängerung alle ot_half Runden."""
+    B = BUY_RULES
+    H, oh = B["half"].get(mode, B["half"]["default"]), B["ot_half"]
+    if r < 2 * H:
+        s0 = 0 if r < H else H
+        return s0, ECON["start"], r in (H - 1, 2 * H - 1), H + 1
+    k = (r - 2 * H) // oh
+    return 2 * H + k * oh, ECON["ot_start"], (r - 2 * H) % oh == oh - 1, H + ((r - 2 * H) // (2 * oh) + 1) * oh + 1
+
+
+def _usd(n: int) -> str:
+    """Geldbetrag wie im Dashboard (igMoney): $1.900"""
+    return "$" + f"{int(n):,}".replace(",", ".")
+
+
+def loss_bonus(c: int) -> int:
+    """Verlustbonus bei Verlustzähler c (nach der Niederlage, ab 1)."""
+    B = BUY_RULES
+    return min(B["loss_base"] + B["loss_step"] * max(c - 1, 0), B["loss_max"])
+
+
+def enemy_econ(mode: str, r: int, wins: dict, my_side: str, my_score: int, loss_gsi: int | None = None) -> dict | None:
+    """Grobe Schätzung, was die Gegner in Runde r (0-basiert) kaufen: Geld pro Spieler aus den Rundenergebnissen seit
+    dem letzten Geld-Reset nachgerechnet (Sieg-/Verlustprämie, Bombenbonus, geschätzte Kill-Prämien, angenommene
+    Käufe). wins = {Runde 1-basiert: "ct_win_elimination", …} wie map.round_wins von CS2. None = keine Schätzung."""
+    B, E = BUY_RULES, ECON
+    if mode not in B["modes"] or my_side not in ("T", "CT") or r < 0:
+        return None
+    side = "CT" if my_side == "T" else "T"
+    s0, start, last, need = econ_segment(mode, r)
+    pistol = start == E["start"]
+    full, cmax = E["rifle"][side], (B["loss_max"] - B["loss_base"]) // B["loss_step"] + 1
+    money, c, kept = start, E["start_losses"] if pistol else 0, ""
+    won_pistol, lost_last = None, False
+
+    def buy(i: int, money: int, c: int, kept: str, last_i: bool) -> tuple[str, int, str]:
+        """(Kaufart, Ausgabe, Grund) der Gegner in Runde i bei Geld money (pro Spieler)."""
+        if i == s0 and pistol:
+            return "pistol", money, f"Pistolenrunde: alle starten mit {_usd(start)}."
+        if last_i:
+            lv = "full" if money >= full else "force" if money >= B["force_min"] else "eco"
+            return lv, money, "Letzte Runde vor dem Geld-Reset: Sparen bringt ihnen nichts mehr."
+        if kept == "full":
+            return "full", min(money, E["refill"]), "Letzte Runde gewonnen: Sie behalten ihre Gewehre."
+        if money >= full:
+            return "full", full, "Genug Geld für Gewehre und Weste."
+        if i == s0 + 1 and won_pistol:
+            return "force", money, "Pistolenrunde gewonnen: meist SMGs und Weste, dazu die Kill-Prämien."
+        if kept == "force":
+            return "force", min(money, E["refill"]), "Letzte Runde gewonnen: Sie behalten ihre Waffen vom Force-Buy."
+        if money + loss_bonus(min(c + 1, cmax)) >= full:
+            return "eco", E["eco_spend"], (f"Zu wenig für Gewehr und Weste ({_usd(full)}). Nach einer Eco reicht es: "
+                                           "wahrscheinlich sparen sie.")
+        if money >= B["force_min"]:
+            # Beides kommt vor; weitergerechnet wird mit Eco (die vorsichtigere Annahme für ihr Geld)
+            return "eco_force", E["eco_spend"], "Auch nach einer Eco reicht es nicht sicher für Gewehre: Force-Buy oder Eco."
+        return "eco", min(money, E["eco_spend"]), "Kaum Geld: höchstens Pistolen."
+
+    for i in range(s0, r):
+        lv, spend, _ = buy(i, money, c, kept, False)
+        money -= spend
+        w = str(wins.get(i + 1) or wins.get(str(i + 1)) or "")
+        if not w:
+            return {"side": side, "round": r + 1, "level": "unknown", "money": None, "why": [], "loss": None,
+                    "loss_gsi": loss_gsi}
+        won = w.startswith(side.lower() + "_")
+        lost_last = not won
+        if i == s0 and pistol:
+            won_pistol = won
+        if won:
+            money += (E["win_bomb"] if w.endswith(("_bomb", "_defuse")) else E["win"]) + E["kills_win"]
+            c = max(c - E["win_lowers"], 0)
+            kept = "full" if lv == "full" else "force" if lv in ("force", "pistol") and i > s0 else ""
+        else:
+            c = min(c + 1, cmax)
+            money += loss_bonus(c) + E["kills_loss"] + (E["plant"] if side == "T" and w == "ct_win_defuse" else 0)
+            kept = ""
+        money = min(max(money, 0), E["max"])
+    lv, _, why = buy(r, money, c, kept, last or my_score == need - 1)
+    whys = [why]
+    if my_score == need - 1 and not last:
+        whys = ["Ihr habt Matchpunkt: Sie müssen kaufen, was geht.", why]
+    if lost_last and lv in ("eco", "eco_force", "force"):
+        whys.append(f"Verlustbonus zuletzt {_usd(loss_bonus(c))}, nach der nächsten Niederlage {_usd(loss_bonus(min(c + 1, cmax)))}.")
+    return {"side": side, "round": r + 1, "level": lv, "money": int(round(money / 50) * 50), "why": whys,
+            "loss": c, "loss_gsi": loss_gsi}
 
 
 def _int(v, default: int = 0) -> int:
@@ -5018,6 +5124,23 @@ class GameState:
                       "mvps": _int(ms.get("mvps")), "score": _int(ms.get("score"))},
         }
 
+    def _enemy(self, mp: dict, rd: dict, wins: dict, ct: dict, tt: dict) -> dict | None:
+        """Gegner-Wirtschaft für die laufende Runde, im Rundenende und zur Halbzeit für die nächste."""
+        side = (self.me_state or {}).get("team")
+        if not mp or side not in ("T", "CT") or mp.get("phase") not in ("live", "intermission"):
+            return None
+        nxt = rd.get("phase") == "over" or mp.get("phase") == "intermission"
+        r = (self.rn if nxt else self.rn - 1) if self.rn else _int(mp.get("round"))
+        w = {_int(k): str(v) for k, v in wins.items()}
+        win = str(rd.get("win_team") or "")
+        if nxt and r not in w and win in ("CT", "T"):
+            # Rundenende, CS2 hat round_wins noch nicht ergänzt: Ergebnis aus round.win_team und round.bomb
+            bomb = str(rd.get("bomb") or "")
+            w[r] = f"{win.lower()}_win_" + ("bomb" if bomb == "exploded" else "defuse" if bomb == "defused" else "elimination")
+        enemy_team = tt if side == "CT" else ct
+        return enemy_econ(str(mp.get("mode") or ""), r, w, side, _int((ct if side == "CT" else tt).get("score")),
+                          _int(enemy_team.get("consecutive_round_losses"), None) if enemy_team else None)
+
     def _snapshot(self, prov: dict, mp: dict, rd: dict, pl: dict, mine: bool, cd: dict) -> dict:
         # Abgeschlossene Runden: vor der laufenden, die laufende selbst ab Rundenende
         done = [r for r in sorted(self.rounds) if r < self.rn or (r == self.rn and rd.get("phase") == "over")
@@ -5025,6 +5148,7 @@ class GameState:
         dmg, k = sum(self.rounds[r]["dmg"] for r in done), sum(self.rounds[r]["k"] for r in done)
         wins, ct, tt = _obj(mp.get("round_wins")), _obj(mp.get("team_ct")), _obj(mp.get("team_t"))
         return {
+            "enemy": self._enemy(mp, rd, wins, ct, tt),
             "match": self.match_id,
             "steamid": str(prov.get("steamid") or ""),
             "map": {"name": str(mp.get("name") or ""), "mode": str(mp.get("mode") or ""), "phase": str(mp.get("phase") or ""),
