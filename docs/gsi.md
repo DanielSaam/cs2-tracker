@@ -1,0 +1,72 @@
+# Ingame-Daten (Game State Integration, GSI)
+
+Während eines Matches schickt CS2 den Spielstand per HTTP-POST an den Live-Server. Der Reiter „Ingame“ zeigt ihn live,
+vor allem fürs Handy neben der Tastatur. GSI ist von Valve für solche Tools vorgesehen (kein Eingriff ins Spiel); als
+Spieler bekommt man nur die eigenen Daten, nichts über Gegner (`allplayers*` nur für Zuschauer, darum nicht abgefragt).
+
+## Einrichtung (`gsi_install()`, `gsi_sync()`)
+
+- Datei `game/csgo/cfg/gamestate_integration_cs2tracker.cfg` in jedem CS2-Ordner aus `cs2_game_dirs()` (gleiche Suche
+  wie die Demo-Ordner, `find_cs2_replay_folders()` baut darauf auf). Inhalt aus `gsi_config_text()`: `uri`
+  `http://127.0.0.1:<Port>/api/gsi`, `timeout`/`buffer`/`throttle`/`heartbeat` (`GSI_*`), `auth.token`, Datenblöcke
+  `GSI_DATA`. CS2 liest die Datei nur beim Start → Hinweis „CS2 neu starten“.
+- Knopf im Reiter Ingame (nur am PC): `POST /api/gsi-setup` (mit `X-CS2-Tracker` wie alle Aktionen). Token
+  `gsi_token` (zufällig, `secrets.token_urlsafe`) einmal erzeugt und in `config.json` gespeichert.
+- Start der Live-Ansicht: `gsi_sync()` schreibt eine schon vorhandene Datei neu, wenn Port oder Inhalt nicht mehr passen
+  (anderer `live_port` oder belegter Port), und meldet das in der Konsole. Ohne Token oder Datei passiert nichts.
+- `parse_kv()` behandelt `//` nur außerhalb von Anführungszeichen als Kommentar (sonst zerfiel `"http://…"`).
+
+## Empfang (`LiveHandler._gsi()`, `GameState`)
+
+- **Ausnahme von den POST-Regeln:** CS2 schickt weder `X-CS2-Tracker` noch Cookies. Angenommen wird ein Paket nur von
+  `127.0.0.1`/`::1` und mit dem richtigen `auth.token` (Vergleich mit `hmac.compare_digest`); aus dem LAN immer 403. Den
+  Host prüft `_gsi()` nicht: welchen CS2 schickt, legt Valve fest, und eine fremde Webseite (auch per DNS-Rebinding)
+  kennt das Token nicht. Höchstens `GSI_MAX_BYTES` (64 KB, sonst 413), kein JSON-Objekt = 400.
+- `GameState.update()` hält den letzten Stand. Eigene Werte nur, wenn `player.steamid` = `provider.steamid`: tot zeigt
+  CS2 den beobachteten Spieler (`spec`), der eigene letzte Stand (`me`) bleibt.
+- Schaden/Kills/HS gibt CS2 nur für die laufende Runde (`round_totaldmg`, `round_kills`, `round_killhs`). Der Tracker
+  zählt pro Runde mit (Maximum), nur in den Runden-Phasen `live`/`over` (zu Beginn der Kaufzeit könnten noch Werte der
+  letzten Runde stehen) und nie im Aufwärmen. Rundennummer = `map.round + 1` aus `freezetime`/`live`; in `over` bleibt sie,
+  egal wann CS2 den Zähler erhöht. ADR/HS % nur über abgeschlossene, mitbekommene Runden (`adr_n`).
+- Neues Match: andere Map, Aufwärmen nach gezählten Runden oder Rundenzähler springt zurück (`match` zählt hoch).
+- `GET /api/gsi` = `{"state", "age", "setup"}` (`setup` mit Pfaden nur am PC). Jedes Paket geht als SSE-Ereignis `gsi`
+  an alle Browser. Konsole: „CS2 sendet Ingame-Daten.“ und „Ingame: Match auf … erkannt.“
+- Hinweise `here` = `gsi_tips()`: Map-Bilanz und die schwächsten `METRICS` (Abstand zum Richtwert, `metric_score()`) mit
+  kurzen Texten aus `GSI_TIP_TEXT`, höchstens `GSI_TIPS`. Reicht die Menge auf der Map nicht (Mindestmenge aus `METRICS`),
+  zählt der Wert über alle Maps („insgesamt“). Rating und K/D bewusst nicht. Pro Map zwischengespeichert, nach
+  `Live.refresh()` neu.
+
+## Anzeige (Reiter „Ingame“, nur Live-Ansicht)
+
+- `TABS`/`TABS_MAIN` enthalten `ingame` nur bei `LIVE`; Handy-Leiste mit 5 Hauptreitern (`--nt`). `/ingame` leitet auf
+  `/#ingame`. Kacheln, Formleiste und Karte „Letztes Match“ sind im Reiter ausgeblendet.
+- `igHtml()`: Kopf (Map, Modus, Stand CT/T mit eigener Seite, Runde, Phase/Bombe, Countdown, Rundenverlauf mit Lücke
+  zur Halbzeit), „Du“ (Geld, Ausrüstungswert, HP/Weste/Helm/Kit, Waffen mit Munition, Runde: Kills/Schaden, tot mit
+  beobachtetem Spieler), Kaufen (in der Kaufzeit vor „Du“ und hervorgehoben), „Dieses Match“ (K/A/D, ADR, HS %, MVPs,
+  Schaden pro Runde), Tipps für die Map. Ohne frische Daten (`GSI_STALE_S` = 30 s, Heartbeat 10 s) Erklärung,
+  Zustand und Einrichtung (`igTick()` prüft alle 3 s).
+- Neu gezeichnet wird nur `#ig` (`igDraw()`), nicht das ganze Dashboard. Beim Zurückkehren eines Hintergrund-Tabs
+  holt `igLoad()` den Stand nach.
+- Handy: Beginnt ein Match (`match` neu, Daten frisch), springt `igAutoTab()` einmal in den Reiter; wechselt man
+  danach selbst, bleibt es dabei. Nicht bei offenem Match-Fenster.
+- Kauf-Tipp `buyTip()` nur in Kaufzeit und Rundenende (dann für die nächste Runde), nur in `BUY_RULES.modes`. Regeln und
+  Preise nur in Python (`BUY_RULES` über `page_consts()` als `CONST.BUY`): Pistolenrunde, letzte Runde vor dem
+  Geld-Reset (Halbzeit, Ende der regulären Zeit, Verlängerung alle `ot_half`) → alles ausgeben, Geld ≥ voller Kauf →
+  voll, Geld + Verlustbonus (`loss_base` + `loss_step` × `consecutive_round_losses`, höchstens `loss_max`) ≥ voller
+  Kauf → sparen, sonst ab `force_min` Force-Buy oder sparen, darunter sparen. Teamgeld kennt man als Spieler nicht.
+
+## Testen
+
+- `run_tests.py` → `gsi_tests()`: `GameState` mit Rundenfolge (Aufwärmen, Kaufzeit mit alten Werten, Tod mit
+  beobachtetem Spieler, neues Match, Mapwechsel, Menü, Unsinn), Konfigdatei über `parse_kv()`, Einrichtung per HTTP,
+  falsches/fehlendes Token, kaputtes JSON, zu groß, Paket und Einrichtung aus dem LAN abgewiesen, SSE-Ereignis, Zustand
+  über HTTP, Map-Bilanz und Hinweise gegen `metric_values()`, Anpassung an neuen Port. `main()` biegt `cs2_game_dirs()`
+  für alle Tests auf eine künstliche Installation um (nie den echten CS2-Ordner anfassen).
+- Browser: Startkonfiguration `live-gsi` (Port 8745, `config.json` als Kopie in `%TEMP%/cs2tracker-gsi`, künstlicher
+  CS2-Ordner dort, ohne LAN) → im Reiter Ingame „Einrichten“, dann `tests/gsi_sim.py 8745 <Temp>/cs2tracker-gsi/config.json
+  de_anubis 2` schickt ein simuliertes Match (Kaufzeit, Bombe, Tod mit Zuschauen, Rundenende). Geprüft 01.12.2026 am
+  Desktop und in 375 × 812 (automatischer Wechsel in den Reiter, Kauf-Karte, nach 30 s ohne Pakete „wartet“), ohne
+  JS-Fehler; ADR und HS % gegen die gesendeten Werte nachgerechnet.
+- **Ungeprüft mit echtem CS2:** Host-Zeile der Pakete, ob `round_totaldmg` gedeckelt ist, wann `map.round` hochzählt,
+  ob Spieler `phase_countdowns` und `round.bomb` bekommen. Beim ersten echten Match die Pakete mitschreiben und hier
+  nachtragen.

@@ -68,6 +68,7 @@ DEFAULT_CONFIG = {
     "coach_auto": True,        # Live-Ansicht: Bericht für neue Matches automatisch (nur bei geschlossenem CS2)
     "lan_access": False,       # Live-Ansicht auch im WLAN (Handy), nur für gekoppelte Geräte und nur lesend
     "lan_devices": [],         # gekoppelte Geräte (Name, Datum, Prüfsumme des Tokens; das Token selbst nie)
+    "gsi_token": "",           # Ingame-Daten aus CS2: Token in game/csgo/cfg/gamestate_integration_cs2tracker.cfg
 }
 
 
@@ -87,6 +88,11 @@ def save_config(cfg: dict) -> None:
 # --------------------------------------------------------------------------- demo folders
 def find_cs2_replay_folders() -> list[Path]:
     """Sucht den CS2-Ordner 'game/csgo/replays' in allen Steam-Bibliotheken."""
+    return [d / "replays" for d in cs2_game_dirs() if (d / "replays").is_dir()]
+
+
+def cs2_game_dirs() -> list[Path]:
+    """CS2-Spielordner 'game/csgo' in allen Steam-Bibliotheken (Demos in replays/, GSI-Konfiguration in cfg/)."""
     steam_roots: list[Path] = []
     if sys.platform == "win32":
         try:
@@ -115,7 +121,7 @@ def find_cs2_replay_folders() -> list[Path]:
     found = []
     # resolve(): ~/.steam/steam ist unter Linux oft ein Link auf ~/.local/share/Steam -> nicht doppelt zählen
     for lib in dict.fromkeys(p.resolve() for p in libraries):
-        p = lib / "steamapps" / "common" / "Counter-Strike Global Offensive" / "game" / "csgo" / "replays"
+        p = lib / "steamapps" / "common" / "Counter-Strike Global Offensive" / "game" / "csgo"
         if p.is_dir() and p not in found:
             found.append(p)
     return found
@@ -705,7 +711,11 @@ def find_cs2_vpk() -> Path | None:
 def parse_kv(text: str) -> dict:
     """Valve-KeyValues (Übersichtsdateien): "key" "value" und "key" { ... }, Kommentare mit //. Schlüssel klein."""
     tokens: list[tuple[str, str]] = []           # (Text, Klammer) – Klammer "{" / "}" oder ""
-    for quoted, brace, bare in re.findall(r'"([^"]*)"|([{}])|([^\s{}"]+)', re.sub(r"//[^\n]*", "", text)):
+    # Kommentare nur außerhalb von Anführungszeichen ("uri" "http://…" in der GSI-Datei)
+    for m in re.finditer(r'"([^"]*)"|//[^\n]*|([{}])|([^\s{}"]+)', text):
+        quoted, brace, bare = m.groups()
+        if quoted is None and not brace and not bare:
+            continue
         tokens.append(("", brace) if brace else (bare or quoted, ""))
 
     def block(i: int) -> tuple[dict, int]:
@@ -2839,6 +2849,7 @@ def page_consts() -> dict:
         "metrics": {k: {"label": v[0], "fmt": v[1], "higher": v[2], "ref": v[3], "min": v[4]} for k, v in METRICS.items()},
         "ALONE_M": ALONE_M, "OVERPEEK_S": OVERPEEK_S, "SESSION_GAP_H": SESSION_GAP_H, "LATE_FROM": LATE_FROM,
         "RANK_PREMIER": RANK_PREMIER, "OVERVIEW_MIN": OVERVIEW_MIN,
+        "BUY": BUY_RULES, "GSI_STALE_S": GSI_STALE_S,
     }
 
 
@@ -4735,6 +4746,265 @@ def paint(text: str, code: str, on: bool) -> str:
     return f"\033[{code}m{text}\033[0m" if on else text
 
 
+# --------------------------------------------------------------------------- Game State Integration (GSI)
+# CS2 schickt während des Spiels den Spielstand per HTTP-POST an die Adresse aus einer Datei in game/csgo/cfg/ (von
+# Valve dafür vorgesehen, kein Eingriff ins Spiel). Als Spieler bekommt man nur die eigenen Daten, keine Gegner.
+GSI_FILE = "gamestate_integration_cs2tracker.cfg"
+GSI_PATH = "/api/gsi"
+GSI_TIMEOUT, GSI_BUFFER, GSI_THROTTLE, GSI_HEARTBEAT = 5.0, 0.1, 0.5, 10.0   # Sekunden (Werte in der cfg-Datei)
+GSI_DATA = ("provider", "map", "round", "player_id", "player_state", "player_weapons", "player_match_stats",
+            "map_round_wins", "phase_countdowns")
+GSI_MAX_BYTES = 64 << 10      # ein Paket hat ~2 KB; größere werden abgewiesen
+GSI_STALE_S = 30              # so lange ohne Paket (Heartbeat alle 10 s) gilt CS2 als geschlossen
+GSI_TIPS = 3                  # so viele Hinweise aus den eigenen Schwächen in der Ingame-Ansicht
+# Kauf-Tipp im Dashboard (buyTip()): Preise und Regeln nur hier pflegen, die Seite bekommt sie über page_consts()
+BUY_RULES = {
+    # voller Kauf: Gewehr (AK 2700 / M4 2900) + Weste mit Helm (1000) + Granaten (~600), CT dazu Defuse-Kit (400)
+    "full": {"T": 4300, "CT": 4900},
+    "force_min": 2000,                                        # darunter lohnt auch kein Force-Buy
+    "loss_base": 1400, "loss_step": 500, "loss_max": 3400,    # Verlustbonus nach 1, 2, … Niederlagen in Folge
+    "half": {"default": 12, "scrimcomp2v2": 8},               # Runden pro Halbzeit (MR12, Wingman 8)
+    "ot_half": 3,                                             # Verlängerung: Geld wird nach je 3 Runden zurückgesetzt
+    "modes": ["competitive", "premier", "scrimcomp2v2"],      # nur dort lohnt sich ein Kauf-Tipp
+}
+# Kurze Hinweise für die Ingame-Ansicht zu den schwächsten Kennzahlen (METRICS); Ergebniswerte (Rating, K/D) fehlen
+# bewusst: daran kann man in der nächsten Runde nichts direkt ändern
+GSI_TIP_TEXT = {
+    "adr": "Mehr Schaden machen: Granaten auf bekannte Positionen, Gegner anschießen statt nur auf den Kill warten.",
+    "hs": "Fadenkreuz auf Kopfhöhe halten, auf Distanz tappen statt sprayen.",
+    "kast": "Jede Runde etwas beitragen: traden, Assist, Utility oder überleben.",
+    "entry": "Opening-Duelle nicht ohne Flash nehmen, lieber als Zweiter den Trade spielen.",
+    "traded": "Näher am Team bleiben, damit du getradet wirst.",
+    "alone": f"Nicht allein sterben: höchstens {ALONE_M} m Abstand zum nächsten Mitspieler.",
+    "over": "Nach einem Kill nicht nachsetzen: zurück in Deckung, nachladen, Position wechseln.",
+    "first": "Vor dem Peek das Fadenkreuz an die Kante setzen, der erste Schuss muss sitzen.",
+    "moving": "Vor dem Schuss stehen bleiben (Counter-Strafe).",
+    "cp_v": "Fadenkreuz höher: Kopf statt Brust.",
+    "cp_h": "Fadenkreuz vorab an die Kante ziehen, an der der Gegner auftaucht.",
+    "flash_eff": "Flashes über Kopf oder hinter Ecken platzen lassen (Popflash).",
+    "flash_rate": "Mehr Flashes werfen: vor Peeks und für Mitspieler.",
+}
+
+
+def gsi_config_text(port: int, token: str) -> str:
+    """Inhalt der GSI-Datei für CS2 (KeyValues). Nur 127.0.0.1: CS2 und Tracker laufen auf demselben PC."""
+    data = "\n".join(f'        "{k}" "1"' for k in GSI_DATA)
+    return (f'"CS2-Tracker"\n{{\n    "uri" "http://127.0.0.1:{port}{GSI_PATH}"\n'
+            f'    "timeout" "{GSI_TIMEOUT}"\n    "buffer" "{GSI_BUFFER}"\n    "throttle" "{GSI_THROTTLE}"\n'
+            f'    "heartbeat" "{GSI_HEARTBEAT}"\n    "auth"\n    {{\n        "token" "{token}"\n    }}\n'
+            f'    "data"\n    {{\n{data}\n    }}\n}}\n')
+
+
+def gsi_files() -> list[Path]:
+    return [d / "cfg" / GSI_FILE for d in cs2_game_dirs()]
+
+
+def gsi_file_ok(path: Path, port: int, token: str) -> bool:
+    """Stimmt die Datei (Port, Token, Datenblöcke)? Sonst muss sie neu geschrieben werden."""
+    try:
+        return bool(token) and path.read_text(encoding="utf-8") == gsi_config_text(port, token)
+    except OSError:
+        return False
+
+
+def gsi_setup_state(cfg: dict, port: int) -> dict:
+    """Für die Ingame-Ansicht am PC: Wo liegt die Datei, ist sie aktuell?"""
+    token = str(cfg.get("gsi_token") or "")
+    files = [{"path": str(f), "exists": f.exists(), "ok": gsi_file_ok(f, port, token)} for f in gsi_files()]
+    return {"found": bool(files), "files": files, "ok": bool(files) and all(f["ok"] for f in files)}
+
+
+def gsi_install(cfg: dict, port: int) -> tuple[dict, str]:
+    """GSI-Datei in alle gefundenen CS2-Ordner schreiben (Token einmal erzeugen). (Zustand, Meldung)."""
+    files = gsi_files()
+    if not files:
+        return gsi_setup_state(cfg, port), "CS2 wurde nicht gefunden (alle Steam-Bibliotheken durchsucht)."
+    if not cfg.get("gsi_token"):
+        cfg["gsi_token"] = secrets.token_urlsafe(24)
+        save_config(cfg)
+    try:
+        for f in files:
+            f.parent.mkdir(exist_ok=True)
+            f.write_text(gsi_config_text(port, cfg["gsi_token"]), encoding="utf-8")
+    except OSError as e:
+        return gsi_setup_state(cfg, port), f"Konnte die Datei nicht schreiben: {e}"
+    return gsi_setup_state(cfg, port), "Ingame-Daten eingerichtet. CS2 einmal neu starten, dann kommen die Daten."
+
+
+def gsi_sync(cfg: dict, port: int) -> str:
+    """Beim Start der Live-Ansicht: schon eingerichtete Datei an einen anderen Port anpassen. Meldung oder ""."""
+    token = str(cfg.get("gsi_token") or "")
+    stale = [f for f in gsi_files() if token and f.exists() and not gsi_file_ok(f, port, token)]
+    if not stale:
+        return ""
+    try:
+        for f in stale:
+            f.write_text(gsi_config_text(port, token), encoding="utf-8")
+    except OSError as e:
+        return f"Ingame-Daten: Datei konnte nicht angepasst werden ({e})."
+    return f"Ingame-Daten: Datei auf Port {port} angepasst. Läuft CS2 schon, einmal neu starten."
+
+
+def gsi_tips(con, me: str, map_name: str) -> dict:
+    """Map-Bilanz und die schwächsten Kennzahlen (Abstand zum Richtwert) auf dieser Map. Reicht die Datenmenge der
+    Map nicht (Mindestmenge aus METRICS), zählt der Wert über alle Maps."""
+    ms = load_matches(con, me)
+    here = [m for m in ms if m.get("map") == map_name]
+    v_here, v_all = metric_values(here) if here else {}, metric_values(ms) if ms else {}
+    weak = []
+    for k, text in GSI_TIP_TEXT.items():
+        mn = METRICS[k][4]
+        for vals, on_map in ((v_here, True), (v_all, False)):
+            v, n = vals.get(k, (None, 0))
+            if v is not None and n >= mn:
+                sc = metric_score(k, v)
+                if sc < 0:
+                    weak.append((sc, k, v, on_map))
+                break
+    weak.sort(key=lambda x: x[0])
+    st = coach_stats(here) if here else None
+    return {
+        "map": {"n": len(here), "won": sum(1 for m in here if m.get("result") == "W"),
+                "rating": st and st["rating"], "adr": st and st["adr"]},
+        "tips": [{"key": k, "label": METRICS[k][0], "value": metric_fmt(k, v), "ref": metric_fmt(k, METRICS[k][3]),
+                  "map": on_map, "text": GSI_TIP_TEXT[k]} for _, k, v, on_map in weak[:GSI_TIPS]],
+    }
+
+
+def _int(v, default: int = 0) -> int:
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return default
+
+
+def _obj(x) -> dict:
+    return x if isinstance(x, dict) else {}
+
+
+class GameState:
+    """Letzter Spielstand aus CS2 plus selbst mitgezählte Werte pro Runde: CS2 schickt Schaden und Kills nur für die
+    laufende Runde, ADR über das Match gibt es also nur über die Runden, die der Tracker mitbekommen hat."""
+
+    def __init__(self, tips=None):
+        self.lock = threading.Lock()
+        self.tips_for = tips          # Map -> gsi_tips() (None = ohne Datenbank)
+        self.tips_cache: dict[str, dict] = {}
+        self.match_id = 0
+        self.map_name = ""
+        self.rounds: dict[int, dict] = {}   # Runde (1-basiert) -> {"dmg", "k", "hs"}
+        self.rn = 0                   # laufende Runde (1-basiert), 0 = unbekannt
+        self.me_state: dict | None = None   # letzter eigener Stand (tot zeigt CS2 den beobachteten Spieler)
+        self.snap: dict | None = None
+        self.at = 0.0
+        self.packets = 0
+
+    def tips(self, name: str) -> dict | None:
+        if not self.tips_for or not name:
+            return None
+        with self.lock:
+            hit = self.tips_cache.get(name)
+        if hit is None:
+            try:
+                hit = self.tips_for(name)
+            except Exception as e:    # Hinweise sind Beiwerk, das Paket selbst soll nie scheitern
+                if os.environ.get("CS2_DEBUG"):
+                    traceback.print_exc()
+                hit = {"error": str(e)}
+            with self.lock:
+                self.tips_cache[name] = hit
+        return hit
+
+    def forget_tips(self) -> None:
+        """Neue Matches ausgewertet: Hinweise beim nächsten Paket neu berechnen."""
+        with self.lock:
+            self.tips_cache.clear()
+
+    def update(self, d: dict, now: float | None = None) -> tuple[dict, bool]:
+        """Paket übernehmen. (Snapshot, neues Match erkannt)."""
+        prov, mp, rd, pl = _obj(d.get("provider")), _obj(d.get("map")), _obj(d.get("round")), _obj(d.get("player"))
+        me = str(prov.get("steamid") or "")
+        mine = bool(pl and me and str(pl.get("steamid") or "") == me)
+        new = False
+        with self.lock:
+            self.packets += 1
+            self.at = now or time.time()
+            if mp:
+                name, r, phase = str(mp.get("name") or ""), _int(mp.get("round")), str(mp.get("phase") or "")
+                rphase = str(rd.get("phase") or "")
+                # Neues Match: andere Map, Aufwärmen nach gezählten Runden oder der Rundenzähler springt zurück
+                if name != self.map_name or (phase == "warmup" and self.rounds) or (self.rn and r + 1 < self.rn):
+                    self.match_id += 1
+                    self.map_name, self.rounds, self.rn, self.me_state = name, {}, 0, None
+                    new = True
+                if phase != "warmup" and rphase in ("freezetime", "live"):
+                    self.rn = r + 1          # in „over“ bleibt die Runde, egal wann CS2 den Zähler erhöht
+                st = _obj(pl.get("state"))
+                # Nur in „live“/„over“ mitzählen: zu Beginn der Kaufzeit stehen eventuell noch Werte der letzten Runde
+                if mine and st and phase != "warmup" and self.rn and rphase in ("live", "over"):
+                    e = self.rounds.setdefault(self.rn, {"dmg": 0, "k": 0, "hs": 0})
+                    e["dmg"] = max(e["dmg"], _int(st.get("round_totaldmg")))
+                    e["k"] = max(e["k"], _int(st.get("round_kills")))
+                    e["hs"] = max(e["hs"], _int(st.get("round_killhs")))
+            if mine:
+                self.me_state = self._me(pl)
+            snap = self.snap = self._snapshot(prov, mp, rd, pl, mine, _obj(d.get("phase_countdowns")))
+        if snap["map"]:
+            snap = dict(snap, here=self.tips(snap["map"]["name"]))
+        return snap, new
+
+    @staticmethod
+    def _me(pl: dict) -> dict:
+        st, ms = _obj(pl.get("state")), _obj(pl.get("match_stats"))
+        weapons = []
+        for _, w in sorted(_obj(pl.get("weapons")).items(), key=lambda kv: _int(kv[0].rsplit("_", 1)[-1])):
+            w = _obj(w)
+            weapons.append({"name": str(w.get("name") or "").replace("weapon_", ""), "type": str(w.get("type") or ""),
+                            "clip": w.get("ammo_clip"), "clip_max": w.get("ammo_clip_max"),
+                            "reserve": w.get("ammo_reserve"), "active": w.get("state") == "active"})
+        return {
+            "name": str(pl.get("name") or ""), "team": str(pl.get("team") or ""),
+            "health": _int(st.get("health")), "armor": _int(st.get("armor")), "helmet": bool(st.get("helmet")),
+            "kit": bool(st.get("defusekit")), "money": _int(st.get("money")), "equip": _int(st.get("equip_value")),
+            "flashed": _int(st.get("flashed")), "rk": _int(st.get("round_kills")), "rhs": _int(st.get("round_killhs")),
+            "rdmg": _int(st.get("round_totaldmg")), "weapons": weapons,
+            "stats": {"k": _int(ms.get("kills")), "a": _int(ms.get("assists")), "d": _int(ms.get("deaths")),
+                      "mvps": _int(ms.get("mvps")), "score": _int(ms.get("score"))},
+        }
+
+    def _snapshot(self, prov: dict, mp: dict, rd: dict, pl: dict, mine: bool, cd: dict) -> dict:
+        # Abgeschlossene Runden: vor der laufenden, die laufende selbst ab Rundenende
+        done = [r for r in sorted(self.rounds) if r < self.rn or (r == self.rn and rd.get("phase") == "over")
+                or mp.get("phase") == "gameover"]
+        dmg, k = sum(self.rounds[r]["dmg"] for r in done), sum(self.rounds[r]["k"] for r in done)
+        wins, ct, tt = _obj(mp.get("round_wins")), _obj(mp.get("team_ct")), _obj(mp.get("team_t"))
+        return {
+            "match": self.match_id,
+            "steamid": str(prov.get("steamid") or ""),
+            "map": {"name": str(mp.get("name") or ""), "mode": str(mp.get("mode") or ""), "phase": str(mp.get("phase") or ""),
+                    "round": _int(mp.get("round")), "ct": _int(ct.get("score")), "t": _int(tt.get("score")),
+                    "ct_loss": _int(ct.get("consecutive_round_losses")), "t_loss": _int(tt.get("consecutive_round_losses")),
+                    "wins": [str(wins[r]) for r in sorted(wins, key=_int)]} if mp else None,
+            "round": {"n": self.rn, "phase": str(rd.get("phase") or ""), "bomb": str(rd.get("bomb") or ""),
+                      "win": str(rd.get("win_team") or "")} if mp else None,
+            "countdown": {"phase": str(cd.get("phase") or ""), "s": cd.get("phase_ends_in")} if cd else None,
+            "activity": str(pl.get("activity") or ""),
+            "me": self.me_state,
+            "spec": "" if mine or not pl else str(pl.get("name") or ""),   # tot: CS2 zeigt den beobachteten Spieler
+            "rounds": [[r, self.rounds[r]["dmg"], self.rounds[r]["k"], self.rounds[r]["hs"]] for r in sorted(self.rounds)],
+            "adr": round(dmg / len(done), 1) if done else None, "adr_n": len(done),
+            "hs": round(sum(self.rounds[r]["hs"] for r in done) / k, 3) if k else None,
+        }
+
+    def get(self) -> tuple[dict | None, float | None]:
+        """(letzter Snapshot, Alter in Sekunden; None = noch kein Paket)."""
+        with self.lock:
+            snap, at = self.snap, self.at
+        if snap and snap["map"]:
+            snap = dict(snap, here=self.tips(snap["map"]["name"]))
+        return snap, (time.time() - at) if at else None
+
+
 class Live:
     """Zustand der Live-Ansicht: Hintergrund-Thread (Download, Auswertung), Daten für das Dashboard,
     Push an alle offenen Browser-Tabs (Server-Sent Events)."""
@@ -4774,6 +5044,8 @@ class Live:
         self.handler_cls: type | None = None
         self.pair: dict | None = None        # {"pin", "until", "tries"}
         self.lan_seen: dict[str, str] = {}   # Geräte-ID -> zuletzt gesehen (nur im Speicher)
+        self.game = GameState(self.gsi_tips)  # Spielstand aus CS2 (Game State Integration)
+        self.gsi_note = ""                    # Meldung von gsi_sync() beim Start
         self.status = {"app": "cs2-tracker", "busy": "", "msg": "", "checked": "", "cs2": False,
                        "auto_download": bool(cfg.get("auto_download")), "version": 0,
                        "coach_model": str(cfg.get("coach_model") or ""), "coach": "", "clip": ""}
@@ -4918,6 +5190,23 @@ class Live:
             self.log(f"Gerät entfernt: {gone[0]}")
         return self.lan_state()
 
+    # --- Ingame-Daten aus CS2 (GSI)
+    def gsi_tips(self, map_name: str) -> dict:
+        con = db()
+        try:
+            return gsi_tips(con, self.me, map_name)
+        finally:
+            con.close()
+
+    def gsi(self, data: dict) -> None:
+        first = not self.game.packets
+        snap, new = self.game.update(data)
+        if first:
+            self.log("CS2 sendet Ingame-Daten.")
+        if new and snap["map"] and snap["map"]["name"]:
+            self.log(f"Ingame: Match auf {snap['map']['name']} erkannt.")
+        self.publish("gsi", {"state": snap, "age": 0})
+
     # --- Daten
     def refresh(self, con, new: list[dict] | None = None, static: bool = True) -> None:
         """Daten einmal bauen: dashboard.html schreiben (static), /api/data bereitstellen, Browser benachrichtigen."""
@@ -4937,6 +5226,7 @@ class Live:
             self.known = known
             self.status["version"] = self.version
             version = self.version
+        self.game.forget_tips()      # Schwächen auf der Map können sich mit neuen Matches ändern
         self.publish("data", {"version": version, "new": new or []})
 
     # --- Hintergrund-Thread
@@ -5248,6 +5538,14 @@ class LiveHandler(BaseHTTPRequestHandler):
             return self._send(200, raw, "application/json; charset=utf-8")
         if path == "/api/status":
             return self._json(self.live.snapshot())
+        if path == "/ingame":
+            return self._send(302, b"", extra={"Location": "/#ingame"})
+        if path == GSI_PATH:
+            snap, age = self.live.game.get()
+            out = {"state": snap, "age": age}
+            if who == "local":       # Pfade auf dem PC gehen das Handy nichts an
+                out["setup"] = gsi_setup_state(self.live.cfg, self.live.port)
+            return self._json(out)
         if path == "/api/clip-check":
             items = clip_requirements()
             return self._json({"ok": all(i["ok"] for i in items), "items": items})
@@ -5310,6 +5608,8 @@ class LiveHandler(BaseHTTPRequestHandler):
     do_HEAD = do_GET
 
     def do_POST(self) -> None:
+        if urllib.parse.urlsplit(self.path).path == GSI_PATH:
+            return self._gsi()
         who = self._who()
         if not who or self.headers.get(LIVE_HEADER) != "1":
             return self._send(403, b"Nicht erlaubt")
@@ -5377,6 +5677,10 @@ class LiveHandler(BaseHTTPRequestHandler):
             if not all(i["ok"] for i in items):
                 return self._json({"ok": False, "setup": items}, 409)
             return self._json({"ok": True, "queued": self.live.clip_request(file, kind)})
+        if path == "/api/gsi-setup":
+            st, msg = gsi_install(self.live.cfg, self.live.port)
+            self.live.log(msg)
+            return self._json({"ok": st["ok"], "msg": msg, "setup": st})
         if path == "/api/config":
             if isinstance(body.get("auto_download"), bool):
                 cfg = self.live.cfg
@@ -5386,6 +5690,30 @@ class LiveHandler(BaseHTTPRequestHandler):
                 self.live.set_status(auto_download=cfg["auto_download"])
             return self._json({"ok": True})
         self._send(404, b"Nicht gefunden")
+
+    def _gsi(self) -> None:
+        """Paket von CS2. CS2 schickt weder die Kopfzeile X-CS2-Tracker noch Cookies, darum hier eine Ausnahme von den
+        POST-Regeln: nur Absender dieser PC, dazu das Token aus der GSI-Datei (zufällig, steht nur in config.json und
+        in der cfg-Datei). Die Host-Zeile wird nicht geprüft: eine fremde Webseite (auch per DNS-Rebinding) kennt das
+        Token nicht, und welchen Host CS2 schickt, legt Valve fest."""
+        import hmac
+        ip = self.client_address[0]
+        if not (ip in ("127.0.0.1", "::1") or ip.startswith("::ffff:127.")):
+            return self._send(403, b"Nur vom PC selbst")
+        n = _int(self.headers.get("Content-Length"), -1)
+        if n > GSI_MAX_BYTES:
+            return self._send(413, b"Zu gross")
+        try:
+            body = json.loads(self.rfile.read(n)) if n > 0 else None
+        except (ValueError, OSError):
+            body = None
+        if not isinstance(body, dict):
+            return self._send(400, b"Kein JSON")
+        token, got = str(self.live.cfg.get("gsi_token") or ""), _obj(body.get("auth")).get("token")
+        if not token or not isinstance(got, str) or not hmac.compare_digest(got.encode("utf-8"), token.encode("utf-8")):
+            return self._send(403, b"Falsches Token")
+        self.live.gsi(body)
+        self._send(200, b"")
 
     def _sse(self, event: str, data: dict) -> None:
         self.wfile.write(f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n".encode("utf-8"))
@@ -5450,6 +5778,7 @@ def start_live(con, cfg: dict, me: str, port: int | None = None) -> tuple[LiveSe
                 return None, live, p
             continue
         live.port, live.lan_bound = srv.server_address[1], host == "0.0.0.0"
+        live.gsi_note = gsi_sync(cfg, live.port)   # Ingame-Daten: eingerichtete Datei zeigt sonst auf den alten Port
         threading.Thread(target=live.run, name="live-worker", daemon=True).start()
         threading.Thread(target=live.coach_run, name="live-coach", daemon=True).start()
         threading.Thread(target=live.clip_run, name="live-clip", daemon=True).start()
@@ -5482,6 +5811,8 @@ def serve(con, cfg: dict, me: str, open_browser: bool = True) -> None:
               f"  Koppeln im Dashboard über „Handy“."
               + (" Fragt Windows nach der Firewall: nur „Private Netzwerke“ erlauben." if sys.platform == "win32" else "")
               + "\n")
+    if live.gsi_note:
+        print(f"  {live.gsi_note}\n")
     if open_browser:
         webbrowser.open(url)
     try:

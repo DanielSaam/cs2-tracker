@@ -889,6 +889,217 @@ def lan_tests(work: Path) -> None:
     check("Fehler im Hintergrund" not in buf.getvalue(), "LAN: Fehler im Hintergrund-Thread\n" + buf.getvalue()[-800:])
 
 
+def gsi_packet(token: str | None, map_phase="live", round_phase="live", rnd=0, dmg=0, kills=0, hs=0, mine=True,
+               map_name="de_mirage", health=100, money=3250, bomb=None, wins=None) -> dict:
+    """GSI-Paket wie von CS2 (Aufbau aus echten Paketen: provider, map, round, player mit state/match_stats/weapons)."""
+    p = {
+        "provider": {"name": "Counter-Strike: Global Offensive", "appid": 730, "version": 14070, "steamid": ME,
+                     "timestamp": 1764600000},
+        "map": {"mode": "competitive", "name": map_name, "phase": map_phase, "round": rnd,
+                "team_ct": {"score": 2, "consecutive_round_losses": 0, "timeouts_remaining": 1},
+                "team_t": {"score": 1, "consecutive_round_losses": 2, "timeouts_remaining": 1},
+                "round_wins": wins or {"1": "ct_win_elimination", "2": "t_win_bomb", "3": "ct_win_defuse"}},
+        "round": {"phase": round_phase, **({"bomb": bomb} if bomb else {})},
+        "player": {"steamid": ME if mine else "76561198000000099", "name": "Ich" if mine else "Mitspieler",
+                   "observer_slot": 1, "team": "T", "activity": "playing",
+                   "match_stats": {"kills": 7, "assists": 2, "deaths": 3, "mvps": 1, "score": 18},
+                   "state": {"health": health, "armor": 100, "helmet": True, "flashed": 0, "smoked": 0, "burning": 0,
+                             "money": money, "round_kills": kills, "round_killhs": hs, "round_totaldmg": dmg,
+                             "equip_value": 4700},
+                   "weapons": {"weapon_0": {"name": "weapon_knife_t", "type": "Knife", "state": "holstered"},
+                               "weapon_2": {"name": "weapon_ak47", "type": "Rifle", "ammo_clip": 25, "ammo_clip_max": 30,
+                                            "ammo_reserve": 90, "state": "active"},
+                               "weapon_1": {"name": "weapon_glock", "type": "Pistol", "ammo_clip": 20,
+                                            "ammo_clip_max": 20, "ammo_reserve": 120, "state": "holstered"},
+                               "weapon_3": {"name": "weapon_flashbang", "type": "Grenade", "ammo_reserve": 2,
+                                            "state": "holstered"}}},
+        "phase_countdowns": {"phase": round_phase, "phase_ends_in": "12.4"},
+    }
+    if token is not None:
+        p["auth"] = {"token": token}
+    return p
+
+
+def gsi_tests(work: Path) -> None:
+    """Game State Integration: Konfigdatei, Empfang nur vom PC mit Token, Ereignis an die Browser, Zustand und
+    selbst gezählte Runden (ADR), Hinweise aus den eigenen Schwächen auf der Map."""
+    import http.client
+    import threading
+
+    # --- GameState direkt: Rundenwechsel, Tod (CS2 zeigt dann den beobachteten Spieler), neues Match
+    g = t.GameState()
+    seq = [  # (Map-Phase, Runden-Phase, Rundenzähler, Schaden, Kills, HS, eigener Spieler)
+        ("warmup", "live", 0, 55, 1, 0, True),        # Aufwärmen zählt nicht
+        ("live", "freezetime", 0, 0, 0, 0, True),
+        ("live", "live", 0, 80, 1, 1, True),
+        ("live", "over", 0, 120, 2, 1, True),
+        ("live", "over", 1, 120, 2, 1, True),          # CS2 erhöht den Zähler noch im Rundenende
+        ("live", "freezetime", 1, 120, 2, 1, True),    # Kaufzeit: alte Werte stehen noch da, zählen nicht
+        ("live", "live", 1, 30, 0, 0, True),
+        ("live", "live", 1, 0, 0, 0, False),           # tot: Werte eines Mitspielers dürfen nicht zählen
+        ("live", "over", 1, 260, 3, 3, False),
+        ("live", "freezetime", 2, 0, 0, 0, True),
+    ]
+    snaps = [g.update(gsi_packet(None, a, b, r, d, k, h, mine))[0] for a, b, r, d, k, h, mine in seq]
+    s = snaps[-1]
+    check(s["rounds"] == [[1, 120, 2, 1], [2, 30, 0, 0]], f"GSI: Runden falsch mitgezählt {s['rounds']}")
+    check(s["adr"] == 75.0 and s["adr_n"] == 2 and s["hs"] == 0.5 and s["round"]["n"] == 3,
+          f"GSI: ADR {s['adr']} über {s['adr_n']}, HS {s['hs']}, Runde {s['round']['n']}")
+    check(snaps[3]["adr"] == 120.0 and snaps[3]["adr_n"] == 1 and snaps[2]["adr"] is None,
+          "GSI: laufende Runde zählt erst ab Rundenende")
+    check(snaps[7]["spec"] == "Mitspieler" and snaps[7]["me"]["name"] == "Ich" and snaps[7]["me"]["rdmg"] == 30,
+          "GSI: beobachteter Spieler statt eigener Werte")
+    me = s["me"]
+    check([w["name"] for w in me["weapons"]] == ["knife_t", "glock", "ak47", "flashbang"]
+          and me["weapons"][2]["active"] and me["weapons"][2]["clip"] == 25 and me["weapons"][3]["reserve"] == 2,
+          f"GSI: Waffen {me['weapons']}")
+    check(me["money"] == 3250 and me["equip"] == 4700 and me["helmet"] and me["team"] == "T"
+          and me["stats"] == {"k": 7, "a": 2, "d": 3, "mvps": 1, "score": 18}, f"GSI: eigener Stand {me}")
+    m = s["map"]
+    check(m["name"] == "de_mirage" and m["ct"] == 2 and m["t"] == 1 and m["t_loss"] == 2
+          and m["wins"] == ["ct_win_elimination", "t_win_bomb", "ct_win_defuse"], f"GSI: Map {m}")
+    mid = s["match"]
+    s2, new = g.update(gsi_packet(None, "warmup", "live", 0))          # nächstes Match auf derselben Map
+    check(new and s2["match"] == mid + 1 and s2["rounds"] == [] and s2["adr"] is None, "GSI: neues Match nicht erkannt")
+    s3, new = g.update(gsi_packet(None, "live", "live", 4, map_name="de_inferno"))
+    check(new and s3["map"]["name"] == "de_inferno", "GSI: Mapwechsel nicht erkannt")
+    s4, new = g.update({"provider": {"steamid": ME}, "player": {"steamid": ME, "activity": "menu"}})
+    check(not new and s4["map"] is None and s4["activity"] == "menu", "GSI: Menü ohne Map falsch")
+    g.update({"map": "kaputt", "player": [1, 2], "round": None})      # Unsinn darf nicht abstürzen
+
+    # --- Konfigdatei (KeyValues) mit Port, Token und allen Datenblöcken
+    kv = t.parse_kv(t.gsi_config_text(8733, "geheim"))["cs2-tracker"]
+    check(kv["uri"] == "http://127.0.0.1:8733/api/gsi" and kv["auth"] == {"token": "geheim"}
+          and set(kv["data"]) == set(t.GSI_DATA) and all(v == "1" for v in kv["data"].values())
+          and float(kv["throttle"]) == t.GSI_THROTTLE and float(kv["heartbeat"]) == t.GSI_HEARTBEAT
+          and float(kv["buffer"]) == t.GSI_BUFFER, f"GSI: Konfigdatei {kv}")
+    check(not any(k.startswith("allplayers") for k in kv["data"]), "GSI: Zuschauer-Blöcke in der Konfigdatei")
+
+    game = work / "cs2" / "game" / "csgo"
+    f = game / "cfg" / t.GSI_FILE
+    cfg = t.load_config()
+    cfg["gsi_token"] = ""
+    t.save_config(cfg)
+    con = t.db()
+    buf = io.StringIO()
+    srv = lan = None
+
+    def req(p, method, path, headers=None, body=None, host=None):
+        c = http.client.HTTPConnection("127.0.0.1", p, timeout=10)
+        c.request(method, path, body=body, headers={"Host": host or f"127.0.0.1:{p}", **(headers or {})})
+        r = c.getresponse()
+        data = r.read()
+        c.close()
+        return r.status, data
+
+    try:
+        with redirect_stdout(buf):
+            srv, live, port = t.start_live(con, cfg, ME, port=0)
+            threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True).start()
+            post = lambda pkt, host=None, raw=None: req(port, "POST", t.GSI_PATH, {"Content-Type": "application/json"},
+                                                        raw if raw is not None else json.dumps(pkt).encode(), host)
+
+            code, body = req(port, "GET", t.GSI_PATH)
+            st = json.loads(body)
+            check(code == 200 and st["state"] is None and st["age"] is None and not st["setup"]["ok"]
+                  and st["setup"]["files"] == [{"path": str(f), "exists": False, "ok": False}], f"GSI: Zustand vor Einrichtung {st}")
+            check(post(gsi_packet(""))[0] == 403 and post(gsi_packet(None))[0] == 403, "GSI: Paket ohne eingerichtetes Token angenommen")
+
+            # Einrichten nur vom PC mit Kopfzeile (wie alle Aktionen); Token landet in config.json und in der Datei
+            check(req(port, "POST", "/api/gsi-setup", {"Content-Type": "application/json"}, b"{}")[0] == 403,
+                  "GSI: Einrichtung ohne X-CS2-Tracker")
+            code, body = req(port, "POST", "/api/gsi-setup", {t.LIVE_HEADER: "1", "Content-Type": "application/json"}, b"{}")
+            st = json.loads(body)
+            token = json.loads(t.CONFIG_PATH.read_text(encoding="utf-8")).get("gsi_token") or ""
+            check(code == 200 and st["ok"] and st["setup"]["ok"] and len(token) >= 24 and f.is_file()
+                  and f.read_text(encoding="utf-8") == t.gsi_config_text(port, token), f"GSI: Einrichtung {code} {st}")
+            check("neu starten" in st["msg"], "GSI: Hinweis auf Neustart von CS2 fehlt")
+
+            # Empfang: falsches/fehlendes Token, kaputtes JSON, zu groß, fremder Absender
+            q = live.subscribe()
+            check(post(gsi_packet("falsch"))[0] == 403 and post(gsi_packet(None))[0] == 403
+                  and post(gsi_packet(token[:-1]))[0] == 403, "GSI: falsches Token angenommen")
+            check(post(None, raw=b"{kaputt")[0] == 400 and post(None, raw=b"[1]")[0] == 400, "GSI: kaputtes JSON angenommen")
+            big = json.dumps(dict(gsi_packet(token), pad="x" * t.GSI_MAX_BYTES)).encode()
+            check(post(None, raw=big)[0] == 413, "GSI: zu großes Paket angenommen")
+            check(q.empty() and live.game.packets == 0, "GSI: abgewiesenes Paket verarbeitet")
+            # CS2 schickt keinen X-CS2-Tracker: angenommen nur mit Token; der Host spielt keine Rolle (siehe _gsi())
+            check(post(gsi_packet(token, "live", "freezetime", 3), host="localhost")[0] == 200, "GSI: gültiges Paket abgewiesen")
+            ev, data = q.get(timeout=5)
+            while ev != "gsi":          # davor kommt die Statusmeldung „CS2 sendet Ingame-Daten.“
+                ev, data = q.get(timeout=5)
+            check(ev == "gsi" and data["age"] == 0 and data["state"]["map"]["name"] == "de_mirage"
+                  and data["state"]["round"]["phase"] == "freezetime", f"GSI: Ereignis {ev} {data}")
+            for pkt in (gsi_packet(token, "live", "live", 3, 50, 1, 1), gsi_packet(token, "live", "over", 3, 101, 1, 1, bomb="planted")):
+                check(post(pkt)[0] == 200, "GSI: Paket abgewiesen")
+            code, body = req(port, "GET", t.GSI_PATH)
+            st = json.loads(body)
+            s = st["state"]
+            check(s["rounds"] == [[4, 101, 1, 1]] and s["adr"] == 101.0 and s["round"]["bomb"] == "planted"
+                  and 0 <= st["age"] < 5 and st["setup"]["ok"], f"GSI: Zustand über HTTP {st}")
+            check("CS2 sendet Ingame-Daten." in buf.getvalue() and "Match auf de_mirage erkannt" in buf.getvalue(),
+                  "GSI: Konsolenmeldung fehlt")
+
+            # Hinweise aus den eigenen Schwächen auf der Map (Testdaten aus der Datenbank)
+            ms = t.load_matches(con, ME)
+            name = ms[0]["map"]
+            check(post(gsi_packet(token, "live", "live", 0, map_name=name))[0] == 200, "GSI: Paket abgewiesen")
+            here = json.loads(req(port, "GET", t.GSI_PATH)[1])["state"]["here"]
+            on = [m for m in ms if m["map"] == name]
+            check(here["map"]["n"] == len(on) and here["map"]["won"] == sum(m["result"] == "W" for m in on)
+                  and abs(here["map"]["adr"] - sum(m["damage"] for m in on) / sum(m["rounds"] for m in on)) < 1e-9,
+                  f"GSI: Map-Bilanz {here['map']}")
+            vals = t.metric_values(on)
+            allv = t.metric_values(ms)
+            for tip in here["tips"]:
+                k = tip["key"]
+                v, n = vals[k] if tip["map"] else allv[k]
+                check(k in t.GSI_TIP_TEXT and n >= t.METRICS[k][4] and t.metric_score(k, v) < 0
+                      and tip["value"] == t.metric_fmt(k, v), f"GSI: Hinweis {tip}")
+            check(len(here["tips"]) <= t.GSI_TIPS, "GSI: zu viele Hinweise")
+
+            # Handy im LAN: Pakete von dort abgewiesen, Zustand lesbar, aber ohne Pfade und ohne Einrichtung
+            class Phone(live.handler_cls):
+                def __init__(self, request, client_address, server):
+                    super().__init__(request, ("192.168.1.50", client_address[1]), server)
+
+            lan = t.LiveServer(("127.0.0.1", 0), Phone)
+            threading.Thread(target=lan.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True).start()
+            lp = lan.server_address[1]
+            live.cfg["lan_access"] = True
+            live.lan_pair_start()
+            dev_token, _ = live.lan_pair(live.pair["pin"], "Testhandy")
+            C = {"Cookie": f"{t.LAN_COOKIE}={dev_token}", t.LIVE_HEADER: "1", "Content-Type": "application/json"}
+            lan_host = f"192.168.1.20:{lp}"
+            n = live.game.packets
+            check(req(lp, "POST", t.GSI_PATH, C, json.dumps(gsi_packet(token)).encode(), lan_host)[0] == 403
+                  and live.game.packets == n, "GSI: Paket aus dem LAN angenommen")
+            code, body = req(lp, "GET", t.GSI_PATH, C, host=lan_host)
+            st = json.loads(body)
+            check(code == 200 and st["state"]["map"]["name"] == name and "setup" not in st, f"GSI: Handy-Zustand {code}")
+            check(req(lp, "POST", "/api/gsi-setup", C, b"{}", lan_host)[0] == 403, "GSI: Einrichtung vom Handy")
+            code = req(lp, "GET", "/ingame", {"Cookie": C["Cookie"]}, host=lan_host)[0]
+            check(code == 302, f"GSI: /ingame am Handy {code}")
+
+            # Anderer Port beim nächsten Start: Datei wird angepasst, danach nichts mehr zu tun
+            msg = t.gsi_sync(live.cfg, port + 1)
+            check("angepasst" in msg and f.read_text(encoding="utf-8") == t.gsi_config_text(port + 1, token)
+                  and t.gsi_sync(live.cfg, port + 1) == "", f"GSI: Anpassung an neuen Port {msg!r}")
+    finally:
+        if lan:
+            lan.shutdown()
+            lan.server_close()
+        if srv:
+            live.stop.set()
+            srv.shutdown()
+            srv.server_close()
+        con.close()
+        cfg = t.load_config()
+        cfg["gsi_token"], cfg["lan_access"], cfg["lan_devices"] = "", False, []
+        t.save_config(cfg)
+    check("Fehler im Hintergrund" not in buf.getvalue(), "GSI: Fehler im Hintergrund-Thread\n" + buf.getvalue()[-800:])
+
+
 def coach_tests(work: Path) -> None:
     """KI-Coach mit einem OpenAI-kompatiblen Attrappen-Server: Fakten, Zahlenprüfung mit Nachfrage, Speicherung,
     Fehler, Live-Server (von Hand, automatisch für neue Matches, nicht bei laufendem CS2)."""
@@ -1365,8 +1576,12 @@ def dashboard_checks(html: str) -> None:
           "Dashboard: Reiter Clips fehlt oder wird nicht gerendert")
     # Handy: Hauptreiter der Leiste unten und Kurznamen müssen echte Reiter sein, Handy-Regeln vorhanden
     tab_keys = set(re.findall(r'\["(\w+)", "[^"]+"\]', html[html.index("const TABS = "):html.index("];", html.index("const TABS = "))]))
-    main_keys = json.loads(re.search(r"const TABS_MAIN = (\[[^\]]*\]);", html).group(1))
+    # Live mit Reiter Ingame: 5 Hauptreiter, statisch 4 (Ingame gibt es nur im Live-Server)
+    m = re.search(r"const TABS_MAIN = LIVE \? (\[[^\]]*\]) : (\[[^\]]*\]);", html)
+    live_keys, main_keys = json.loads(m.group(1)), json.loads(m.group(2))
     short_keys = set(re.findall(r"(\w+):", re.search(r"const TAB_SHORT = \{([^}]*)\}", html).group(1)))
+    check('...(LIVE ? [["ingame", "Ingame"]] : [])' in html and live_keys == main_keys[:1] + ["ingame"] + main_keys[1:],
+          f"Dashboard: Reiter Ingame nicht nur live oder nicht in der Handy-Leiste {live_keys}")
     check(len(main_keys) == 4 and set(main_keys) <= tab_keys and short_keys <= tab_keys and "overview" in main_keys,
           f"Dashboard: Handy-Reiter {main_keys} / {short_keys} passen nicht zu {sorted(tab_keys)}")
     check("@media(max-width:700px)" in html and 'window.matchMedia("(max-width:700px)")' in html,
@@ -1391,6 +1606,10 @@ def dashboard_checks(html: str) -> None:
         check(f'REF("{k}")' in tips, f"tips(): Richtwert {k} nicht aus Python")
     check(not re.search(r"[<>]=?\s*(0\.4|0\.7|75|0\.45|0\.35|0\.2|0\.15|0\.25|0\.3|1\.5|6)\b", tips.split("const wd")[0]),
           "tips(): fest eingetragener Richtwert übrig")
+    # Ingame-Reiter (nur Live): Kauf-Regeln aus Python, keine Preise im JS
+    buy = html[html.index("function buyTip("):html.index("function igPhase(")]
+    check('data-tab="ingame"' in html and 'addEventListener("gsi"' in html and "CONST.BUY" in buy
+          and not re.search(r"\b(4300|4900|1400|3400|2000|500)\b", buy), "Dashboard: Ingame-Reiter fehlt oder Preise fest im JS")
     # metric_values() und coach_stats() zählen gleich
     con = t.db()
     ms = t.load_matches(con, ME)
@@ -1960,6 +2179,9 @@ def main() -> int:
     t0 = time.time()
     unit_tests()
     work = Path(tempfile.mkdtemp(prefix="cs2-test-"))
+    # Nie den echten CS2-Ordner anfassen (GSI-Datei): künstliche Installation für alle Tests
+    (work / "cs2" / "game" / "csgo").mkdir(parents=True)
+    t.cs2_game_dirs = lambda: [work / "cs2" / "game" / "csgo"]
     try:
         subprocess.run([sys.executable, str(TESTS / "gen_demos.py"), str(work / "demos"), str(COUNT)], check=True)
         print(f"{COUNT} simulierte Demos erzeugt, Tracker läuft ...")
@@ -1987,6 +2209,7 @@ def main() -> int:
         download_tests(work)
         live_tests(work)
         lan_tests(work)
+        gsi_tests(work)
         clip_tests(work)
         coach_tests(work)
         overview_tests(work)

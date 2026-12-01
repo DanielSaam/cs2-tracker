@@ -36,6 +36,13 @@
       "autoPort": false
     },
     {
+      "name": "live-gsi",
+      "runtimeExecutable": ".venv/Scripts/python.exe",
+      "runtimeArgs": ["-c", "import sys, shutil, tempfile; from pathlib import Path; sys.argv = ['cs2tracker.py', '--only-dashboard', '--serve', '--no-open']; import cs2tracker as t; W = Path(tempfile.gettempdir()) / 'cs2tracker-gsi'; (W / 'cs2/game/csgo').mkdir(parents=True, exist_ok=True); (W / 'config.json').exists() or shutil.copy(t.CONFIG_PATH, W / 'config.json'); t.CONFIG_PATH = W / 'config.json'; t.cs2_game_dirs = lambda: [W / 'cs2/game/csgo']; lc = t.load_config; t.load_config = lambda: dict(lc(), live_port=8745, coach_auto=False, lan_access=False, auto_download=False); t.main()"],
+      "port": 8745,
+      "autoPort": false
+    },
+    {
       "name": "live",
       "runtimeExecutable": ".venv/Scripts/python.exe",
       "runtimeArgs": ["cs2tracker.py", "--only-dashboard", "--serve", "--no-open"],

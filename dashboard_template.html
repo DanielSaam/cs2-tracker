@@ -81,7 +81,7 @@
   :root{--sec:var(--accent)}
   [data-tab=overview]{--sec:#e8b23a} [data-tab=aim]{--sec:#ff6b5a} [data-tab=duels]{--sec:#ff9640} [data-tab=utility]{--sec:#3fd0b0}
   [data-tab=nades]{--sec:#8ad04a} [data-tab=heatmap]{--sec:#ff5fa2} [data-tab=spray]{--sec:#5ec8ff} [data-tab=matches]{--sec:#a08cff} [data-tab=trophies]{--sec:#f7d354}
-  [data-tab=clips]{--sec:#e8e3d6}
+  [data-tab=clips]{--sec:#e8e3d6} [data-tab=ingame]{--sec:#4fd0e0}
   .card h2 select,.card h2 .mini,.card h2 .sub,.card h2 label{font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;letter-spacing:0;text-transform:none}
   .card h2 select{padding:4px 8px;font-size:12px}
   canvas{width:100%;display:block}
@@ -536,7 +536,7 @@
       position:sticky;left:0;background:var(--panel);z-index:1}
     th,td{padding:7px 6px}
     /* Reiter als Leiste unten: 4 Hauptreiter und „Mehr“, die übrigen klappen darüber auf */
-    .tabs{position:fixed;left:0;right:0;bottom:0;z-index:9;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:0;
+    .tabs{position:fixed;left:0;right:0;bottom:0;z-index:9;display:grid;grid-template-columns:repeat(var(--nt,5),minmax(0,1fr));gap:0;
       background:rgba(14,16,19,.97);border-top:1px solid var(--line2);padding-bottom:env(safe-area-inset-bottom);
       -webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px)}
     .tabs button{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;padding:8px 2px 7px;margin:0;
@@ -610,6 +610,63 @@
     .rpm .rp-rounds .rr{flex:none}
     .rpm .rp-top{margin:0;gap:5px}
     .rpm .rp-opt{font-size:11px}
+  }
+  /* Ingame (Game State Integration): Spielstand live, vor allem fürs Handy neben der Tastatur */
+  #app.t-ingame>.tiles,#app.t-ingame>.form,#app.t-ingame>.lc{display:none}
+  #ig{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px;align-items:start}
+  #ig .ig-head,#ig .ig-idle{grid-column:1/-1}
+  #ig p{margin:0 0 10px}
+  .ig-head{--mc:var(--accent);position:relative;overflow:hidden;border-top:3px solid var(--mc)}
+  .ig-head .rad{position:absolute;right:-60px;top:-50px;width:240px;height:240px;background:center/contain no-repeat;opacity:.14;pointer-events:none}
+  .ig-top{position:relative;display:flex;justify-content:space-between;align-items:center;gap:8px}
+  .ig-map{font:700 24px/1 var(--hud);letter-spacing:2.5px;text-transform:uppercase;color:var(--mc);min-width:0;overflow:hidden;text-overflow:ellipsis}
+  .ig-mode{font:600 11px var(--hud);letter-spacing:1.2px;text-transform:uppercase;color:var(--muted);border:1px solid var(--line);padding:2px 7px;flex:none}
+  .ig-score{position:relative;display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:center;gap:10px;margin-top:12px}
+  .ig-score .sd{text-align:center;padding:6px 4px;border:1px solid var(--line);background:rgba(0,0,0,.28)}
+  .ig-score .sd b{display:block;font:700 46px/1 var(--hud);font-variant-numeric:tabular-nums}
+  .ig-score .sd small{font:600 11px var(--hud);letter-spacing:1.2px;text-transform:uppercase;color:var(--muted)}
+  .ig-score .ct b{color:var(--ct)} .ig-score .t b{color:var(--t)}
+  .ig-score .ct.me{border-color:var(--ct);box-shadow:inset 0 0 0 1px var(--ct)} .ig-score .t.me{border-color:var(--t);box-shadow:inset 0 0 0 1px var(--t)}
+  .ig-score .mid{text-align:center;min-width:0}
+  .ig-rn{font:600 13px var(--hud);letter-spacing:1.5px;text-transform:uppercase;color:var(--muted)}
+  .ig-ph{display:inline-block;margin-top:5px;padding:3px 9px;border-radius:3px;font:600 13px var(--hud);letter-spacing:1px;
+    text-transform:uppercase;background:var(--panel2);white-space:nowrap}
+  .ig-ph.buy{background:color-mix(in srgb,var(--good) 22%,transparent);color:var(--good)}
+  .ig-ph.bomb{background:color-mix(in srgb,var(--bad) 28%,transparent);color:var(--bad);animation:igpulse .8s infinite alternate}
+  .ig-ph.won{color:var(--good)} .ig-ph.lost{color:var(--bad)}
+  @keyframes igpulse{to{opacity:.55}}
+  @media(prefers-reduced-motion:reduce){.ig-ph.bomb{animation:none}}
+  .ig-cd{font:600 12px var(--hud);color:var(--muted);margin-top:4px;font-variant-numeric:tabular-nums}
+  .ig-hist{position:relative;display:flex;flex-wrap:wrap;gap:3px;margin-top:12px}
+  .ig-hist i{width:11px;height:11px;border-radius:2px;background:var(--t)} .ig-hist i.ct{background:var(--ct)}
+  .ig-hist i.half{margin-left:8px}
+  .ig-money{display:flex;align-items:baseline;justify-content:space-between;gap:8px;flex-wrap:wrap}
+  .ig-money b{font:700 38px/1 var(--hud);color:var(--good);font-variant-numeric:tabular-nums}
+  .ig-money small{color:var(--muted);font:500 13px var(--hud);letter-spacing:.5px}
+  .ig-bar{--c:var(--good);position:relative;height:24px;background:var(--panel2);border:1px solid var(--line);margin-top:8px;overflow:hidden}
+  .ig-bar span{position:absolute;left:0;top:0;bottom:0;background:color-mix(in srgb,var(--c) 70%,transparent)}
+  .ig-bar em{position:relative;font:600 13px/22px var(--hud);font-style:normal;padding-left:8px;letter-spacing:.5px}
+  .ig-bar.ar{--c:var(--ct)}
+  .ig-weap{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+  .ig-weap span{padding:4px 8px;border:1px solid var(--line);background:rgba(0,0,0,.25);font:600 13px var(--hud);white-space:nowrap}
+  .ig-weap span.on{border-color:var(--accent);color:var(--accent)}
+  .ig-weap small{color:var(--muted);margin-left:5px;font-weight:500;font-variant-numeric:tabular-nums}
+  .ig-me.dead .ig-bars,.ig-me.dead .ig-weap,.ig-me.dead .ig-money{opacity:.45}
+  .ig-dead{color:var(--bad);font:600 13px var(--hud);letter-spacing:.8px;text-transform:uppercase;margin-bottom:6px}
+  .ig-rd{margin-top:12px;padding-top:10px;border-top:1px solid var(--line);font-variant-numeric:tabular-nums}
+  .ig-rd b{font:700 18px var(--hud)}
+  .ig-buy{--bc:var(--text)} .ig-buy.b-full,.ig-buy.b-all{--bc:var(--good)} .ig-buy.b-eco{--bc:var(--meh)}
+  .ig-buy.b-force{--bc:var(--bad)} .ig-buy.b-pistol{--bc:var(--accent)}
+  .ig-buy .bh{font:700 26px/1.1 var(--hud);letter-spacing:1px;text-transform:uppercase;color:var(--bc);margin-bottom:6px}
+  .ig-buy.now{border-color:var(--bc);box-shadow:inset 0 0 0 1px var(--bc)}
+  .ig-rounds{display:flex;align-items:flex-end;gap:2px;height:56px;margin-top:12px;border-bottom:1px solid var(--line)}
+  .ig-rounds i{flex:1 1 0;max-width:18px;min-height:2px;background:var(--muted)}
+  .ig-rounds i.good{background:var(--good)}
+  .ig-tips ul{margin:10px 0 0;padding-left:18px} .ig-tips li{margin-bottom:9px}
+  .ig-path{font:12px ui-monospace,Consolas,monospace;color:var(--muted);word-break:break-all;margin:0 0 10px}
+  @media(max-width:700px){
+    #ig{grid-template-columns:minmax(0,1fr);gap:12px}
+    .ig-score .sd b{font-size:40px}
   }
 </style>
 </head>
@@ -1025,13 +1082,13 @@ const perMatch = {
 };
 
 // Handy: diese Reiter stehen in der Leiste unten, die übrigen unter „Mehr“
-const TABS_MAIN = ["overview", "matches", "aim", "clips"];
+const TABS_MAIN = LIVE ? ["overview", "ingame", "matches", "aim", "clips"] : ["overview", "matches", "aim", "clips"];
 const TAB_SHORT = { overview: "Übersicht", matches: "Matches", utility: "Utility", trophies: "Trophäen" };
 let tabsOpen = false;
 let ovMore = false;       // Handy: „Mehr Details“ der Übersicht aufgeklappt
 let ovRead = false;       // Handy: Gesamtbild des Coaches ganz statt gekürzt
 let renderWidth = 0;      // Fensterbreite beim letzten render() (Drehen während Match-Fenster/Replay offen)
-const TABS = [["overview", "Übersicht"], ["aim", "Aim"], ["duels", "Duelle"], ["utility", "Utility & Wirtschaft"], ["nades", "Granaten"],
+const TABS = [["overview", "Übersicht"], ...(LIVE ? [["ingame", "Ingame"]] : []), ["aim", "Aim"], ["duels", "Duelle"], ["utility", "Utility & Wirtschaft"], ["nades", "Granaten"],
   ["heatmap", "Heatmap"], ["spray", "Spray"], ["matches", "Matches & Mitspieler"], ["clips", "Clips"], ["trophies", "Trophäen"]];
 
 // Eigene Icons (24er-Raster, Linien in currentColor, Klasse "f" = gefüllt)
@@ -1075,6 +1132,7 @@ const ico = (k, cls = "") => ICONS[k] ? `<svg class="ico ${cls}" viewBox="0 0 24
 // Icon vor Kartentiteln: erstes passendes Stichwort gewinnt
 ICONS.trophies = ICONS.trophy;
 ICONS.clips = ICONS.film;
+ICONS.ingame = `<rect x="2.5" y="7" width="19" height="11" rx="5.5"/><path d="M7.5 10.5v4M5.5 12.5h4"/><circle class="f" cx="15.5" cy="11.3" r="1.1"/><circle class="f" cx="17.8" cy="13.7" r="1.1"/>`;
 ICONS.more = `<circle class="f" cx="5" cy="12" r="1.8"/><circle class="f" cx="12" cy="12" r="1.8"/><circle class="f" cx="19" cy="12" r="1.8"/>`;
 const H2_ICONS = [[/rekord|troph/i, "trophy"], [/coach|gesamtbild/i, "coach"], [/woche/i, "calendar"], [/verlauf/i, "chart"], [/arbeiten|tipp/i, "bulb"],
   [/highlight/i, "star"], [/^maps?\b|karte/i, "map"], [/waffe/i, "gun"], [/fadenkreuz|crosshair|aim/i, "aim"],
@@ -1588,7 +1646,7 @@ function render() {
   app.innerHTML = `
   ${N ? lastCard(ms) : formStrip(ms) + tilesHtml}
 
-  <nav class="tabs ${tabsOpen ? "open" : ""}">${TABS.map(([k, l]) => `<button data-tab="${k}" class="${k === curTab ? "on" : ""} ${TABS_MAIN.includes(k) ? "" : "sec"}">${ico(k)}<span class="lf">${l}</span><span class="ls">${TAB_SHORT[k] || l}</span></button>`).join("")}<button class="more ${tabsOpen || !TABS_MAIN.includes(curTab) ? "on" : ""}" title="Weitere Reiter">${ico("more")}<span class="ls">${TABS_MAIN.includes(curTab) ? "Mehr" : TAB_SHORT[curTab] || TABS.find(([k]) => k === curTab)[1]}</span></button></nav>
+  <nav class="tabs ${tabsOpen ? "open" : ""}" style="--nt:${TABS_MAIN.length + 1}">${TABS.map(([k, l]) => `<button data-tab="${k}" class="${k === curTab ? "on" : ""} ${TABS_MAIN.includes(k) ? "" : "sec"}">${ico(k)}<span class="lf">${l}</span><span class="ls">${TAB_SHORT[k] || l}</span></button>`).join("")}<button class="more ${tabsOpen || !TABS_MAIN.includes(curTab) ? "on" : ""}" title="Weitere Reiter">${ico("more")}<span class="ls">${TABS_MAIN.includes(curTab) ? "Mehr" : TAB_SHORT[curTab] || TABS.find(([k]) => k === curTab)[1]}</span></button></nav>
 
   <div class="tab ${curTab === "overview" ? "on" : ""}" data-tab="overview">
   ${N ? `<section class="tiles">${csTile(ms)}</section>` : ""}
@@ -1805,7 +1863,8 @@ function render() {
 
   <div class="tab ${curTab === "trophies" ? "on" : ""}" data-tab="trophies">
   ${trophyCards()}
-  </div>`;
+  </div>
+  ${LIVE ? `<div class="tab ${curTab === "ingame" ? "on" : ""}" data-tab="ingame"><div id="ig">${igHtml()}</div></div>` : ""}`;
 
   // Reiter: neu rendern, damit Canvas-Grafiken (Verlauf, Heatmap) beim Sichtbarwerden ihre Breite bekommen
   document.querySelectorAll(".tabs button[data-tab]").forEach(b => b.onclick = () => {
@@ -1840,6 +1899,7 @@ function render() {
     animNext = "data";
     render();
   });
+  if (LIVE) igBind();
   decorateTitles(app);
   wrapTables(app);
   setBgArt(ms);
@@ -4253,7 +4313,8 @@ function liveInit() {
     $("#liveLan").onclick = lanOpen;
     clipCheck();
   }
-  liveLoad();
+  liveLoad().then(igLoad);
+  setInterval(igTick, 3000);
   if (!document.hidden) liveConnect(false);
   // Der Browser erlaubt nur 6 Verbindungen pro Server, über alle Tabs zusammen. Jeder Tab hält eine Ereignis-
   // Verbindung offen; mit mehreren Tabs der Live-Ansicht (plus Videos) war das Limit voll, Clips und sogar die
@@ -4344,6 +4405,228 @@ function lanEvent(d) {
   if ($("#lanBox")) lanOpen();
 }
 
+// ---- Ingame (Game State Integration): CS2 schickt den Spielstand an den Tracker (POST /api/gsi), der ihn per
+// Ereignis „gsi“ weiterreicht. Gedacht fürs Handy neben der Tastatur. Preise und Kauf-Regeln kommen aus Python (CONST.BUY).
+let IG = null, igAt = 0, igSetup = null, igAuto = 0, igFresh = false;
+const IG_STALE = () => CONST.GSI_STALE_S || 30;
+const igAge = () => IG ? (Date.now() - igAt) / 1000 : Infinity;
+const igMoney = v => "$" + (v || 0).toLocaleString("de-DE");
+const IG_MODES = { competitive: "Competitive", premier: "Premier", scrimcomp2v2: "Wingman", casual: "Casual",
+  deathmatch: "Deathmatch", gungameprogressive: "Arms Race", survival: "Danger Zone" };
+const IG_ITEMS = { flashbang: "Flash", smokegrenade: "Smoke", molotov: "Molotov", incgrenade: "Brandgranate", decoy: "Decoy",
+  hegrenade: "HE", c4: "C4", taser: "Zeus" };
+
+async function igLoad() {
+  try {
+    const r = await fetch("api/gsi", { cache: "no-store" });
+    if (!r.ok) return;
+    const d = await r.json();
+    if (d.setup) igSetup = d.setup;
+    igSet(d.state, d.age);
+  } catch (e) { /* Server weg: liveBar meldet das schon */ }
+}
+
+function igSet(state, age) {
+  IG = state;
+  igAt = Date.now() - (age == null ? 1e9 : age * 1000);
+  igDraw();
+  igAutoTab();
+}
+
+function igEvent(d) { igSet(d.state, d.age); }
+
+// Alle paar Sekunden: kommen keine Pakete mehr (CS2 geschlossen), auf „wartet“ umschalten
+function igTick() { if ((igAge() < IG_STALE()) !== igFresh) igDraw(); }
+
+// Handy: Beginnt ein Match, einmal automatisch in den Reiter wechseln (danach entscheidet der Nutzer)
+function igAutoTab() {
+  const s = IG;
+  if (!s || !s.map || s.match === igAuto || !DATA || !DATA.matches.length || igAge() >= IG_STALE()) return;
+  igAuto = s.match;
+  if (curTab === "ingame" || !narrow() || openFile) return;
+  curTab = "ingame"; tabsOpen = false;
+  history.replaceState(null, "", "#ingame");
+  animNext = "tab";
+  render();
+  window.scrollTo(0, 0);
+}
+
+function igDraw() {
+  igFresh = igAge() < IG_STALE();
+  const box = $("#ig");
+  if (!box) return;
+  box.innerHTML = igHtml();
+  igBind();
+  decorateTitles(box);
+}
+
+function igBind() {
+  const b = $("#igSetup");
+  if (!b) return;
+  b.onclick = async () => {
+    b.disabled = true;
+    try {
+      const r = await fetch("api/gsi-setup", { method: "POST", headers: { "X-CS2-Tracker": "1", "Content-Type": "application/json" }, body: "{}" });
+      const d = await r.json();
+      igSetup = d.setup;
+      toast(d.msg, 6000);
+    } catch (e) { toast("Der Tracker antwortet nicht."); }
+    igDraw();
+  };
+}
+
+// Kauf-Tipp aus Geld, Seite, Runde und Verlustbonus. r = gespielte Runden vor der Runde, um die es geht.
+function buyTip(s) {
+  const B = CONST.BUY, m = s.map, me = s.me, rd = s.round || {};
+  if (!B || !me || !m || !B.modes.includes(m.mode) || m.phase === "warmup" || m.phase === "gameover") return null;
+  const side = me.team;
+  if (side !== "T" && side !== "CT") return null;
+  if (rd.phase !== "freezetime" && rd.phase !== "over") return null;
+  const r = rd.phase === "over" ? rd.n || m.round + 1 : m.round;   // Rundenende: Tipp für die nächste Runde
+  const H = B.half[m.mode] || B.half.default, full = B.full[side];
+  let pistol = false, last = false;
+  if (r < 2 * H) { pistol = r === 0 || r === H; last = r === H - 1 || r === 2 * H - 1; }
+  else last = (r - 2 * H) % B.ot_half === B.ot_half - 1;
+  const losses = (side === "CT" ? m.ct_loss : m.t_loss) || 0;
+  const bonus = Math.min(B.loss_base + B.loss_step * losses, B.loss_max), next = me.money + bonus;
+  const when = rd.phase === "over" ? "Nächste Runde: " : "";
+  if (pistol) return { k: "pistol", h: "Pistolenrunde", t: when + (side === "CT"
+    ? "Weste oder Defuse-Kit plus eine Granate, oder eine bessere Pistole." : "Weste oder bessere Pistole plus Flash oder Smoke.") };
+  if (last) return { k: "all", h: "Alles ausgeben", t: when + "Danach wird das Geld zurückgesetzt, Sparen bringt nichts mehr." };
+  if (me.money >= full) return { k: "full", h: "Voll kaufen", t: when + (side === "CT"
+    ? "Gewehr, Weste mit Helm, Defuse-Kit und Granaten." : "Gewehr, Weste mit Helm und Granaten.") + ` Ab ${igMoney(full)} reicht es.` };
+  if (next >= full) return { k: "eco", h: "Sparen", t: when + `Verlierst du die Runde, hast du danach mindestens ${igMoney(next)} (Verlustbonus ${igMoney(bonus)}): genug für einen vollen Kauf.` };
+  if (me.money >= B.force_min) return { k: "force", h: "Force-Buy oder sparen", t: when + `Auch nach einer Eco reicht es nicht sicher für einen vollen Kauf (${igMoney(full)}). Mit dem Team absprechen: zusammen forcen oder zusammen sparen.` };
+  return { k: "eco", h: "Sparen", t: when + `Unter ${igMoney(B.force_min)} lohnt sich höchstens eine Pistole oder eine Granate.` };
+}
+
+function igPhase(s) {
+  const m = s.map, rd = s.round || {}, side = s.me && s.me.team;
+  if (m.phase === "warmup") return ["", "Aufwärmen"];
+  if (m.phase === "intermission") return ["", "Halbzeit"];
+  if (m.phase === "gameover") return ["", "Match vorbei"];
+  if (rd.bomb === "planted") return ["bomb", "Bombe liegt"];
+  if (rd.phase === "over") {
+    const win = rd.win === "CT" || rd.win === "T" ? rd.win : "";
+    const what = rd.bomb === "exploded" ? "Bombe explodiert · " : rd.bomb === "defused" ? "Bombe entschärft · " : "";
+    if (!win) return ["", what + "Rundenende"];
+    return [side ? (win === side ? "won" : "lost") : "", what + (side ? (win === side ? "Runde gewonnen" : "Runde verloren") : `Runde an ${win}`)];
+  }
+  if (rd.phase === "freezetime") return ["buy", "Kaufzeit"];
+  if (rd.phase === "live") return ["", "Runde läuft"];
+  return ["", ""];
+}
+
+function igHead(s) {
+  const m = s.map, rd = s.round || {}, side = s.me && s.me.team, [pk, pt] = igPhase(s);
+  const H = (CONST.BUY && (CONST.BUY.half[m.mode] || CONST.BUY.half.default)) || 12;
+  const cd = s.countdown && s.countdown.s != null && isFinite(+s.countdown.s) && +s.countdown.s > 0 ? `<div class="ig-cd">noch ${Math.ceil(+s.countdown.s)} s</div>` : "";
+  const sd = (k, n) => `<div class="sd ${k.toLowerCase()} ${side === k ? "me" : ""}"><small>${k}${side === k ? " · du" : ""}</small><b>${n}</b></div>`;
+  const rad = typeof radarSrc === "function" && radarSrc(m.name);
+  return `<section class="card ig-head" style="--mc:${mapColor(m.name)}">
+    ${rad ? `<div class="rad" style="background-image:url('${rad}')"></div>` : ""}
+    <div class="ig-top"><span class="ig-map">${esc(mapName(m.name))}</span><span class="ig-mode">${esc(IG_MODES[m.mode] || m.mode || "")}</span></div>
+    <div class="ig-score">${sd("CT", m.ct)}
+      <div class="mid"><div class="ig-rn">Runde ${rd.n || m.round + 1}</div>${pt ? `<div class="ig-ph ${pk}">${pt}</div>` : ""}${cd}</div>
+      ${sd("T", m.t)}</div>
+    ${m.wins.length ? `<div class="ig-hist" title="Rundenverlauf: Farbe = Seite, die die Runde gewonnen hat">${m.wins.map((w, i) =>
+      `<i class="${w.startsWith("ct") ? "ct" : "t"} ${i === H ? "half" : ""}" title="Runde ${i + 1}: ${esc(w.replace(/_/g, " "))}"></i>`).join("")}</div>` : ""}
+  </section>`;
+}
+
+function igMe(s) {
+  const me = s.me;
+  if (!me) return `<section class="card ig-me"><h2>Du</h2><p class="sub">${s.spec ? `Du schaust ${esc(s.spec)} zu. Deine Werte kommen, sobald du wieder spielst.` : "Noch keine eigenen Daten."}</p></section>`;
+  const dead = me.health <= 0 || !!s.spec;
+  const hc = me.health > 50 ? "var(--good)" : me.health > 20 ? "var(--meh)" : "var(--bad)";
+  const weap = me.weapons.filter(w => w.type !== "Knife").map(w => {
+    const n = IG_ITEMS[w.name] || wName(w.name);
+    const ammo = w.type === "Grenade" ? (w.reserve > 1 ? `×${w.reserve}` : "") : w.clip != null ? `${w.clip}/${w.reserve ?? "–"}` : "";
+    return `<span class="${w.active ? "on" : ""}">${esc(n)}${ammo ? `<small>${ammo}</small>` : ""}</span>`;
+  }).join("");
+  return `<section class="card ig-me ${dead ? "dead" : ""}"><h2>Du${me.name ? " · " + esc(me.name) : ""}</h2>
+    ${dead ? `<div class="ig-dead">Tot${s.spec ? ` · du schaust ${esc(s.spec)} zu` : ""}</div>` : ""}
+    <div class="ig-money"><b>${igMoney(me.money)}</b><small>Ausrüstung ${igMoney(me.equip)}</small></div>
+    <div class="ig-bars">
+      <div class="ig-bar" style="--c:${hc}"><span style="width:${Math.max(0, Math.min(100, me.health))}%"></span><em>${me.health} HP</em></div>
+      <div class="ig-bar ar"><span style="width:${Math.max(0, Math.min(100, me.armor))}%"></span><em>${me.armor} Weste${me.helmet ? " + Helm" : ""}${me.team === "CT" ? me.kit ? " · Defuse-Kit" : " · kein Kit" : ""}</em></div>
+    </div>
+    ${weap ? `<div class="ig-weap">${weap}</div>` : ""}
+    <div class="ig-rd">Diese Runde: <b>${me.rk}</b> Kill${me.rk === 1 ? "" : "s"}${me.rhs ? ` (${me.rhs} HS)` : ""} · <b>${me.rdmg}</b> Schaden</div>
+  </section>`;
+}
+
+function igBuy(s) {
+  const b = buyTip(s);
+  if (!b) return "";
+  return `<section class="card ig-buy b-${b.k} ${(s.round || {}).phase === "freezetime" ? "now" : ""}"><h2>Kaufen</h2>
+    <div class="bh">${b.h}</div><div>${b.t}</div></section>`;
+}
+
+function igMatch(s) {
+  const me = s.me, st = me && me.stats;
+  const ref = REF("adr");
+  const maxD = Math.max(100, ...s.rounds.map(r => r[1]));
+  const bars = s.rounds.map(([n, d, k, hs]) =>
+    `<i class="${d >= ref ? "good" : ""}" style="height:${(d / maxD * 100).toFixed(0)}%" title="Runde ${n}: ${d} Schaden, ${k} Kill${k === 1 ? "" : "s"}${hs ? ` (${hs} HS)` : ""}"></i>`).join("");
+  const q = s.adr == null ? "" : s.adr >= ref ? "up" : "down";
+  const stat = (l, v, c = "") => `<div><small>${l}</small><b class="${c}">${v}</b></div>`;
+  return `<section class="card ig-match"><h2>Dieses Match</h2>
+    <div class="lc-st">
+      ${stat("K / A / D", st ? `${st.k}/${st.a}/${st.d}` : "–")}
+      ${stat("ADR", s.adr == null ? "–" : fmt(s.adr, 0), q)}
+      ${stat("HS %", s.hs == null ? "–" : pct(s.hs))}
+      ${stat("MVPs", st ? st.mvps : "–")}
+    </div>
+    ${bars ? `<div class="ig-rounds">${bars}</div>` : ""}
+    <p class="sub" style="margin-top:8px">${s.adr_n ? `ADR und HS % über ${s.adr_n} Runde${s.adr_n === 1 ? "" : "n"}, die der Tracker mitbekommen hat (Richtwert ADR ${ref}).`
+      : "ADR und HS % gibt es ab der ersten abgeschlossenen Runde."}</p>
+  </section>`;
+}
+
+function igTips(s) {
+  const h = s.here;
+  if (!h || h.error) return "";
+  const mp = h.map, name = mapName(s.map.name);
+  return `<section class="card ig-tips"><h2>Tipps für ${esc(name)}</h2>
+    <div class="sub">${mp.n ? `${mp.n} Match${mp.n === 1 ? "" : "es"} hier · ${pct(mp.won / mp.n)} gewonnen · Rating ${fmt(mp.rating)} · ADR ${fmt(mp.adr, 0)}`
+      : "Auf dieser Map hast du noch keine ausgewerteten Matches, die Tipps gelten über alle Maps."}</div>
+    ${h.tips.length ? `<ul>${h.tips.map(t => `<li>${esc(t.text)}<div class="sub">${esc(t.label)} ${t.map ? "hier" : "insgesamt"}: ${esc(t.value)} (Richtwert ${esc(t.ref)})</div></li>`).join("")}</ul>`
+      : `<p class="sub" style="margin-top:10px">Keine Kennzahl liegt unter dem Richtwert 👍</p>`}
+  </section>`;
+}
+
+function igSetupHtml() {
+  if (REMOTE) return `<p class="sub">Eingerichtet wird am PC in diesem Reiter.</p>`;
+  const st = igSetup;
+  if (!st) return "";
+  if (!st.found) return `<p class="warn">CS2 wurde in keiner Steam-Bibliothek gefunden.</p>`;
+  const files = st.files.map(f => `<div class="ig-path">${esc(f.path)}</div>`).join("");
+  if (st.ok) return `<p>✓ Eingerichtet:</p>${files}<p class="sub">Kommen keine Daten, CS2 einmal neu starten: Die Datei liest CS2 nur beim Start.</p>
+    <button class="mini" id="igSetup">Datei neu schreiben</button>`;
+  return `<p>${st.files.some(f => f.exists) ? "Die Datei im CS2-Ordner ist veraltet (anderer Port oder Inhalt):"
+      : "Dafür muss CS2 wissen, wohin es die Daten schicken soll. Der Tracker legt dazu eine kleine Datei im CS2-Ordner an:"}</p>${files}
+    <p><button class="btn" id="igSetup">Ingame-Daten einrichten</button></p>
+    <p class="sub">Danach CS2 neu starten. Die Schnittstelle (Game State Integration) ist von Valve für solche Tools vorgesehen
+      und liefert nur deine eigenen Daten, nichts über Gegner.</p>`;
+}
+
+function igIdle(s, fresh) {
+  const ago = igAge(), when = ago < 3600 ? `${Math.max(1, Math.round(ago / 60))} min` : `${Math.round(ago / 3600)} h`;
+  const st = !s ? "Noch keine Daten von CS2." : !fresh ? `Letzte Daten vor ${when}, CS2 ist wohl geschlossen.` : "CS2 läuft, du bist gerade in keinem Match.";
+  return `<section class="card ig-idle"><h2>Ingame</h2>
+    <p>Während eines Matches siehst du hier live Rundenstand, Geld, Ausrüstung, deinen Schaden und einen Kauf-Tipp,
+      dazu Tipps aus deinen Schwächen auf der Map. Am besten auf dem Handy neben der Tastatur.</p>
+    <p class="sub">${st}</p>${igSetupHtml()}</section>`;
+}
+
+function igHtml() {
+  const s = IG, fresh = igAge() < IG_STALE();
+  if (!s || !fresh || !s.map) return igIdle(s, fresh);
+  const buy = igBuy(s), first = (s.round || {}).phase === "freezetime";
+  return igHead(s) + (first ? buy + igMe(s) : igMe(s) + buy) + igMatch(s) + igTips(s);
+}
+
 let liveES = null;
 function liveConnect(resumed) {
   const es = liveES = new EventSource("api/events");
@@ -4353,6 +4636,7 @@ function liveConnect(resumed) {
       resumed = false;
       if (!s.clip && Object.keys(clipBusy).length) { for (const k in clipBusy) delete clipBusy[k]; refreshClipButtons(); }
       for (const f in coachBusy) if (coachBusy[f] === "running" && f !== s.coach) { delete coachBusy[f]; refreshCoachCard(f); }
+      igLoad();   // im Hintergrund verpasste Ingame-Pakete
     }
     liveBar(s);
     if (s.version && s.version !== liveVersion) liveLoad();   // z. B. nach einer Unterbrechung verpasst
@@ -4364,6 +4648,7 @@ function liveConnect(resumed) {
   es.addEventListener("coach", e => coachEvent(JSON.parse(e.data)));
   es.addEventListener("clip", e => clipEvent(JSON.parse(e.data)));
   es.addEventListener("lan", e => lanEvent(JSON.parse(e.data)));
+  es.addEventListener("gsi", e => igEvent(JSON.parse(e.data)));
   es.onerror = async () => {   // EventSource verbindet sich selbst neu, außer der Server hat abgelehnt
     liveBar({ off: true });
     if (!REMOTE || es.readyState !== EventSource.CLOSED || liveES !== es) return;

@@ -29,6 +29,10 @@ darüber laufen und prüft u. a.:
   nur die Kopplungsseite, PIN-Fehlversuche und einmalige PIN, Cookie und gespeicherte Prüfsumme, am Handy alle
   POST-Aktionen abgewiesen, Entfernen beendet die offene Ereignis-Verbindung, Ausschalten sperrt sofort. Das „Handy“
   ist ein zweiter Server auf 127.0.0.1, dessen Handler eine LAN-Adresse als Absender meldet
+- die Ingame-Daten (`gsi_tests()`): `GameState` über eine Rundenfolge (ADR nur aus abgeschlossenen Runden, Tod mit
+  beobachtetem Spieler, neues Match), GSI-Datei, Einrichtung, Token, kaputte/zu große Pakete, LAN abgewiesen,
+  SSE-Ereignis, Map-Hinweise gegen `metric_values()`. Der CS2-Ordner ist im ganzen Test eine künstliche Installation.
+  Simulierte Pakete für den Browser: `tests/gsi_sim.py` (siehe `docs/gsi.md`)
 - den KI-Coach mit einem Attrappen-KI-Server (OpenAI-Format): Fakten-Paket aus den Testdaten, Zahlenprüfung
   (Dezimalkomma, Tausenderpunkt, Rundung), Nachfrage bei erfundener Zahl, Speicherung und `dashboard_payload()`,
   Fehlertexte (Modell fehlt, kein Server, kein Modell), im Live-Server von Hand, nicht bei laufendem CS2 und

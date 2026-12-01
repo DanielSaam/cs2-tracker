@@ -14,6 +14,7 @@ Linux-Test über WSL: Projekt nach `~` kopieren (nicht `/mnt/d`, sonst kollidier
 | Spray, Granaten (auch im Replay) | `docs/spray-granaten.md` |
 | Radar-Karten aus der VPK, 2D-Replay | `docs/radar-replay.md` |
 | Steam-Download, Live-Server (`--serve`), Handy-Zugriff (LAN) | `docs/download-live.md` |
+| Ingame-Daten aus CS2 (GSI), Reiter Ingame, Kauf-Tipp | `docs/gsi.md` |
 | KI-Coach, Gesamtbild/Ziele, `METRICS` | `docs/coach.md` |
 | Clips (CS2-VConsole + OBS) | `docs/clips.md` |
 | Dashboard-Aufbau, Handy-Layout, Trophäen, Wochen-Rückblick | `docs/dashboard.md` |
@@ -51,7 +52,7 @@ Neue gesicherte Erkenntnisse dort eintragen, nicht hier (hier nur Regeln, die im
 ## Offen / Ideen
 
 - Ungeprüft mit echten Demos: untere Radar-Ebenen (Nuke/Vertigo/Train), Datum aus `.dem.info` (Nutzer muss
-  bestätigen), FACEIT-Erkennung, Clips unter Linux, Handy-Zugriff unter Linux.
+  bestätigen), FACEIT-Erkennung, Clips unter Linux, Handy-Zugriff unter Linux, GSI mit echtem CS2 (siehe `docs/gsi.md`).
 - Ideen: Map-Pool für den Veto, Crosshair seitlich/vertikal, Todeszeitpunkt in der Runde, Spray nach Kugel-Nummer,
   Gegenstrafen, ungenutzte Granaten, Coach Stufe B (Fragen, Abendbericht), Handy Stufe 3 (Tippen statt Hover,
-  schlankere Daten, Web-App-Manifest), Game State Integration.
+  schlankere Daten, Web-App-Manifest).

@@ -32,7 +32,8 @@
   Verbindung offen; `bytes=0-` lieferte die ganze Datei → jede Kachel blockierte eine Verbindung. Darum Range-Antworten
   höchstens `CLIP_CHUNK` (4 MB), danach schließt der Server (HTTP/1.0) und der Player fragt weiter. Gegencheck mit
   Firefox headless (eigenes Profil): ohne Grenze 2 dauerhafte Verbindungen pro Tab, mit Grenze nur die SSE.
-- POST `/api/check|backup|rebuild|config|overview|goal|clip` nur mit Kopfzeile `X-CS2-Tracker: 1`, alle Anfragen nur
+- Ingame-Daten aus CS2 (`POST /api/gsi`, Ausnahme ohne Kopfzeile, nur mit Token): `docs/gsi.md`.
+- POST `/api/check|backup|rebuild|config|overview|goal|clip|gsi-setup` nur mit Kopfzeile `X-CS2-Tracker: 1`, alle Anfragen nur
   mit Host 127.0.0.1/localhost (CSRF/DNS-Rebinding).
 - Klasse `Live`: Hintergrund-Thread mit eigener DB-Verbindung, alle `LIVE_SCAN_S` Ordner prüfen (Datei
   ≥ `LIVE_SETTLE_S` unverändert), `analyze_new()` wie in `main()`, dann `dashboard.html` und Payload neu
