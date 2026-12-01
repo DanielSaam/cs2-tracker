@@ -4884,12 +4884,19 @@ def gsi_tips(con, me: str, map_name: str) -> dict:
                 break
     weak.sort(key=lambda x: x[0])
     st = coach_stats(here) if here else None
+    st_all = coach_stats(ms) if ms else None
     econ = [m["econ"]["anti_eco"] for m in ms if isinstance(m.get("econ"), dict) and m["econ"].get("anti_eco")]
     return {
         "map": {"n": len(here), "won": sum(1 for m in here if m.get("result") == "W"),
                 "rating": st and st["rating"], "adr": st and st["adr"]},
         # Volle Ausrüstung gegen Eco der Gegner über alle Maps: [Runden, gewonnen] (Hinweis bei geschätzter Gegner-Eco)
         "anti_eco": [sum(a[0] for a in econ), sum(a[1] for a in econ)],
+        "all": {"n": len(ms), "rating": st_all and st_all["rating"], "adr": st_all and st_all["adr"]},
+        # Laufende Ziele (Gesamtbild/Coach): Stand über die Matches seit dem Start, live verglichen in der Seite
+        "goals": [{"metric": g["metric"], "label": METRICS[g["metric"]][0], "target": g["target"],
+                   "target_fmt": metric_fmt(g["metric"], g["target"]), "higher": METRICS[g["metric"]][2],
+                   "done": g["done"], "matches": g["matches"], "value_fmt": metric_fmt(g["metric"], g["value"])}
+                  for g in goals_list(con, me, ms) if g["status"] == "läuft" and not g.get("closed")],
         "tips": [{"key": k, "label": METRICS[k][0], "value": metric_fmt(k, v), "ref": metric_fmt(k, METRICS[k][3]),
                   "map": on_map, "text": GSI_TIP_TEXT[k]} for _, k, v, on_map in weak[:GSI_TIPS]],
     }
@@ -5171,7 +5178,26 @@ class GameState:
             "rounds": [[r, self.rounds[r]["dmg"], self.rounds[r]["k"], self.rounds[r]["hs"]] for r in sorted(self.rounds)],
             "adr": round(dmg / len(done), 1) if done else None, "adr_n": len(done),
             "hs": round(sum(self.rounds[r]["hs"] for r in done) / k, 3) if k else None,
+            **self._rating(mp, rd, wins),
         }
+
+    def _rating(self, mp: dict, rd: dict, wins: dict) -> dict:
+        """Rating-Schätzung (hltv_rating() wie bei den Demos): Kills/Tode aus match_stats von CS2 (ganzes Match),
+        Mehrfach-Kills aus den mitgezählten Runden; Kills aus nicht mitbekommenen Runden zählen als einzelne.
+        Gespielte Runden = beendete, die laufende zählt mit (wie ein Live-Scoreboard)."""
+        st = (self.me_state or {}).get("stats")
+        if not mp or not st or mp.get("phase") == "warmup":
+            return {"rating": None, "rating_n": 0, "rating_full": False}
+        rph, fin = str(rd.get("phase") or ""), len(wins)
+        if self.rn:
+            fin = max(fin, self.rn if rph == "over" or mp.get("phase") == "gameover" else self.rn - 1)
+        n = fin + (1 if rph == "live" and mp.get("phase") == "live" else 0)
+        if not n:
+            return {"rating": None, "rating_n": 0, "rating_full": False}
+        mk = Counter(min(e["k"], 5) for r, e in self.rounds.items() if e["k"] and r <= n)
+        mk[1] += max(st["k"] - sum(k * c for k, c in mk.items()), 0)
+        return {"rating": round(hltv_rating(st["k"], st["d"], n, mk), 2), "rating_n": n,
+                "rating_full": all(r in self.rounds for r in range(1, n + 1))}
 
     def get(self) -> tuple[dict | None, float | None]:
         """(letzter Snapshot, Alter in Sekunden; None = noch kein Paket)."""

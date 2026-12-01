@@ -72,6 +72,19 @@ Spieler bekommt man nur die eigenen Daten, nichts über Gegner (`allplayers*` nu
   voll, Geld + Verlustbonus (`loss_base` + `loss_step` × `consecutive_round_losses`, höchstens `loss_max`) ≥ voller
   Kauf → sparen, sonst ab `force_min` Force-Buy oder sparen, darunter sparen. Teamgeld kennt man als Spieler nicht.
 
+## Rating live und Ziele (Karte „Dieses Match“)
+
+- `GameState._rating()`: `hltv_rating()` wie bei den Demos. Kills/Tode aus `match_stats` (ganzes Match, auch Runden vor
+  dem Start des Trackers), Mehrfach-Kills aus den mitgezählten Runden (`rounds`), übrige Kills zählen als einzelne.
+  Runden = beendete (`round_wins`, im Rundenende/Spielende die laufende mit), während `live` zählt die laufende mit
+  (wie ein Live-Scoreboard: bis zum Tod gilt sie als überlebt). Snapshot `rating`, `rating_n`, `rating_full` (alle
+  Runden mitgezählt). Nicht im Aufwärmen.
+- Vergleich: Ø auf der Map (`here.map.rating`), ohne Matches dort Ø über alle (`here.all`, aus `gsi_tips()`).
+- Ziele: `gsi_tips()` liefert laufende Ziele aus `goals_list()` (`status` „läuft“) als `here.goals`. Die Seite zeigt
+  höchstens 2: Ziel, Wert in diesem Match (nur ADR, HS %, Rating, K/D live messbar, grün/rot gegen das Ziel) und den
+  Stand seit Zielbeginn.
+- Karte als 3 × 2-Raster (`.ig-st`): K/A/D, Rating ≈, K/D, ADR, HS %, MVPs.
+
 ## Gegner-Wirtschaft (`enemy_econ()`, Karte „Gegner“)
 
 - Als Spieler sieht man kein Geld der Gegner. `enemy_econ()` rechnet es pro Spieler nach: ab dem letzten Geld-Reset

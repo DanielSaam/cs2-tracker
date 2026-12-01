@@ -677,6 +677,8 @@
   .ig-enemy .eh small{color:var(--muted);font:500 13px var(--hud);letter-spacing:.5px;font-variant-numeric:tabular-nums}
   .ig-enemy .ew div{margin-top:3px}
   .ig-enemy .ae{margin-top:8px;padding:6px 8px;border-left:3px solid var(--meh);background:rgba(0,0,0,.2)}
+  .ig-st{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .ig-goals{margin-top:10px;display:grid;gap:4px}
   .ig-rounds{display:flex;align-items:flex-end;gap:2px;height:56px;margin-top:12px;border-bottom:1px solid var(--line)}
   .ig-rounds i{flex:1 1 0;max-width:18px;min-height:2px;background:var(--muted)}
   .ig-rounds i.good{background:var(--good)}
@@ -4646,6 +4648,19 @@ function igEnemy(s) {
   </section>`;
 }
 
+// Laufende Ziele: Wert in diesem Match neben dem Stand seit Zielbeginn (live messbar nur ADR, HS %, Rating, K/D)
+function igGoals(s, kd) {
+  const gs = ((s.here || {}).goals || []).slice(0, 2);
+  if (!gs.length) return "";
+  const live = { adr: [s.adr, v => fmt(v, 0)], hs: [s.hs, pct], rating: [s.rating, v => fmt(v)], kd: [kd, v => fmt(v)] };
+  return `<div class="ig-goals">${gs.map(g => {
+    const [v, f] = live[g.metric] || [];
+    const ok = v == null ? "" : (g.higher ? v >= g.target : v <= g.target) ? "up" : "down";
+    return `<div>🎯 <b>${esc(g.label)} ${g.higher ? "≥" : "≤"} ${esc(g.target_fmt)}</b>${v != null ? ` · dieses Match <b class="${ok}">${f(v)}</b>` : ""}
+      <span class="sub">· bisher ${esc(g.value_fmt)} (${g.done}/${g.matches} Matches)</span></div>`;
+  }).join("")}</div>`;
+}
+
 function igMatch(s) {
   const me = s.me, st = me && me.stats;
   const ref = REF("adr");
@@ -4653,17 +4668,25 @@ function igMatch(s) {
   const bars = s.rounds.map(([n, d, k, hs]) =>
     `<i class="${d >= ref ? "good" : ""}" style="height:${(d / maxD * 100).toFixed(0)}%" title="Runde ${n}: ${d} Schaden, ${k} Kill${k === 1 ? "" : "s"}${hs ? ` (${hs} HS)` : ""}"></i>`).join("");
   const q = s.adr == null ? "" : s.adr >= ref ? "up" : "down";
-  const stat = (l, v, c = "") => `<div><small>${l}</small><b class="${c}">${v}</b></div>`;
+  const stat = (l, v, c = "", sub = "") => `<div><small>${l}</small><b class="${c}">${v}</b>${sub}</div>`;
+  // Rating-Schätzung gegen den eigenen Schnitt auf der Map (sonst über alle Maps)
+  const h = s.here || {}, avg = h.map && h.map.n ? [h.map.rating, "hier"] : h.all && h.all.n ? [h.all.rating, "gesamt"] : null;
+  const rq = s.rating == null || !avg || avg[0] == null ? "" : s.rating >= avg[0] ? "up" : "down";
+  const rsub = avg && avg[0] != null ? `<i>Ø ${fmt(avg[0])} ${avg[1]}</i>` : "";
+  const kd = st ? (st.d ? st.k / st.d : st.k) : null;
   return `<section class="card ig-match"><h2>Dieses Match</h2>
-    <div class="lc-st">
+    <div class="lc-st ig-st">
       ${stat("K / A / D", st ? `${st.k}/${st.a}/${st.d}` : "–")}
-      ${stat("ADR", s.adr == null ? "–" : fmt(s.adr, 0), q)}
+      ${stat("Rating ≈", s.rating == null ? "–" : fmt(s.rating), rq, rsub)}
+      ${stat("K/D", kd == null ? "–" : fmt(kd))}
+      ${stat("ADR", s.adr == null ? "–" : fmt(s.adr, 0), q, `<i>Richtwert ${ref}</i>`)}
       ${stat("HS %", s.hs == null ? "–" : pct(s.hs))}
       ${stat("MVPs", st ? st.mvps : "–")}
     </div>
+    ${igGoals(s, kd)}
     ${bars ? `<div class="ig-rounds">${bars}</div>` : ""}
-    <p class="sub" style="margin-top:8px">${s.adr_n ? `ADR und HS % über ${s.adr_n} Runde${s.adr_n === 1 ? "" : "n"}, die der Tracker mitbekommen hat (Richtwert ADR ${ref}).`
-      : "ADR und HS % gibt es ab der ersten abgeschlossenen Runde."}</p>
+    <p class="sub" style="margin-top:8px">${s.adr_n ? `ADR und HS % über ${s.adr_n} Runde${s.adr_n === 1 ? "" : "n"}, die der Tracker mitbekommen hat.`
+      : "ADR und HS % gibt es ab der ersten abgeschlossenen Runde."}${s.rating != null ? ` Rating geschätzt wie bei den Demos über ${s.rating_n} Runde${s.rating_n === 1 ? "" : "n"}${s.rating_full ? "" : ", Mehrfach-Kills nur aus den mitbekommenen"}.` : ""}</p>
   </section>`;
 }
 

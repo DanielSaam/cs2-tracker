@@ -958,6 +958,10 @@ def gsi_tests(work: Path) -> None:
     m = s["map"]
     check(m["name"] == "de_mirage" and m["ct"] == 2 and m["t"] == 1 and m["t_loss"] == 2
           and m["wins"] == ["ct_win_elimination", "t_win_bomb", "ct_win_defuse"], f"GSI: Map {m}")
+    # Rating-Schätzung: K/D aus match_stats, Mehrfach-Kill aus Runde 1 (2 Kills), Rest einzeln; 3 Runden beendet
+    want = round(t.hltv_rating(7, 3, 3, t.Counter({2: 1, 1: 5})), 2)
+    check(s["rating"] == want and s["rating_n"] == 3 and not s["rating_full"], f"GSI: Rating {s['rating']} statt {want}")
+    check(snaps[0]["rating"] is None, "GSI: Rating im Aufwärmen")
     mid = s["match"]
     s2, new = g.update(gsi_packet(None, "warmup", "live", 0))          # nächstes Match auf derselben Map
     check(new and s2["match"] == mid + 1 and s2["rounds"] == [] and s2["adr"] is None, "GSI: neues Match nicht erkannt")
@@ -1130,6 +1134,20 @@ def gsi_tests(work: Path) -> None:
                 check(k in t.GSI_TIP_TEXT and n >= t.METRICS[k][4] and t.metric_score(k, v) < 0
                       and tip["value"] == t.metric_fmt(k, v), f"GSI: Hinweis {tip}")
             check(len(here["tips"]) <= t.GSI_TIPS, "GSI: zu viele Hinweise")
+            check(abs(here["all"]["rating"] - t.coach_stats(ms)["rating"]) < 1e-9 and here["all"]["n"] == len(ms)
+                  and here["goals"] == [], f"GSI: Gesamtschnitt/Ziele {here['all']} {here['goals']}")
+            # Laufendes Ziel erscheint, ein abgelaufenes nicht
+            g_run = t.add_goal(con, ME, "adr", 80, 5)
+            g_old = t.add_goal(con, ME, "hs", 0.5, 1)
+            con.execute("UPDATE goals SET start='2000-01-01T00:00' WHERE id=?", (g_old,))
+            con.commit()
+            live.game.forget_tips()
+            gl = json.loads(req(port, "GET", t.GSI_PATH)[1])["state"]["here"]["goals"]
+            check(len(gl) == 1 and gl[0]["metric"] == "adr" and gl[0]["target"] == 80 and gl[0]["done"] == 0
+                  and gl[0]["matches"] == 5 and gl[0]["higher"] and gl[0]["target_fmt"] == "80", f"GSI: Ziele {gl}")
+            t.delete_goal(con, ME, g_run)
+            t.delete_goal(con, ME, g_old)
+            live.game.forget_tips()
             ae = [m["econ"]["anti_eco"] for m in ms if m.get("econ")]
             check(here["anti_eco"] == [sum(a[0] for a in ae), sum(a[1] for a in ae)] and here["anti_eco"][0] > 0,
                   f"GSI: Anti-Eco-Bilanz {here['anti_eco']}")
