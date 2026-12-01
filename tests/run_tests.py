@@ -791,6 +791,9 @@ def lan_tests(work: Path) -> None:
             check(code == 200 and st["enabled"] and json.loads(t.CONFIG_PATH.read_text(encoding="utf-8"))["lan_access"] is True,
                   f"LAN: Einschalten {code} {st}")
             check(st["pin"] is None and st["devices"] == [], f"LAN: Zustand nach dem Einschalten {st}")
+            # Adresse als QR-Code auch ohne PIN (gekoppelte Handys öffnen damit direkt das Dashboard)
+            check(not st["urls"] or (st["qr_url"] or "").startswith("<svg"), "LAN: QR-Code der Adresse fehlt")
+            check(not st["urls"] or st["qr_url"] == t.qr_svg(st["urls"][0]), "LAN: QR-Code enthält nicht die Adresse")
 
             code, _, r = L("GET", "/")
             check(code == 302 and r.getheader("Location") == "/pair", f"LAN: ungekoppelt nicht zur Kopplung ({code})")
@@ -798,6 +801,8 @@ def lan_tests(work: Path) -> None:
                   "LAN: Daten ohne Kopplung erreichbar")
             code, page, _ = L("GET", "/pair", {"User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0)"})
             check(code == 200 and b'nm.value = "iPhone"' in page, "LAN: Kopplungsseite fehlt oder ohne Gerätenamen")
+            # Schon gekoppelt (Cookie kam nur bei der Seitenanfrage nicht mit): Seite fragt selbst nach und springt weiter
+            check(b'fetch("api/status"' in page and b'location.replace("./")' in page, "LAN: Kopplungsseite prüft Kopplung nicht")
             check(L("GET", "/api/data", host=f"evil.example:{lp}")[0] == 403, "LAN: fremder Host nicht abgewiesen")
             check(L("POST", "/api/pair", H, json.dumps({"pin": "000000"}).encode())[0] == 403, "LAN: Kopplung ohne PIN am PC")
             check(L("POST", "/api/pair", {"Content-Type": "application/json"}, b"{}")[0] == 403, "LAN: POST ohne Kopfzeile")
@@ -819,7 +824,8 @@ def lan_tests(work: Path) -> None:
             code, body, r = L("POST", "/api/pair", H, json.dumps({"pin": pin, "name": "Testhandy"}).encode())
             ck = r.getheader("Set-Cookie") or ""
             token = ck.split(";")[0].split("=", 1)[1] if "=" in ck else ""
-            check(code == 200 and len(token) > 30 and "HttpOnly" in ck and "SameSite=Strict" in ck, f"LAN: Kopplung {code} {ck}")
+            # Lax, nicht Strict: Strict-Cookies fehlen, wenn die Seite aus dem QR-Scanner geöffnet wird
+            check(code == 200 and len(token) > 30 and "HttpOnly" in ck and "SameSite=Lax" in ck, f"LAN: Kopplung {code} {ck}")
             saved = t.CONFIG_PATH.read_text(encoding="utf-8")
             devs = json.loads(saved)["lan_devices"]
             check(len(devs) == 1 and devs[0]["name"] == "Testhandy" and devs[0]["hash"] == t.lan_hash(token) and token not in saved,
@@ -828,8 +834,11 @@ def lan_tests(work: Path) -> None:
             check("Gerät gekoppelt: Testhandy" in buf.getvalue(), "LAN: Kopplung nicht gemeldet")
 
             C = {"Cookie": f"{t.LAN_COOKIE}={token}"}
-            code, page, _ = L("GET", "/", C)
+            code, page, r = L("GET", "/", C)
             check(code == 200 and b"const REMOTE = true" in page and b"const LIVE = true" in page, "LAN: Handy-Seite falsch")
+            check((r.getheader("Set-Cookie") or "").startswith(f"{t.LAN_COOKIE}={token};") and "SameSite=Lax" in r.getheader("Set-Cookie"),
+                  "LAN: Cookie wird beim Öffnen nicht erneuert")
+            check(req(port, "GET", "/")[2].getheader("Set-Cookie") is None, "LAN: PC bekommt ein Geräte-Cookie")
             check(L("GET", "/api/data", C)[0] == 200 and L("GET", "/api/status", C)[0] == 200, "LAN: Daten mit Token nicht erreichbar")
             check(L("GET", "/api/data", {"Cookie": f"{t.LAN_COOKIE}=falsch"})[0] == 401, "LAN: falsches Token angenommen")
             check(L("GET", "/api/lan", C)[0] == 403 and L("GET", "/api/clip-check", C)[0] == 403, "LAN: PC-Bereiche am Handy")
@@ -1354,6 +1363,16 @@ def dashboard_checks(html: str) -> None:
     check("/*__DATA__*/null" not in html and "/*__CONST__*/null" not in html, "Dashboard: Platzhalter nicht ersetzt")
     check('["clips", "Clips"]' in html and 'id="clipsCard"' in html and "renderClips(ms);" in html,
           "Dashboard: Reiter Clips fehlt oder wird nicht gerendert")
+    # Handy: Hauptreiter der Leiste unten und Kurznamen müssen echte Reiter sein, Handy-Regeln vorhanden
+    tab_keys = set(re.findall(r'\["(\w+)", "[^"]+"\]', html[html.index("const TABS = "):html.index("];", html.index("const TABS = "))]))
+    main_keys = json.loads(re.search(r"const TABS_MAIN = (\[[^\]]*\]);", html).group(1))
+    short_keys = set(re.findall(r"(\w+):", re.search(r"const TAB_SHORT = \{([^}]*)\}", html).group(1)))
+    check(len(main_keys) == 4 and set(main_keys) <= tab_keys and short_keys <= tab_keys and "overview" in main_keys,
+          f"Dashboard: Handy-Reiter {main_keys} / {short_keys} passen nicht zu {sorted(tab_keys)}")
+    check("@media(max-width:700px)" in html and 'window.matchMedia("(max-width:700px)")' in html,
+          "Dashboard: Handy-Grenze in CSS und JS verschieden")
+    check("grid-template-columns:minmax(0,1fr)" in html[:html.index("</style>")].split("main{", 1)[1].split("}", 1)[0],
+          "Dashboard: main ohne minmax(0,1fr), breite Tabellen verbreitern die Seite")
     # Konstanten kommen aus Python (eine Quelle für Gesamtbild und „Woran du arbeiten kannst“)
     start = html.index("const CONST = ") + len("const CONST = ")
     const = json.JSONDecoder().raw_decode(html.replace("<\\/", "</"), start)[0]

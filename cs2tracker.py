@@ -4614,6 +4614,13 @@ def lan_host_ok(host: str | None, port: int) -> bool:
         return bool(re.fullmatch(r"[a-z0-9-]+(\.[a-z0-9-]+)*", name)) and ("." not in name or name.endswith(LAN_HOST_SUFFIXES))
 
 
+def lan_cookie(token: str) -> str:
+    """Cookie für ein gekoppeltes Gerät. SameSite=Lax statt Strict: Strict-Cookies schickt der Browser nicht mit, wenn
+    die Seite aus einer anderen App geöffnet wird (QR-Scanner, Kamera, Messenger) – das Handy landete dann trotz
+    Kopplung auf /pair. Lax ist hier sicher: Geräte im LAN dürfen nur lesen, und POST braucht ohnehin LIVE_HEADER."""
+    return f"{LAN_COOKIE}={token}; Path=/; Max-Age={LAN_COOKIE_S}; HttpOnly; SameSite=Lax"
+
+
 def lan_hash(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
@@ -4638,7 +4645,7 @@ input{width:100%;box-sizing:border-box;background:var(--bg);color:var(--text);bo
 font-size:17px}#pin{letter-spacing:6px;text-align:center;font-size:22px}button{margin-top:16px;width:100%;padding:12px;
 background:var(--accent);color:var(--bg);border:0;font:inherit;font-weight:700;cursor:pointer}button:disabled{opacity:.5}
 #msg{min-height:20px;margin-top:10px;font-size:13px;color:var(--bad)}</style></head><body>
-<form class="b" id="f"><h1>CS2 <span>Tracker</span></h1>
+<form class="b" id="f" style="visibility:hidden"><h1>CS2 <span>Tracker</span></h1>
 <p>Dieses Gerät mit dem Tracker auf deinem PC koppeln. Die PIN steht am PC unter „Handy verbinden“.</p>
 <label for="pin">PIN</label><input id="pin" inputmode="numeric" autocomplete="one-time-code" maxlength="6" required>
 <label for="name">Name dieses Geräts</label><input id="name" maxlength="40">
@@ -4659,7 +4666,15 @@ f.onsubmit = async e => {
   } catch (err) { document.getElementById("msg").textContent = "Der Tracker antwortet nicht."; }
   go.disabled = false;
 };
-if (pin.value.length === 6) f.requestSubmit();
+// Schon gekoppelt? Aus einer anderen App geöffnet (QR-Scanner) fehlte bei alten Cookies (SameSite=Strict) das Cookie
+// in der Seitenanfrage; eine Anfrage von dieser Seite aus schickt es immer mit -> direkt ins Dashboard.
+(async () => {
+  try {
+    if ((await fetch("api/status", { cache: "no-store" })).ok) return location.replace("./");
+  } catch (err) { /* Tracker nicht erreichbar: Formular zeigen */ }
+  f.style.visibility = "";
+  if (pin.value.length === 6) f.requestSubmit();
+})();
 </script></body></html>"""
 
 
@@ -4809,6 +4824,8 @@ class Live:
                 "urls": [f"http://{ip}:{self.port}/" for ip in ips], "devices": devs,
                 "pin": pin and pin["pin"], "pin_s": pin and int(pin["until"] - time.time()),
                 "qr": pin and ips and qr_svg(f"http://{ips[0]}:{self.port}/pair?pin={pin['pin']}"),
+                # Adresse als QR-Code, auch ohne PIN: gekoppelte Handys landen direkt im Dashboard, neue auf /pair
+                "qr_url": ips and qr_svg(f"http://{ips[0]}:{self.port}/") or None,
                 "firewall": sys.platform == "win32"}
 
     def lan_open(self) -> bool:
@@ -5220,7 +5237,9 @@ class LiveHandler(BaseHTTPRequestHandler):
             return self._send(302, b"", extra={"Location": "/"})
         if path in ("/", "/index.html"):
             page = render_page(None, live=True, remote=who == "lan")
-            return self._send(200, page.encode("utf-8"), "text/html; charset=utf-8")
+            # Gerät im LAN: Cookie bei jedem Öffnen erneuern (läuft so nie ab, alte Strict-Cookies werden zu Lax)
+            extra = {"Set-Cookie": lan_cookie(self._token())} if who == "lan" else None
+            return self._send(200, page.encode("utf-8"), "text/html; charset=utf-8", extra)
         if path == "/api/data":
             with self.live.lock:
                 raw, gz = self.live.payload, self.live.payload_gz
@@ -5313,9 +5332,8 @@ class LiveHandler(BaseHTTPRequestHandler):
             token, msg = self.live.lan_pair(str(body.get("pin") or ""), str(body.get("name") or ""))
             if not token:
                 return self._json({"ok": False, "msg": msg}, 403)
-            cookie = f"{LAN_COOKIE}={token}; Path=/; Max-Age={LAN_COOKIE_S}; HttpOnly; SameSite=Strict"
             body_ok = json.dumps({"ok": True}).encode("utf-8")
-            return self._send(200, body_ok, "application/json; charset=utf-8", {"Set-Cookie": cookie})
+            return self._send(200, body_ok, "application/json; charset=utf-8", {"Set-Cookie": lan_cookie(token)})
         if path == "/api/lan":
             if isinstance(body.get("enabled"), bool):
                 return self._json(self.live.lan_set(body["enabled"]))

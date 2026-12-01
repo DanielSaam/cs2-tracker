@@ -21,3 +21,27 @@
 - „Form am Abend“ nur im Dashboard (`sessionAgg`, < 3 h = gleicher Abend).
 - Wochen-Rückblick (`weekReview`/`weekBlock`, `WEEK_METRICS`): ISO-Woche gegen 4 Wochen davor (sonst bis 20
   Matches), hervorgehoben ab `WEEK_MIN` = 3. Funktionstest in `run_tests.py` fehlt (nur Syntaxprüfung mit node).
+
+## Handy-Layout (bis 700 px Breite)
+
+- Eine Vorlage für alle Größen: Handy-Regeln im CSS-Block `@media(max-width:700px)` am Ende von `<style>`, im JS
+  `narrow()` mit derselben Grenze (Test prüft beides).
+- **Ursache der Überbreite (behoben 01.12.2026):** `main`, `.tab.on` und `.modal` sind Grids; ohne
+  `grid-template-columns:minmax(0,1fr)` zog die Mindestbreite der Matches-Tabelle (818 px) die Spalte und damit
+  Kacheln, Reiter und Formleiste auf 876 px. Neue Grid-Container immer mit `minmax(0,1fr)`.
+- `wrapTables()` (nach `render()` und `openMatch()`) legt Tabellen außerhalb von `.scroll`/`.split > *` in `.tw`
+  (eigener seitlicher Scroll). Auf dem Handy bleibt die erste Spalte stehen (`position:sticky`).
+- Reiter: `TABS_MAIN` (Übersicht, Matches, Aim, Clips) in der Leiste unten, Kurznamen aus `TAB_SHORT`, die übrigen
+  (`.sec`) im Menü „Mehr“ (`tabsOpen`, `setTabsOpen()`, Tipp daneben schließt). Reiterwechsel springt nach oben.
+- `#app` bekommt `t-<Reiter>`: Kennzahlen-Kacheln und Formleiste nur in der Übersicht. Filter hinter „⚙ Filter“
+  (`header.fopen`), Profil-Chips und Formleiste seitlich wischbar.
+- Matches-Tabelle als Karten (CSS-Grid pro `tr`, Beschriftung aus `data-l` der Zellen). Sortieren per Spaltenkopf
+  gibt es dort nicht (Kopf ausgeblendet).
+- Match-Fenster und Dialoge über den ganzen Bildschirm (`.mhead`-Ränder passend zum kleineren Innenabstand).
+- Highlights (`.hl`): auf dem Handy zwei Spalten (Punkte, Text), Knöpfe in eigener Zeile darunter; vorher
+  quetschten drei Knöpfe den Text auf wenige Pixel. Konsolen-Knöpfe („1. Demo laden“/„2. Zur Stelle“) nur am PC
+  (`!REMOTE`), auch bei den Salven im Spray-Reiter.
+- `window.onresize` nur über `onWidth()`: Handy-Browser lösen beim Scrollen `resize` aus (Adressleiste), das komplette
+  Neuzeichnen setzte sonst Animationen und offene Menüs zurück.
+- Geprüft in 375 × 812 (alle Reiter ohne Überbreite, Canvas mit doppelter Auflösung, Match-Fenster, Replay) und
+  1400 px (unverändert). Ungeprüft: echte iOS-Safari-Eigenheiten (Safe Area, Adressleiste).

@@ -16,7 +16,7 @@ Linux-Test über WSL: Projekt nach `~` kopieren (nicht `/mnt/d`, sonst kollidier
 | Steam-Download, Live-Server (`--serve`), Handy-Zugriff (LAN) | `docs/download-live.md` |
 | KI-Coach, Gesamtbild/Ziele, `METRICS` | `docs/coach.md` |
 | Clips (CS2-VConsole + OBS) | `docs/clips.md` |
-| Dashboard-Aufbau, Trophäen, Wochen-Rückblick | `docs/dashboard.md` |
+| Dashboard-Aufbau, Handy-Layout, Trophäen, Wochen-Rückblick | `docs/dashboard.md` |
 | `diagnose*.py`, `cheat_check.py` | `docs/diagnose.md` |
 | Testumfang | `tests/README.md` |
 
@@ -53,5 +53,5 @@ Neue gesicherte Erkenntnisse dort eintragen, nicht hier (hier nur Regeln, die im
 - Ungeprüft mit echten Demos: untere Radar-Ebenen (Nuke/Vertigo/Train), Datum aus `.dem.info` (Nutzer muss
   bestätigen), FACEIT-Erkennung, Clips unter Linux, Handy-Zugriff mit echtem Handy/Firewall.
 - Ideen: Map-Pool für den Veto, Crosshair seitlich/vertikal, Todeszeitpunkt in der Runde, Spray nach Kugel-Nummer,
-  Gegenstrafen, ungenutzte Granaten, Coach Stufe B (Fragen, Abendbericht), kompakte Handy-Seite `/m`, Game State
-  Integration.
+  Gegenstrafen, ungenutzte Granaten, Coach Stufe B (Fragen, Abendbericht), Handy-Startseite (letztes Match groß),
+  Game State Integration.

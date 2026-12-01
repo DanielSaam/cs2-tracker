@@ -57,14 +57,24 @@
 - Kopplung: PC erzeugt per `POST /api/lan {"pair": true}` eine 6-stellige PIN (`LAN_PIN_S` = 5 min, einmalig,
   `LAN_PIN_TRIES` = 5 Fehlversuche, dann verbraucht). QR-Code (`qr_svg()`, eigener Encoder: Byte-Modus, Stufe M,
   Version 1–10) enthält `http://<IP>:<Port>/pair?pin=…`; die Seite `/pair` (`PAIR_PAGE`) schickt die PIN sofort ab und
-  löscht sie aus der Adresszeile. Erfolg: Cookie `cs2tracker_token` (HttpOnly, SameSite=Strict, 1 Jahr), in
-  `config.json` unter `lan_devices` nur SHA-256 des Tokens. Der Encoder wurde gegen OpenCVs `QRCodeDetector` geprüft
-  (Versionen 1–10, bis 213 Byte); die Tests halten zwei Matrizen per Fingerabdruck fest.
+  löscht sie aus der Adresszeile. Erfolg: Cookie `cs2tracker_token` (`lan_cookie()`: HttpOnly, SameSite=Lax, 1 Jahr,
+  bei jedem Öffnen von `/` erneuert), in `config.json` unter `lan_devices` nur SHA-256 des Tokens. Der Encoder wurde
+  gegen OpenCVs `QRCodeDetector` geprüft (Versionen 1–10, bis 213 Byte); die Tests halten zwei Matrizen per
+  Fingerabdruck fest.
+- **Nicht Strict (01.12.2026, vom Nutzer gemeldet):** Mit `SameSite=Strict` landete ein gekoppeltes Handy nach dem
+  QR-Scan auf der PIN-Seite: Wird die Seite aus einer anderen App geöffnet (Kamera, QR-Scanner, Messenger), zählt das
+  als fremde Seite und Strict-Cookies fehlen. Lax schickt das Cookie bei normalem Seitenaufruf mit; POST bleibt über
+  `LIVE_HEADER` geschützt und ist im LAN ohnehin gesperrt. Zusätzlich fragt `/pair` beim Laden `api/status` ab (von der
+  eigenen Seite aus geht jedes Cookie mit) und springt bei 200 ins Dashboard; so kommen auch Handys mit altem
+  Strict-Cookie ohne neue Kopplung rein. Bleibt es trotzdem bei der PIN: andere Adresse als beim Koppeln (Cookies gelten
+  pro IP) oder der Scanner öffnet einen eigenen Browser ohne die Cookies des normalen Browsers.
 - Gerät im LAN: ungekoppelt nur `/pair` und `POST /api/pair`, `/` leitet nach `/pair` um, alles andere 401. Gekoppelt
   alle GET außer `/api/lan` und `/api/clip-check`; **jedes andere POST 403** (nur lesend). Seite mit
   `/*__REMOTE__*/false` → `true`; im JS `CAN = LIVE && !REMOTE` für alle Knöpfe, die etwas auslösen.
 - Entfernen (`{"remove": id}`) oder Ausschalten beendet offene SSE-Verbindungen der Geräte (Prüfung bei jedem Ereignis
   oder Ping). Das Dashboard am Handy geht bei 401 (Daten oder abgelehnte SSE) zurück nach `/pair`.
+- Ohne aktive PIN zeigt der Dialog die Adresse als QR-Code (`qr_url`): gekoppelte Handys öffnen damit direkt das
+  Dashboard, neue landen auf `/pair`.
 - `last seen` der Geräte nur im Speicher. Ereignis `lan` (`{"paired": Name}`) aktualisiert den offenen Dialog am PC.
 - Vorschau ohne Firewall-Dialog: `Live.lan_open` und `lan_ips` ersetzen und einen zweiten Server auf 127.0.0.1
   starten, dessen Handler eine LAN-Adresse als Absender meldet (wie `lan_tests()`), mit Kopie der `config.json`

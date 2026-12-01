@@ -44,7 +44,7 @@
   .filters{display:flex;gap:8px;flex-wrap:wrap}
   select{background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:3px;padding:7px 10px;font:inherit}
   select:hover{border-color:#4a4536}
-  main{padding:20px 24px;max-width:1400px;margin:0 auto;display:grid;gap:16px}
+  main{padding:20px 24px;max-width:1400px;margin:0 auto;display:grid;grid-template-columns:minmax(0,1fr);gap:16px}
   /* Form der letzten Matches: ein Kästchen pro Match, oben Ergebnis, unten Rating */
   .form{display:flex;align-items:stretch;gap:4px;flex-wrap:wrap}
   .form .fl .ico{color:var(--accent);margin-right:4px}
@@ -116,7 +116,7 @@
   .me td{color:var(--accent);font-weight:600}
   .overlay{position:fixed;inset:0;background:rgba(0,0,0,.65);display:none;align-items:flex-start;justify-content:center;padding:40px 16px;overflow:auto;z-index:10}
   .overlay.open{display:flex}
-  .modal{background:var(--panel);border:1px solid var(--line);border-top:3px solid var(--accent);border-radius:4px;max-width:1100px;width:100%;padding:20px;display:grid;gap:16px}
+  .modal{background:var(--panel);border:1px solid var(--line);border-top:3px solid var(--accent);border-radius:4px;max-width:1100px;width:100%;padding:20px;display:grid;grid-template-columns:minmax(0,1fr);gap:16px}
   .modal .top{display:flex;justify-content:space-between;align-items:center;gap:12px}
   .modal h2{margin:0;font:600 20px var(--hud);letter-spacing:1px}
   .close{background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:3px;padding:6px 12px;cursor:pointer;font:inherit}
@@ -298,7 +298,7 @@
   .tabs button.on{color:var(--sec);border-bottom-color:var(--sec);background:linear-gradient(0deg,color-mix(in srgb,var(--sec) 16%,transparent),transparent)}
   .tabs button.on .ico{opacity:1}
   .tab{display:none;gap:16px}
-  .tab.on{display:grid}
+  .tab.on{display:grid;grid-template-columns:minmax(0,1fr)}
   .btn{background:var(--accent);color:#1a1204;border:0;border-radius:3px;padding:7px 14px;font:inherit;font-weight:650;cursor:pointer}
   .hl{display:grid;grid-template-columns:54px minmax(0,1fr) auto;gap:12px;align-items:center;padding:10px 0;border-bottom:1px solid var(--line)}
   .hl:last-child{border-bottom:0}
@@ -447,6 +447,90 @@
   .mapc .mst{grid-column:1/3;display:grid;grid-template-columns:repeat(5,1fr);gap:4px;margin-top:6px;position:relative}
   .mapc .mst div{font:600 14px var(--hud);font-variant-numeric:tabular-nums}
   .mapc .mst small{display:block;font:500 10px var(--hud);letter-spacing:.8px;color:var(--muted)}
+
+  /* Breite Tabellen außerhalb von .scroll/.split: eigener Scroll-Rahmen (wrapTables) */
+  .tw{overflow-x:auto;max-width:100%}
+  /* Nur auf dem Handy sichtbar */
+  #fToggle,.tabs .more{display:none}
+  .tabs .ls{display:none}
+  /* ---- Handy (schmal): Reiter unten, kompakter Kopf, Kacheln zweispaltig, Match-Liste als Karten ---- */
+  @media(max-width:700px){
+    body{padding-bottom:calc(62px + env(safe-area-inset-bottom))}
+    #bgArt .name{display:none}
+    header{padding:10px 12px;gap:8px}
+    header>div:first-child{min-width:0;flex:1 1 100%}
+    h1{font-size:18px;letter-spacing:1.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    h1 .ico{width:20px;height:20px;margin-right:6px}
+    #meta{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:11px}
+    .profile{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;margin:7px -12px 0;padding:0 12px}
+    .profile::-webkit-scrollbar{display:none}
+    .pchip{flex:none}
+    #fToggle{display:inline-flex;margin-left:auto;flex:none}
+    .live{flex:1 1 0;min-width:0}
+    .live #liveMsg{white-space:nowrap;max-width:100%;min-width:0;flex:1}
+    .filters{display:none;width:100%;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+    header.fopen .filters{display:grid}
+    .filters select{width:100%;min-width:0;padding:7px 6px}
+    main{padding:12px 10px;gap:12px}
+    .tab{gap:12px}
+    .card{padding:12px}
+    .card>h2{margin-left:-12px;padding-left:9px;flex-wrap:wrap}
+    /* Kennzahlen und Form nur in der Übersicht, sonst steht der Reiter-Inhalt erst nach zwei Bildschirmen */
+    #app:not(.t-overview)>.tiles,#app:not(.t-overview)>.form{display:none}
+    .tiles{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+    .tiles .tile.hero{grid-column:span 2}
+    .tile{padding:10px 11px 8px}
+    .tile .val{font-size:24px}
+    .tile>.ico.big{width:34px;height:34px;top:26px}
+    .form{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;padding-bottom:2px}
+    .form .fm{flex:none}
+    .sides{grid-template-columns:1fr}
+    .scroll{max-height:none}
+    /* Breite Tabellen: erste Spalte bleibt beim seitlichen Wischen stehen */
+    .tw th:first-child,.tw td:first-child,.scroll th:first-child,.scroll td:first-child,.split>* th:first-child,.split>* td:first-child{
+      position:sticky;left:0;background:var(--panel);z-index:1}
+    th,td{padding:7px 6px}
+    /* Reiter als Leiste unten: 4 Hauptreiter und „Mehr“, die übrigen klappen darüber auf */
+    .tabs{position:fixed;left:0;right:0;bottom:0;z-index:9;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:0;
+      background:rgba(14,16,19,.97);border-top:1px solid var(--line2);padding-bottom:env(safe-area-inset-bottom);
+      -webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px)}
+    .tabs button{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;padding:8px 2px 7px;margin:0;
+      border:0;border-top:2px solid transparent;font-size:10px;letter-spacing:.6px;min-width:0;order:2}
+    .tabs button .ico{margin:0;width:20px;height:20px;opacity:.8}
+    .tabs button.on{border-top-color:var(--sec);background:linear-gradient(180deg,color-mix(in srgb,var(--sec) 18%,transparent),transparent)}
+    .tabs .lf{display:none} .tabs .ls{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .tabs .more{display:flex;order:3;--sec:var(--accent)}
+    .tabs button.sec{display:none;order:1}
+    .tabs.open button.sec{display:flex;flex-direction:row;justify-content:flex-start;gap:12px;grid-column:1/-1;padding:13px 18px;
+      font-size:13px;border-top:0;border-bottom:1px solid var(--line)}
+    .tabs.open button.sec .lf{display:block} .tabs.open button.sec .ls{display:none}
+    .tabs.open button.sec.on{background:color-mix(in srgb,var(--sec) 14%,transparent)}
+    /* Match-Liste: eine Karte pro Match (Kopfzeile Datum/Modus, Map und Ergebnis groß, darunter die Zahlen) */
+    #mt thead{display:none}
+    #mt,#mt tbody{display:block}
+    #mt tbody tr{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px 8px;padding:10px 10px 10px 14px;
+      border-bottom:1px solid var(--line);box-shadow:inset 4px 0 0 var(--res)}
+    #mt td{border:0;padding:0;text-align:left}
+    #mt tbody td:first-child{box-shadow:none;padding-left:0;grid-column:1/3;color:var(--muted);font-size:12px;position:static;background:none}
+    #mt td:nth-child(2){grid-column:3/5;text-align:right}
+    #mt td:nth-child(3){grid-column:1/4}
+    #mt td:nth-child(4){grid-column:4/5;text-align:right;font:700 20px/1 var(--hud)}
+    #mt td[data-l]::before{content:attr(data-l);display:block;font:500 10px var(--hud);letter-spacing:.8px;color:var(--muted);text-transform:uppercase}
+    #mt td[data-l]{font-variant-numeric:tabular-nums}
+    /* Match-Fenster und Dialoge über den ganzen Bildschirm */
+    .overlay{padding:0}
+    .modal{border-radius:0;border-left:0;border-right:0;padding:12px;min-height:100%;gap:12px}
+    .mhead{margin:-12px -12px 0;padding:16px 12px 14px}
+    .mhead .mn{font-size:24px;letter-spacing:2px}
+    .mhead .score{font-size:40px}
+    .mhead .rad{width:280px;height:280px}
+    .mhead .close{right:8px;top:8px;padding:5px 9px}
+    .clipbox{padding:8px}
+    /* Highlights: Punkte und Text oben, Knöpfe darunter über die volle Breite (sonst blieb dem Text kaum Platz) */
+    .hl{grid-template-columns:46px minmax(0,1fr);gap:6px 10px}
+    .hl .pts{font-size:17px}
+    .hl .acts{grid-column:1/-1;justify-content:flex-start}
+  }
 </style>
 </head>
 <body>
@@ -464,6 +548,7 @@
     <label title="Neue Matches automatisch von Steam laden, sobald CS2 geschlossen ist"><input type="checkbox" id="liveAuto"> Auto-Download</label>
     <button class="mini" id="liveLan" title="Dashboard auf dem Handy im WLAN ansehen (nur lesend)">📱 Handy</button>
   </div>
+  <button class="mini" id="fToggle" title="Filter ein-/ausblenden">⚙ Filter</button>
   <div class="filters">
     <select id="fMode"></select>
     <select id="fMap"></select>
@@ -859,6 +944,10 @@ const perMatch = {
   first: { label: "Erster Schuss %", f: m => m.aim && m.aim.first_shots ? m.aim.first_hits / m.aim.first_shots * 100 : NaN, d: 0 },
 };
 
+// Handy: diese Reiter stehen in der Leiste unten, die übrigen unter „Mehr“
+const TABS_MAIN = ["overview", "matches", "aim", "clips"];
+const TAB_SHORT = { overview: "Übersicht", matches: "Matches", utility: "Utility", trophies: "Trophäen" };
+let tabsOpen = false;
 const TABS = [["overview", "Übersicht"], ["aim", "Aim"], ["duels", "Duelle"], ["utility", "Utility & Wirtschaft"], ["nades", "Granaten"],
   ["heatmap", "Heatmap"], ["spray", "Spray"], ["matches", "Matches & Mitspieler"], ["clips", "Clips"], ["trophies", "Trophäen"]];
 
@@ -903,6 +992,7 @@ const ico = (k, cls = "") => ICONS[k] ? `<svg class="ico ${cls}" viewBox="0 0 24
 // Icon vor Kartentiteln: erstes passendes Stichwort gewinnt
 ICONS.trophies = ICONS.trophy;
 ICONS.clips = ICONS.film;
+ICONS.more = `<circle class="f" cx="5" cy="12" r="1.8"/><circle class="f" cx="12" cy="12" r="1.8"/><circle class="f" cx="19" cy="12" r="1.8"/>`;
 const H2_ICONS = [[/rekord|troph/i, "trophy"], [/coach|gesamtbild/i, "coach"], [/woche/i, "calendar"], [/verlauf/i, "chart"], [/arbeiten|tipp/i, "bulb"],
   [/highlight/i, "star"], [/^maps?\b|karte/i, "map"], [/waffe/i, "gun"], [/fadenkreuz|crosshair|aim/i, "aim"],
   [/flash/i, "flash"], [/granate|utility|smoke/i, "nades"], [/wirtschaft|eco|kauf/i, "coin"], [/stirbst|tod|tode/i, "skull"],
@@ -1291,9 +1381,36 @@ function formStrip(ms) {
       <b>${m.result === "W" ? "S" : m.result === "L" ? "N" : "U"}</b><span>${fmt(m.rating)}</span></div>`).join("")}</section>`;
 }
 
+// Handy-Layout aktiv? (gleiche Grenze wie @media(max-width:700px) im CSS)
+const narrow = () => window.matchMedia("(max-width:700px)").matches;
+let lastWidth = window.innerWidth;
+function onWidth(fn) {
+  return () => { if (window.innerWidth === lastWidth) return; lastWidth = window.innerWidth; fn(); };
+}
+// Handy: Menü „Mehr“ über der Reiterleiste auf-/zuklappen
+function setTabsOpen(open) {
+  tabsOpen = open;
+  const nav = $(".tabs");
+  if (!nav) return;
+  nav.classList.toggle("open", open);
+  nav.querySelector(".more").classList.toggle("on", open || !TABS_MAIN.includes(curTab));
+}
+// Tabellen, die nicht schon in einem Scroll-Bereich stehen, bekommen einen eigenen: auf schmalen Bildschirmen
+// wischt man dann die Tabelle seitlich statt die ganze Seite
+function wrapTables(root) {
+  root.querySelectorAll("table").forEach(t => {
+    if (t.closest(".scroll, .tw, .split > *")) return;
+    const w = document.createElement("div");
+    w.className = "tw";
+    t.replaceWith(w);
+    w.appendChild(t);
+  });
+}
+
 function render() {
   const ms = filtered();
   const app = $("#app");
+  app.className = "t-" + curTab;   // Handy: Kennzahlen nur in der Übersicht
   if (!ms.length) { app.innerHTML = `<div class="empty">Keine Matches für diesen Filter.</div>`; return; }
   const a = agg(ms);
   weekAll = filtered(false);
@@ -1326,7 +1443,7 @@ function render() {
     ${tile("KAST", pct(a.kast), hasCmp ? dlt("kast") * 100 : null, 0, " %-Pkt.", "kast", a.kast, sp("kast"))}
   </section>
 
-  <nav class="tabs">${TABS.map(([k, l]) => `<button data-tab="${k}" class="${k === curTab ? "on" : ""}">${ico(k)}${l}</button>`).join("")}</nav>
+  <nav class="tabs ${tabsOpen ? "open" : ""}">${TABS.map(([k, l]) => `<button data-tab="${k}" class="${k === curTab ? "on" : ""} ${TABS_MAIN.includes(k) ? "" : "sec"}">${ico(k)}<span class="lf">${l}</span><span class="ls">${TAB_SHORT[k] || l}</span></button>`).join("")}<button class="more ${tabsOpen || !TABS_MAIN.includes(curTab) ? "on" : ""}" title="Weitere Reiter">${ico("more")}<span class="ls">${TABS_MAIN.includes(curTab) ? "Mehr" : TAB_SHORT[curTab] || TABS.find(([k]) => k === curTab)[1]}</span></button></nav>
 
   <div class="tab ${curTab === "overview" ? "on" : ""}" data-tab="overview">
   ${overviewCard()}
@@ -1542,12 +1659,16 @@ function render() {
   </div>`;
 
   // Reiter: neu rendern, damit Canvas-Grafiken (Verlauf, Heatmap) beim Sichtbarwerden ihre Breite bekommen
-  document.querySelectorAll(".tabs button").forEach(b => b.onclick = () => {
+  document.querySelectorAll(".tabs button[data-tab]").forEach(b => b.onclick = () => {
+    const changed = curTab !== b.dataset.tab;
     curTab = b.dataset.tab;
+    tabsOpen = false;
     history.replaceState(null, "", "#" + curTab);
     animNext = "tab";
     render();
+    if (changed && narrow()) window.scrollTo(0, 0);   // Handy: Reiterleiste unten, neuer Reiter beginnt oben
   });
+  $(".tabs .more").onclick = e => { e.stopPropagation(); setTabsOpen(!tabsOpen); };
   $("#metric").onchange = e => { chartMetric = e.target.value; drawTrend(ms); };
   document.querySelectorAll("#mt th").forEach(th => th.onclick = () => {
     const k = th.dataset.k; sortDir = sortKey === k ? -sortDir : -1; sortKey = k; render();
@@ -1560,6 +1681,7 @@ function render() {
     render();
   });
   decorateTitles(app);
+  wrapTables(app);
   setBgArt(ms);
   playAnim(app);
   setupHeatmap(ms);
@@ -1685,6 +1807,7 @@ function openMatch(file) {
   }
   box.innerHTML = `<div class="modal">${head}${mine}${coachCard(m)}${body}</div>`;
   decorateTitles(box);
+  wrapTables(box);
   box.classList.add("open");
   openFile = m.file;
   bindCoach(m);
@@ -1941,7 +2064,7 @@ function closeClip() {
   if (b) { const v = b.querySelector("video"); if (v) v.pause(); b.remove(); }
   if (clipKeys) { document.removeEventListener("keydown", clipKeys, true); clipKeys = null; }
 }
-function closeMatch() { stopReplay(); openFile = null; $("#overlay").classList.remove("open"); window.onresize = () => render(); }
+function closeMatch() { stopReplay(); openFile = null; $("#overlay").classList.remove("open"); window.onresize = onWidth(() => render()); }
 
 // ---- KI-Coach: Bericht pro Match (Text vom lokalen Modell, Zahlen vom Tracker geprüft)
 let openFile = null;     // Match, dessen Detailansicht offen ist
@@ -2404,7 +2527,7 @@ function drawSprayOne(row) {
     </div>
     <div class="sp-acts">
       ${m.replay ? `<button class="mini" data-act="replay" data-file="${esc(m.file)}" data-r="${s[3] - 1}" data-t="${t}">▶ Im 2D-Replay ansehen</button>` : ""}
-      ${m.playdemo ? `<button class="mini" data-act="copy" data-cmd="${esc(m.playdemo)}" title="${esc(m.playdemo)}">1. Demo laden</button>
+      ${m.playdemo && !REMOTE ? `<button class="mini" data-act="copy" data-cmd="${esc(m.playdemo)}" title="${esc(m.playdemo)}">1. Demo laden</button>
         <button class="mini" data-act="copy" data-cmd="demo_gototick ${t}" title="demo_gototick ${t}">2. Zur Stelle</button>` : ""}
     </div>
     <p class="sub" style="margin-top:8px">Das Replay startet ${SP_BEFORE_S} Sekunden vor der ersten Kugel. Während der Salve siehst du dort die Schüsse und dieses Spray Kugel für Kugel.</p>`;
@@ -3064,7 +3187,7 @@ function startReplay(m, data, roundIdx, startTick) {
   requestAnimationFrame(loop);
   setRound(roundIdx || 0);
   if (startTick) { RP.tick = startTick; drawReplay(); togglePlay(true); }
-  window.onresize = () => { if (RP) { RP.base = null; drawReplay(); } else render(); };
+  window.onresize = onWidth(() => { if (RP) { RP.base = null; drawReplay(); } else render(); });
 }
 
 function togglePlay(force) {
@@ -3550,8 +3673,9 @@ function hlRow(m, h, showMatch, extra = "") {
     `${h.kills} Kills${h.hs ? ` (${h.hs} HS)` : ""}`, h.weapons.map(wName).join(", ")].filter(Boolean).join(" · ");
   const acts = [
     m.replay ? `<button class="mini" data-act="replay" data-file="${esc(m.file)}" data-r="${h.r}" data-t="${h.t0 || ""}">▶ 2D-Replay</button>` : "",
-    m.playdemo ? `<button class="mini" data-act="copy" data-cmd="${esc(m.playdemo)}" title="${esc(m.playdemo)}">1. Demo laden</button>` : "",
-    m.playdemo && h.t0 ? `<button class="mini" data-act="copy" data-cmd="demo_gototick ${h.t0}" title="demo_gototick ${h.t0}">2. Zur Stelle</button>` : "",
+    // Konsolen-Befehle nur am PC (am Handy lässt sich nichts in die CS2-Konsole einfügen)
+    m.playdemo && !REMOTE ? `<button class="mini" data-act="copy" data-cmd="${esc(m.playdemo)}" title="${esc(m.playdemo)}">1. Demo laden</button>` : "",
+    m.playdemo && h.t0 && !REMOTE ? `<button class="mini" data-act="copy" data-cmd="demo_gototick ${h.t0}" title="demo_gototick ${h.t0}">2. Zur Stelle</button>` : "",
     extra,
   ].join("");
   return `<div class="hl ${kind}"><div class="pts ${cls}">${h.score}</div>
@@ -3569,7 +3693,7 @@ function renderHighlights(ms) {
     const top = all.slice(0, 15);
     $("#hlList").innerHTML = top.length
       ? top.map(([m, h]) => hlRow(m, h, true)).join("") +
-        `<p class="sub" style="margin:10px 0 0">${all.length > 15 ? `Die besten 15 von ${all.length} Highlights. ` : ""}In CS2 die Konsole öffnen, „1. Demo laden“ einfügen, warten bis die Demo läuft, dann „2. Zur Stelle“ einfügen.</p>`
+        `<p class="sub" style="margin:10px 0 0">${all.length > 15 ? `Die besten 15 von ${all.length} Highlights. ` : ""}${REMOTE ? "" : "In CS2 die Konsole öffnen, „1. Demo laden“ einfügen, warten bis die Demo läuft, dann „2. Zur Stelle“ einfügen."}</p>`
       : `<div class="sub">${ms.some(m => m.highlights) ? "Keine Highlights für diesen Filter." : "Highlights gibt es für alle Demos, die ab dieser Version eingelesen wurden."}</div>`;
     bindHighlightButtons($("#hlList"));
   };
@@ -3664,8 +3788,8 @@ function matchRows(ms) {
   return rows.map(m => `<tr class="click" data-file="${esc(m.file)}" title="${esc(m.file)}" style="--mc:${mapColor(m.map)};--res:${res(m.result)}">
     <td>${showDate(m)}</td><td>${modePill(m)}</td><td><span class="mcell">${mapThumb(m.map)}<span class="mname">${mapName(m.map)}</span></span></td>
     <td><span class="${m.result}">${m.rounds_won}:${m.rounds_lost}</span></td>
-    <td>${m.kills}</td><td>${m.deaths}</td><td>${m.assists}</td><td>${fmt(m.adr, 0)}</td>
-    <td>${pct(m.hsp)}</td><td>${pct(m.kastp)}</td><td>${fmt(m.rating)}</td><td>${rankCell(m.cs)}</td></tr>`).join("");
+    <td data-l="K">${m.kills}</td><td data-l="D">${m.deaths}</td><td data-l="A">${m.assists}</td><td data-l="ADR">${fmt(m.adr, 0)}</td>
+    <td data-l="HS %">${pct(m.hsp)}</td><td data-l="KAST">${pct(m.kastp)}</td><td data-l="Rating">${fmt(m.rating)}</td><td data-l="CS Rating">${rankCell(m.cs)}</td></tr>`).join("");
 }
 
 function tips(a, recent, before, hasCmp) {
@@ -3812,7 +3936,9 @@ function init() {
   $("h1").insertAdjacentHTML("afterbegin", ico("aim"));
   const refilter = () => { animNext = "data"; render(); };
   $("#fMap").onchange = refilter; $("#fLast").onchange = refilter; $("#fMode").onchange = refilter;
-  window.onresize = () => { if (DATA && DATA.matches.length) render(); };
+  window.onresize = onWidth(() => { if (DATA && DATA.matches.length) render(); });
+  $("#fToggle").onclick = () => $("header").classList.toggle("fopen");
+  document.addEventListener("click", e => { if (tabsOpen && !e.target.closest(".tabs")) setTabsOpen(false); });   // Tipp daneben schließt „Mehr“
   $("#overlay").onclick = e => { if (e.target.id === "overlay") closeMatch(); };
   document.addEventListener("keydown", e => { if (e.key === "Escape") closeMatch(); });
   if (LIVE) liveInit(); else show();
@@ -3938,7 +4064,11 @@ function lanDraw(st) {
       ${st.qr ? `<div class="qr">${st.qr}</div>` : ""}
       <div><div class="sub">Mit der Handy-Kamera scannen oder im Handy-Browser öffnen und die PIN eingeben:</div>
         <div class="pin">${esc(st.pin)}</div><div class="sub" id="lanLeft"></div></div></div>`
-    : `<div class="acts" style="justify-content:flex-start"><button class="btn" id="lanPin">Neues Gerät koppeln</button></div>`;
+    : `<div class="lanpair">
+      ${st.qr_url && st.reachable ? `<div class="qr">${st.qr_url}</div>` : ""}
+      <div>${st.qr_url && st.reachable ? `<div class="sub" style="margin-bottom:10px">Mit der Handy-Kamera scannen, um das Dashboard zu öffnen.
+        Gekoppelte Geräte landen direkt im Dashboard, neue werden nach einer PIN gefragt.</div>` : ""}
+        <button class="btn" id="lanPin">Neues Gerät koppeln</button></div></div>`;
   box.innerHTML = `<div class="in setup lanbox"><div class="hd"><b>Handy verbinden</b><button class="close" id="lanX">Schließen ✕</button></div>
     <label style="display:flex;gap:8px;align-items:center;cursor:pointer"><input type="checkbox" id="lanOn" ${st.enabled ? "checked" : ""}>
       Dashboard im WLAN freigeben (nur für gekoppelte Geräte, nur ansehen)</label>
