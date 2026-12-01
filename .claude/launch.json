@@ -1,0 +1,31 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "dashboard",
+      "runtimeExecutable": ".venv/Scripts/python.exe",
+      "runtimeArgs": ["-m", "http.server", "8765"],
+      "port": 8765
+    },
+    {
+      "name": "statisch",
+      "runtimeExecutable": ".venv/Scripts/python.exe",
+      "runtimeArgs": ["-m", "http.server", "8767", "--bind", "127.0.0.1"],
+      "port": 8767,
+      "autoPort": false
+    },
+    {
+      "name": "live-test",
+      "runtimeExecutable": ".venv/Scripts/python.exe",
+      "runtimeArgs": ["-c", "import sys; sys.argv = ['cs2tracker.py', '--only-dashboard', '--serve', '--no-open']; import cs2tracker as t; lc = t.load_config; t.load_config = lambda: dict(lc(), live_port=8741, coach_auto=False); t.main()"],
+      "port": 8741,
+      "autoPort": false
+    },
+    {
+      "name": "live",
+      "runtimeExecutable": ".venv/Scripts/python.exe",
+      "runtimeArgs": ["cs2tracker.py", "--only-dashboard", "--serve", "--no-open"],
+      "port": 8730
+    }
+  ]
+}

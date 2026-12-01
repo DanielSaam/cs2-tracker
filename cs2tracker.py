@@ -915,7 +915,7 @@ def ensure_levels(map_name: str) -> None:
 LEVELS = {"de_nuke": -495, "de_vertigo": 11700, "de_train": -50}
 WALK_CELL = 24            # Rastergröße (Units) für den Map-Grundriss
 WALK_EVERY = 64           # jede wievielte Tick-Position (1 s) für den Grundriss gesammelt wird
-DATA_VERSION = 22 # erhöhen, wenn neue Stats dazukommen -> alte Einträge werden neu ausgewertet
+DATA_VERSION = 24 # erhöhen, wenn neue Stats dazukommen -> alte Einträge werden neu ausgewertet
 MOVING_SPEED = 100        # ab dieser Geschwindigkeit (Units/s) gilt ein Schuss als "in Bewegung"
 FIRST_SHOT_GAP = 32       # Ticks Pause (0,5 s), nach denen ein Schuss als "erster Schuss" zählt
 HIT_WINDOW = 2            # Ticks zwischen Schuss und Treffer-Event
@@ -928,6 +928,16 @@ def wname(w) -> str:
     w = str(w or "").lower()
     w = w[7:] if w.startswith("weapon_") else w
     return w[:-4] if w.endswith("_off") else w   # z. B. m4a1_silencer_off = M4A1-S ohne Schalldämpfer
+
+
+def hurt_damage(h: dict, left: int) -> int:
+    """Echter Schaden eines player_hurt bei left Rest-Leben vorher. dmg_health ist in echten Demos bei ~25 % der
+    Treffer um 1 zu klein (abgerundet), health (Leben danach) stimmt mit der Tick-Prop -> Differenz. Ohne health
+    (ältere Parser): dmg_health, auf das Rest-Leben gedeckelt."""
+    after = num(h.get("health"))
+    if after is not None:
+        return max(0, left - int(round(after)))
+    return max(0, min(int(h.get("dmg_health") or 0), left))
 
 
 def is_gun(w: str) -> bool:
@@ -1053,7 +1063,7 @@ GRENADES = {  # Event -> (Typ, Dauer in Ticks falls kein Ende-Event, Ende-Event)
 
 
 def build_replay(parser, map_name, me, start_tick, end_ticks, boundaries, round_teams,
-                 names, deaths, winners, round_of, throws=()) -> dict | None:
+                 names, deaths, winners, round_of, throws=(), hurts=()) -> dict | None:
     """Daten für das 2D-Replay: Positionen, Blickrichtung und Leben aller Spieler pro Runde,
     Granaten (Wirkung von t bis e) mit Flugbahnen aller Spieler (throws aus nade_throws())."""
     n_rounds = len(end_ticks)
@@ -1144,6 +1154,23 @@ def build_replay(parser, map_name, me, start_tick, end_ticks, boundaries, round_
             shots[r].append([t, p, round(yaw, 1)])
     flights = nade_flights(throws, idx, round_of, map_name)
 
+    # Treffer: [Tick, Opfer, Angreifer, Schaden (hurt_damage()), Kopf] für Schadenszahlen und das Leben im Replay
+    hits: dict[int, list] = defaultdict(list)
+    for h in hurts:
+        v = idx.get(sid(h.get("user_steamid")))
+        if v is not None and h.get("_dmg"):
+            hits[h["_r"]].append([int(h["tick"]), v, idx.get(sid(h.get("attacker_steamid")), -1), h["_dmg"],
+                                  1 if str(h.get("hitgroup", "")).lower() in ("head", "1") else 0])
+    # Blendungen: [Tick, Spieler, Dauer in Ticks]; tote Spieler (Zuschauer) werden auch „geblendet“ -> weglassen
+    died = {(d["_r"], idx.get(d["_vic"])): int(d["tick"]) for d in deaths}
+    blinds: dict[int, list] = defaultdict(list)
+    for b in ev(parser, "player_blind"):
+        t, p, dur = int(b["tick"]), idx.get(sid(b.get("user_steamid"))), num(b.get("blind_duration"))
+        r = round_of(t)
+        if r < 0 or p is None or not dur or dur < 0.1 or died.get((r, p), 1 << 40) <= t:
+            continue
+        blinds[r].append([t, p, round(dur * TICKRATE)])
+
     rounds = []
     for r, (s, e, ts) in enumerate(windows):
         frames = []
@@ -1163,6 +1190,8 @@ def build_replay(parser, map_name, me, start_tick, end_ticks, boundaries, round_
             "bomb": [{k: v for k, v in b.items() if k != "r"} for b in bomb if b["r"] == r],
             "shots": sorted(shots[r]),
             "fly": flights.get(r, []),
+            "hits": sorted(hits[r]),
+            "blind": sorted(blinds[r]),
         })
     return {
         "v": 1, "map": map_name, "tickrate": TICKRATE, "step": REPLAY_STEP, "stride": stride,
@@ -2183,7 +2212,7 @@ def analyze_demo(path: Path, me: str) -> dict | None:
             r = h["_r"]
             vic, att = sid(h.get("user_steamid")), sid(h.get("attacker_steamid"))
             key = (r, vic)
-            real_dmg = min(int(h.get("dmg_health") or 0), hp_left[key])
+            real_dmg = hurt_damage(h, hp_left[key])
             hp_left[key] -= real_dmg
             h["_dmg"], h["_enemy"] = real_dmg, team_of(att, r) != team_of(vic, r)   # für grenade_paths()
             if att and att != vic and team_of(att, r) != team_of(vic, r):
@@ -2326,7 +2355,7 @@ def analyze_demo(path: Path, me: str) -> dict | None:
         def safe_replay():
             try:
                 return build_replay(parser, map_name, me, start_tick, end_ticks, boundaries, round_teams,
-                                    names, deaths, winners, round_of, throws)
+                                    names, deaths, winners, round_of, throws, hurts)
             except Exception:
                 if os.environ.get("CS2_DEBUG"):
                     traceback.print_exc()

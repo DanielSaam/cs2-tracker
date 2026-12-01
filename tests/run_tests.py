@@ -433,6 +433,39 @@ def spray_checks(p: str, m: dict, demo: dict) -> None:
         check(False, p + "Replay-Datei fehlt")
 
 
+def replay_hit_checks(p: str, m: dict, demo: dict, start: int) -> None:
+    """Treffer und Blendungen im Replay gegen die Rohdaten: Anzahl, Schaden aus dem Rest-Leben (health),
+    nur lebende Geblendete."""
+    rp = t.REPLAY_DIR.parent / m["replay"] if m.get("replay") else None
+    if not (rp and rp.is_file()):
+        return check(False, p + "Replay-Datei fehlt")
+    txt = rp.read_text(encoding="utf-8")
+    data = json.loads(txt[txt.index("=", txt.index("]")) + 1:].rstrip(";").replace("<\\/", "</"))
+    ev, n = demo["events"], len(data["rounds"])
+    bounds = sorted({e["tick"] for e in ev["round_officially_ended"]})
+    rnd = lambda tick: sum(b < tick for b in bounds)
+    ids = [pl["id"] for pl in data["players"]]
+    hp, want = {}, []
+    for h in sorted((h for h in ev["player_hurt"] if h["tick"] >= start), key=lambda h: h["tick"]):
+        r, v = rnd(h["tick"]), str(h["user_steamid"])
+        if r >= n or v not in ids:
+            continue
+        d = hp.get((r, v), 100) - h["health"]   # Rest-Leben statt dmg_health (das ist manchmal um 1 zu klein)
+        hp[(r, v)] = h["health"]
+        if d > 0:
+            want.append((h["tick"], ids.index(v), d, 1 if h["hitgroup"] == "head" else 0))
+    got = [(h[0], h[1], h[3], h[4]) for R in data["rounds"] for h in R.get("hits", [])]
+    check(sorted(got) == sorted(want), p + f"Replay: {len(got)} Treffer statt {len(want)} oder Schaden falsch")
+    died = {(rnd(d["tick"]), str(d["user_steamid"])): d["tick"] for d in ev["player_death"] if d["tick"] >= start}
+    wb = sorted((b["tick"], ids.index(str(b["user_steamid"])), round(b["blind_duration"] * 64)) for b in ev.get("player_blind", [])
+                if b["tick"] >= start and rnd(b["tick"]) < n and str(b["user_steamid"]) in ids and b["blind_duration"] >= 0.1
+                and died.get((rnd(b["tick"]), str(b["user_steamid"])), 1 << 40) > b["tick"])
+    gb = sorted(tuple(b) for R in data["rounds"] for b in R.get("blind", []))
+    diff = sorted(set(gb) ^ set(wb))[:3]
+    check(gb == wb and len(gb) > 0, p + f"Replay: {len(gb)} Blendungen statt {len(wb)}, z. B. {diff}")
+    # Das Leben in den Bildern kennt die Attrappe nicht (nur 100/0) -> mit echten Demos prüfen
+
+
 def nade_checks(p: str, m: dict, demo: dict, path: Path, start: int) -> None:
     """Granaten unabhängig aus den Rohdaten nachrechnen: Anzahl je Art, Flugbahn-Ende = Detonation, Start =
     Position des Werfers, Runde und Rundenzeit, Schaden mit 100-HP-Deckel pro Runde, Flash-Summen."""
@@ -446,14 +479,17 @@ def nade_checks(p: str, m: dict, demo: dict, path: Path, start: int) -> None:
     freeze = {}
     for e in ev["round_freeze_end"]:
         freeze.setdefault(rnd(e["tick"]), e["tick"])
-    # Schaden pro Treffer mit Deckel (100 HP pro Spieler und Runde)
+    # Schaden pro Treffer = Rest-Leben vorher − health (dmg_health ist manchmal um 1 zu klein)
     hp, real = {}, []
     for h in sorted((h for h in ev["player_hurt"] if h["tick"] >= start), key=lambda h: h["tick"]):
         key = (rnd(h["tick"]), str(h["user_steamid"]))
-        d = min(h["dmg_health"], hp.get(key, 100))
-        hp[key] = hp.get(key, 100) - d
+        d = hp.get(key, 100) - h["health"]
+        hp[key] = h["health"]
         if str(h["attacker_steamid"]) == ME:
-            real.append((h["tick"], h["weapon"], d, team(str(h["user_steamid"]), h["tick"]) != team(ME, h["tick"])))
+            real.append((h["tick"], h["weapon"], d, team(str(h["user_steamid"]), h["tick"]) != team(ME, h["tick"]), key[0]))
+    # Gesamtschaden an Gegnern (ADR) unabhängig nachgerechnet
+    want_dmg = sum(x[2] for x in real if x[3] and x[4] < m["rounds"])
+    check(m.get("damage") == want_dmg, p + f"Schaden {m.get('damage')} statt {want_dmg} (aus health)")
     expire = {}   # entityid -> Ende-Ticks (IDs kommen in späteren Runden wieder)
     for e in ev.get("inferno_expire", []):
         expire.setdefault(e["entityid"], []).append(e["tick"])
@@ -1092,6 +1128,7 @@ def match_checks(name: str, m: dict, demo: dict, path: Path | None = None) -> No
     raw_deaths = sum(1 for d in ev["player_death"] if str(d["user_steamid"]) == ME and d["tick"] >= start)
     death_ctx_checks(p, m, demo, start)
     spray_checks(p, m, demo)
+    replay_hit_checks(p, m, demo, start)
     if path is not None:
         nade_checks(p, m, demo, path, start)
     check(m.get("v") == t.DATA_VERSION, p + "falsche Datenversion")

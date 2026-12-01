@@ -9,6 +9,7 @@ maps/
 tests/demos/
 diagnose.txt
 diagnose_download.txt
+cheat_check.txt
 
 # Python
 .venv/

@@ -196,7 +196,19 @@
   .rp-top select{padding:5px 8px}
   .rp-clock{font-size:18px;font-weight:650;font-variant-numeric:tabular-nums;margin-left:8px}
   .rp-bomb{color:var(--bad);font-weight:600;font-variant-numeric:tabular-nums}
-  #rpSlider{width:100%;margin:4px 0 12px;accent-color:var(--accent)}
+  #rpSlider{width:100%;margin:0 0 12px;accent-color:var(--accent);display:block}
+  /* Ereignis-Marker über dem Slider; 8px Rand = halbe Breite des Schiebereglers */
+  .rp-marks{position:relative;height:16px;margin:4px 8px 0}
+  .rp-marks .mk{position:absolute;bottom:0;width:4px;height:10px;margin-left:-2px;border-radius:2px;background:rgba(236,233,225,.35);cursor:pointer;border:0;padding:0}
+  .rp-marks .mk:hover{transform:scaleY(1.4);transform-origin:bottom}
+  .rp-marks .mk.kill{background:var(--t);height:14px} .rp-marks .mk.death{background:var(--bad);height:14px}
+  .rp-marks .mk.plant{background:var(--bad);width:8px;height:8px;margin-left:-4px;bottom:3px;border-radius:1px;transform:rotate(45deg)}
+  .rp-marks .mk.defuse{background:var(--ct);width:8px;height:8px;margin-left:-4px;bottom:3px;border-radius:1px;transform:rotate(45deg)}
+  .rp-marks .mk.explode{background:#ff8a3d;width:8px;height:8px;margin-left:-4px;bottom:3px;border-radius:1px;transform:rotate(45deg)}
+  .rp-marks .mk.hl{background:none;width:14px;margin-left:-7px;height:14px;font-size:13px;line-height:14px;color:var(--t);text-shadow:0 0 6px rgba(232,178,58,.9)}
+  .rp-opt{display:inline-flex;align-items:center;gap:4px;font-size:12px;color:var(--muted);cursor:pointer}
+  .rp-slow{font-family:var(--hud);font-size:12px;letter-spacing:.08em;color:var(--t);visibility:hidden}
+  .rp-slow.on{visibility:visible}
   .rp-wrap{display:grid;grid-template-columns:minmax(0,1fr) 250px;gap:16px;align-items:start}
   @media(max-width:900px){.rp-wrap{grid-template-columns:1fr}}
   #rpCanvas{width:100%;max-width:820px;aspect-ratio:1;border-radius:10px;display:block;margin:0 auto}
@@ -1996,7 +2008,10 @@ const SP_RESULT = { k: ["Kill ✓", "up"], d: ["gestorben ✗", "down"], kd: ["K
 const SP_BEFORE_S = 3;   // so viele Sekunden vor der Salve startet das Replay
 const SP_PANEL_BEFORE_S = 0.5, SP_PANEL_AFTER_S = 1.5;   // so lange um die Salve herum zeigt das Replay das Spray
 const SHOT_SHOW_S = 0.25, SHOT_LEN = 900;                 // Schusslinien: Sichtbarkeit (s) und Länge (Units)
-const NADE_TRAIL_S = 1, SMOKE_FADE_S = 2;                 // Replay: Spur nach der Landung (s), Smoke löst sich auf (s)
+const RP_JUMP_LEAD_S = 2;                                   // Replay: Sprung zu Kill/Marker so viele s vorher
+const RP_SLOW_BEFORE_S = 1.2, RP_SLOW_AFTER_S = 0.4, RP_SLOW_FACTOR = 0.3;   // Zeitlupe um eigene Kills/Tode
+const RP_TRAIL_S = 2.5, RP_DMG_S = 1, RP_HIT_FLASH_S = 0.25; // Laufspur, Schadenszahl, rotes Aufblitzen (s)
+const NADE_TRAIL_S = 1, SMOKE_FADE_S = 2;                // Replay: Spur nach der Landung (s), Smoke löst sich auf (s)
 const NADE_COL = { smoke: "205,210,220", flash: "255,244,170", he: "239,68,68", fire: "255,140,40", decoy: "200,200,120" };
 const NADE_NAME = { smoke: "Smoke", fire: "Molotov", decoy: "Decoy" };
 const sprayRefCache = {};
@@ -2590,8 +2605,13 @@ function startReplay(m, data, roundIdx, startTick) {
       <button class="close" id="rpNext" title="nächste Runde">⏭</button>
       <select id="rpSpeed"><option value="0.5">0,5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option><option value="8">8×</option></select>
       <span id="rpClock" class="rp-clock">0:00</span>
+      <span id="rpSlow" class="rp-slow">ZEITLUPE</span>
       <span id="rpBomb" class="rp-bomb"></span>
+      <span style="flex:1"></span>
+      <label class="rp-opt" title="Kurz vor deinen Kills und Toden langsamer abspielen"><input type="checkbox" id="rpOptSlow"> Zeitlupe</label>
+      <label class="rp-opt" title="Laufweg der letzten Sekunden hinter jedem Spieler"><input type="checkbox" id="rpOptTrail"> Spuren</label>
     </div>
+    <div class="rp-marks" id="rpMarks"></div>
     <input type="range" id="rpSlider" min="0" max="1000" value="0" step="1">
     <div class="rp-wrap">
       <canvas id="rpCanvas"></canvas>
@@ -2601,15 +2621,38 @@ function startReplay(m, data, roundIdx, startTick) {
         <div id="rpSpray" class="rp-spray"></div>
         <h3 class="sub" style="margin:14px 0 6px">Killfeed</h3>
         <div id="rpFeed"></div>
-        <p class="sub" style="margin-top:14px">Leertaste: Play/Pause · ← →: 5 Sekunden · ↑ ↓: Runde wechseln</p>
+        <p class="sub" style="margin-top:14px">Leertaste: Play/Pause · ← →: 5 Sekunden · ↑ ↓: Runde wechseln · N / P: nächster / vorheriger Kill</p>
       </div>
     </div>`;
 
-  RP = { m, data, me, r: roundIdx, tick: 0, playing: false, speed: 1, lvl: 0, alive: true, last: 0, base: null };
+  RP = { m, data, me, r: roundIdx, tick: 0, playing: false, speed: 1, lvl: 0, alive: true, last: 0, base: null, opt: rpOpts() };
+  $("#rpOptSlow").checked = RP.opt.slow;
+  $("#rpOptTrail").checked = RP.opt.trail;
+  const optChange = () => {
+    RP.opt = { slow: $("#rpOptSlow").checked, trail: $("#rpOptTrail").checked };
+    try { localStorage.setItem("cs2_rp_opts", JSON.stringify(RP.opt)); } catch (e) {}
+    drawReplay();
+  };
+  $("#rpOptSlow").onchange = optChange;
+  $("#rpOptTrail").onchange = optChange;
+  // Sprung zum nächsten/vorherigen Kill (mit RP_JUMP_LEAD_S Vorlauf), über Rundengrenzen hinweg
+  const jumpKill = dir => {
+    const lead = RP_JUMP_LEAD_S * data.tickrate;
+    for (let r = RP.r; r >= 0 && r < rounds.length; r += dir) {
+      const ts = rounds[r].kills.map(k => Math.max(rounds[r].s, k.t - lead));
+      const cand = r !== RP.r ? (dir > 0 ? ts[0] : ts[ts.length - 1])
+        : dir > 0 ? ts.find(x => x > RP.tick + 1) : ts.filter(x => x < RP.tick - data.tickrate).pop();
+      if (cand != null) {
+        if (r !== RP.r) setRound(r);
+        RP.tick = cand; drawReplay(); return;
+      }
+    }
+  };
   const setRound = i => {
     RP.r = Math.max(0, Math.min(rounds.length - 1, i));
     $("#rpRound").value = RP.r;
     RP.tick = rounds[RP.r].s;
+    rpMarks();
     if (data.levels && me >= 0) {   // Ebene des eigenen Spielers zum Start wählen
       const f = rounds[RP.r].frames[0] || [], l = f[me * data.stride + 4];
       if (l != null) { RP.lvl = l; $("#rpLevel").value = l; RP.base = null; }
@@ -2634,6 +2677,8 @@ function startReplay(m, data, roundIdx, startTick) {
     else if (e.key === "ArrowLeft") { RP.tick -= 5 * data.tickrate; drawReplay(); }
     else if (e.key === "ArrowDown") { e.preventDefault(); setRound(RP.r + 1); }
     else if (e.key === "ArrowUp") { e.preventDefault(); setRound(RP.r - 1); }
+    else if (e.key === "n" || e.key === "N") jumpKill(1);
+    else if (e.key === "p" || e.key === "P") jumpKill(-1);
   };
   document.addEventListener("keydown", RP.keys);
   const state = RP;
@@ -2641,7 +2686,9 @@ function startReplay(m, data, roundIdx, startTick) {
     if (!state.alive || !$("#rpCanvas")) { document.removeEventListener("keydown", state.keys); return; }
     if (state.playing) {
       const dt = state.last ? (ts - state.last) / 1000 : 0;
-      state.tick += dt * data.tickrate * state.speed;
+      const slow = state.opt.slow && rpSlowNow(state);
+      $("#rpSlow").classList.toggle("on", slow);
+      state.tick += dt * data.tickrate * state.speed * (slow ? RP_SLOW_FACTOR : 1);
       const R = rounds[state.r];
       if (state.tick >= R.e) { state.tick = R.e; togglePlay(false); }
       drawReplay();
@@ -2662,6 +2709,46 @@ function togglePlay(force) {
   if (RP.playing && RP.tick >= R.e) RP.tick = R.s;
   RP.last = 0;
   $("#rpPlay").textContent = RP.playing ? "❚❚ Pause" : "▶ Play";
+  if (!RP.playing) $("#rpSlow").classList.remove("on");
+}
+
+function rpOpts() {   // Replay-Optionen, gemerkt im Browser
+  try { return { slow: true, trail: true, ...JSON.parse(localStorage.getItem("cs2_rp_opts") || "{}") }; }
+  catch (e) { return { slow: true, trail: true }; }
+}
+
+// Zeitlupe: kurz vor bis kurz nach einem Kill, an dem der eigene Spieler beteiligt ist
+function rpSlowNow(S) {
+  if (S.me < 0) return false;
+  const tr = S.data.tickrate, t = S.tick;
+  return S.data.rounds[S.r].kills.some(k => (k.a === S.me || k.v === S.me)
+    && t >= k.t - RP_SLOW_BEFORE_S * tr && t <= k.t + RP_SLOW_AFTER_S * tr);
+}
+
+// Ereignis-Marker über dem Slider: eigene Kills/Tode, andere Kills, Bombe, Highlights. Klick springt hin.
+function rpMarks() {
+  const box = $("#rpMarks");
+  if (!box || !RP) return;
+  const { data, me } = RP, R = data.rounds[RP.r], tr = data.tickrate, len = Math.max(1, R.e - R.s);
+  const pos = t => `${Math.max(0, Math.min(100, (t - R.s) / len * 100)).toFixed(2)}%`;
+  const nm = p => p >= 0 ? data.players[p].name : "Welt";
+  const mk = [];
+  R.kills.forEach(k => {
+    const cls = me >= 0 && k.a === me && k.v !== me ? "kill" : me >= 0 && k.v === me ? "death" : "";
+    mk.push([k.t, cls, `${nm(k.a)} → ${nm(k.v)} (${wName(k.w)}${k.hs ? ", HS" : ""})`, ""]);
+  });
+  const BOMB = { plant: "Bombe gelegt", defuse: "Bombe entschärft", explode: "Bombe explodiert" };
+  R.bomb.forEach(b => mk.push([b.t, b.k, BOMB[b.k] || b.k, ""]));
+  (RP.m.highlights || []).filter(h => h.r === RP.r && h.t0).forEach(h => mk.push([h.t0, "hl", `Highlight: ${h.title}`, "★"]));
+  // eigene Ereignisse zuletzt, damit sie über den anderen liegen
+  const order = c => ({ "": 0, plant: 1, defuse: 1, explode: 1, death: 2, kill: 3, hl: 4 })[c] ?? 0;
+  mk.sort((a, b) => order(a[1]) - order(b[1]));
+  box.innerHTML = mk.map(([t, cls, title, txt]) =>
+    `<button class="mk ${cls}" style="left:${pos(t)}" data-t="${t}" title="${esc(title)}">${txt}</button>`).join("");
+  box.querySelectorAll(".mk").forEach(b => b.onclick = () => {
+    RP.tick = Math.max(R.s, +b.dataset.t - RP_JUMP_LEAD_S * tr);
+    drawReplay();
+  });
 }
 
 // Echte Radar-Karte aus CS2 (DATA.radar, vom Tracker als PNG nach maps/ geschrieben).
@@ -2863,6 +2950,34 @@ function drawReplay() {
     g.beginPath(); g.moveTo(x0, y0); g.lineTo(x0 + Math.cos(rad) * len, y0 - Math.sin(rad) * len); g.stroke();
   });
 
+  // Leben aus den Treffern (sofort und genau; die Bilder haben nur 4 pro Sekunde), ältere Replays: aus den Bildern
+  const hits = R.hits || [], hpHit = R.hits ? data.players.map(() => 100) : null;
+  if (hpHit) hits.forEach(h => { if (h[0] <= t) hpHit[h[1]] = Math.max(0, hpHit[h[1]] - h[3]); });
+
+  // Laufspur der letzten RP_TRAIL_S Sekunden (nur Lebende, verblasst nach hinten)
+  if (RP.opt.trail) {
+    data.players.forEach((pl, p) => {
+      const team = R.teams[p];
+      if ((team !== 2 && team !== 3) || dead.has(p)) return;
+      const pts = [];
+      for (let i = Math.max(0, Math.ceil(fi - RP_TRAIL_S * tr / data.step)); i <= i0; i++) {
+        const q = posAt(p, i);
+        if (q) pts.push([q, (R.s + i * data.step)]);
+      }
+      const now = posTick(p, t);
+      if (now) pts.push([now, t]);
+      const col = team === 2 ? "217,164,65" : "91,155,213";
+      g.lineWidth = (pl.me ? 2.5 : 1.6) * dpr; g.lineCap = "round";
+      g.globalAlpha = dim(levelOf(p, F0));
+      for (let j = 1; j < pts.length; j++) {
+        const age = (t - pts[j][1]) / tr;
+        g.strokeStyle = `rgba(${col},${0.55 * Math.max(0, 1 - age / RP_TRAIL_S)})`;
+        g.beginPath(); g.moveTo(V.sx(pts[j - 1][0][0]), V.sy(pts[j - 1][0][1])); g.lineTo(V.sx(pts[j][0][0]), V.sy(pts[j][0][1])); g.stroke();
+      }
+      g.lineCap = "butt"; g.globalAlpha = 1;
+    });
+  }
+
   // Spieler
   const rr = 7 * dpr, hpNow = [];
   data.players.forEach((pl, p) => {
@@ -2882,7 +2997,7 @@ function drawReplay() {
     if (F0[b] == null && F1[b] == null) return;
     const A = F0[b] != null ? F0 : F1, B = F1[b] != null ? F1 : F0;
     const x = V.sx(A[b] + (B[b] - A[b]) * a), y = V.sy(A[b + 1] + (B[b + 1] - A[b + 1]) * a);
-    hpNow[p] = A[b + 3];
+    hpNow[p] = hpHit ? hpHit[p] : A[b + 3];
     g.globalAlpha = dim(levelOf(p, A));
     // Blickrichtung
     if (A[b + 2] != null) {
@@ -2893,10 +3008,54 @@ function drawReplay() {
     }
     g.fillStyle = `rgb(${col})`; g.beginPath(); g.arc(x, y, rr, 0, 7); g.fill();
     g.lineWidth = (pl.me ? 2.5 : 1) * dpr; g.strokeStyle = pl.me ? "#fff" : "rgba(0,0,0,.7)"; g.stroke();
+    // HP-Ring: Rest-Leben als Bogen, Farbe nach Menge
+    const hp = Math.max(0, Math.min(100, hpNow[p] ?? 100));
+    if (hp < 100) {
+      const ro = rr + 3.5 * dpr;
+      g.lineWidth = 2.5 * dpr; g.strokeStyle = "rgba(0,0,0,.55)"; g.beginPath(); g.arc(x, y, ro, 0, 7); g.stroke();
+      g.strokeStyle = hp > 60 ? "#4fbf74" : hp > 30 ? "#e0a53a" : "#e5534b";
+      g.beginPath(); g.arc(x, y, ro, -Math.PI / 2, -Math.PI / 2 + 2 * Math.PI * hp / 100); g.stroke();
+    }
+    // gerade getroffen: kurz rot aufblitzen
+    const lastHit = hits.reduce((m, h) => h[1] === p && h[0] <= t && h[0] > m ? h[0] : m, -1e9);
+    if (t - lastHit < RP_HIT_FLASH_S * tr) {
+      g.fillStyle = `rgba(229,83,75,${0.85 * (1 - (t - lastHit) / (RP_HIT_FLASH_S * tr))})`;
+      g.beginPath(); g.arc(x, y, rr, 0, 7); g.fill();
+    }
+    // geblendet: weiß überstrahlt mit Schein, schwächer werdend
+    (R.blind || []).forEach(([bt, bp, dur]) => {
+      if (bp !== p || t < bt || t > bt + dur) return;
+      const k = 1 - (t - bt) / dur;
+      const glow = g.createRadialGradient(x, y, rr * 0.5, x, y, rr * 3);
+      glow.addColorStop(0, `rgba(255,255,255,${0.9 * k})`); glow.addColorStop(1, "rgba(255,255,255,0)");
+      g.fillStyle = glow; g.beginPath(); g.arc(x, y, rr * 3, 0, 7); g.fill();
+    });
     g.font = `${10 * dpr}px system-ui`; g.fillStyle = pl.me ? "#fff" : "rgba(231,233,238,.85)"; g.textAlign = "center";
     g.fillText(pl.name.slice(0, 12), x, y - rr - 4 * dpr);
     g.globalAlpha = 1;
   });
+
+  // Schadenszahlen: steigen über dem Opfer auf und verblassen. Treffer im selben Tick (Schrotflinte) zusammen.
+  const dmgPop = new Map();
+  hits.forEach(([ht, v, a, d, head]) => {
+    if (ht > t || t - ht > RP_DMG_S * tr) return;
+    const key = `${ht}|${v}`, o = dmgPop.get(key) || { t: ht, v, a, d: 0, head: 0 };
+    o.d += d; o.head |= head; dmgPop.set(key, o);
+  });
+  [...dmgPop.values()].forEach((o, n) => {
+    const pos = posTick(o.v, o.t);
+    if (!pos) return;
+    const k = (t - o.t) / (RP_DMG_S * tr), mine = RP.me >= 0 && o.a === RP.me, me = RP.me >= 0 && o.v === RP.me;
+    const x = V.sx(pos[0]) + ((n % 3) - 1) * 10 * dpr, y = V.sy(pos[1]) - rr - (14 + 22 * k) * dpr;
+    g.globalAlpha = Math.min(1, 2 * (1 - k));
+    g.font = `700 ${(mine || me ? 15 : 12) * dpr}px Bahnschrift, "DejaVu Sans Condensed", system-ui`;
+    g.textAlign = "center"; g.textBaseline = "middle";
+    const txt = `${o.head ? "◎ " : ""}−${o.d}`;
+    g.lineWidth = 3 * dpr; g.strokeStyle = "rgba(0,0,0,.8)"; g.strokeText(txt, x, y);
+    g.fillStyle = me ? "#e5534b" : mine ? (o.head ? "#ffd76a" : "#e8b23a") : "rgba(236,233,225,.9)";
+    g.fillText(txt, x, y);
+  });
+  g.globalAlpha = 1; g.textBaseline = "alphabetic";
   g.textAlign = "start";
 
   // Eigene Salve: Ziel markieren und daneben das Spray Kugel für Kugel zeigen

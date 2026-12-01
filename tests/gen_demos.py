@@ -133,6 +133,14 @@ def make(seed, skill):
         ev["rank_update"].append({"tick": tick, "user_steamid": s, "rank_type_id": 11 if premier else 12, "rank_old": old,
                                   "rank_new": new, "rank_change": float(new - old), "num_wins": rb.randint(5, 200)})
     ev["server_cvar"] = [{"tick": 10, "name": "mp_maxrounds", "value": "24"}]
+    # player_hurt.health = Rest-Leben nach dem Treffer. Wie in echten Demos ist dmg_health manchmal um 1 zu klein
+    # (abgerundet), health stimmt -> hier bei jedem vierten Tick. Ohne Zufall, damit die Testdaten gleich bleiben.
+    bounds = sorted({e["tick"] for e in ev["round_officially_ended"]})
+    hp = {}
+    for h in sorted(ev["player_hurt"], key=lambda h: h["tick"]):
+        k = (sum(b < h["tick"] for b in bounds), h["user_steamid"])
+        left = hp.get(k, 100)
+        h["health"] = hp[k] = max(0, left - h["dmg_health"] - (1 if h["tick"] % 4 == 0 and 0 < h["dmg_health"] < left else 0))
     return {"map": d_map, "server": server, "players": players, "half_tick": half_tick or 10**9, "events": ev}
 
 

@@ -27,7 +27,12 @@ Der Tracker soll auch unter Linux laufen: keine Windows-only-APIs ohne `sys.plat
     `box` = deckende Pixel (Alpha ≥ 100) als Ausschnitt; die `inset_*`-Werte der Übersicht passen nicht (Nuke 0,33).
     Dashboard: `radarFor()`/`drawRadar()`, Bildpixel = ((x − pos_x)/scale, (pos_y − y)/scale). Fehlt das Bild,
     Grundriss aus den Laufwegen (Tabelle `walk`) wie bisher.
-  - 2D-Replay: `replays/<sha1>.js` (JSONP, lädt auch über `file://`), 4 Bilder/s.
+  - 2D-Replay: `replays/<sha1>.js` (JSONP, lädt auch über `file://`), 4 Bilder/s. Ab Datenversion 23 pro Runde
+    `hits` = [Tick, Opfer, Angreifer, Schaden, Kopf] (Schaden aus `hurt_damage()`, siehe Eigenheiten) und
+    `blind` = [Tick, Spieler, Dauer in Ticks] (nur Lebende). Dashboard: Leben im Replay aus `hits` (genau, sofort),
+    HP-Ring, Schadenszahlen, Treffer-Blitz, Blend-Schein, Laufspur (`RP_TRAIL_S`), Zeitlupe um eigene Kills/Tode
+    (`rpSlowNow()`), Marker über dem Slider (`rpMarks()`, Klick = `RP_JUMP_LEAD_S` davor), Tasten N/P = Kill vor/zurück.
+    Optionen Zeitlupe/Spuren in `localStorage` (`cs2_rp_opts`).
   - Demo-Download (`download_new_matches()`, vor `collect_demos()`): lädt `steam_api64.dll` / `libsteam_api.so` aus
     `game/bin/...` des CS2-Ordners per `ctypes`, `SteamAPI_InitFlat` mit `SteamAppId=730`, ISteamGameCoordinator über
     `SteamInternal_FindOrCreateUserInterface` und die vtable. GC-Anfrage 9141 (RecentUserGames, Account-ID) → Antwort
@@ -131,6 +136,17 @@ Tick-Props vorhanden und gefüllt sind, zeigt die Z-Verteilung für `LEVELS` und
 `diagnose_download.py` / `.bat` / `.sh [--raw]` fragt die letzten Matches bei Steam ab und prüft die Links ohne
 Download. `--raw` zeigt die GC-Antwort als Feldbaum. Ausgabe auch in `diagnose_download.txt` (nicht committen).
 
+`cheat_check.py [Anzahl|Demos]` (Prototyp „Cheat-Detektor“, noch nicht im Dashboard): wertet alle Spieler aus
+(Verfolgen durch Wände, Reaktion, Kills ohne Sicht), vergleicht per Perzentil, listet Momente mit `demo_gototick`.
+Ausgabe auch in `cheat_check.txt` (nicht committen). Erkenntnisse (30.11.2026, 10 echte Demos):
+`approximate_spotted_by` ist einseitig und lückenhaft (Gegner trifft 3x, ist für ihn aber „unsichtbar“; ~20 % aller
+Kills ohne vorherige Sichtbarkeit) → Sichtkontakt in beide Richtungen plus Treffer ±1 s werten. Verfolgung in Metern
+am Ziel messen (bei 70 m sind 3° schon 3,5 m), Verfolgung beim Tod beenden, stehende Gegner nicht werten (Vorzielen).
+Vorzielen aussortieren: erklärt ein fester Punkt auf dem Weg des Gegners (bis `PREAIM_AFTER_S` danach) den Blick bis auf
+`PREAIM_MARGIN` so gut wie der Gegner selbst, war es Vorzielen. Kalibriert am einzigen starken Fall (wEEEEEzY → Mike-C,
+Anubis, Blick 1,0° zum Gegner / 1,6° zum festen Punkt), den der Nutzer im Spiel als normales Vorzielen bestätigt hat.
+Danach 0 Verfolgungen in 100 Spieler-Matches. Ob echte Wallhacks erkannt werden, ist ohne Cheater-Demo ungeprüft.
+
 ## Offene Punkte (mit echten Demos noch nicht geprüft)
 
 - Ebenen mit echten Demos: Die Grenzen (Nuke −495, Vertigo 11700, Train −50) stehen so in Valves Übersichtsdateien,
@@ -171,6 +187,13 @@ Eigenheiten echter Demos:
   (`target_saved` und Zahlencodes als Rückfall) → explode/defuse/elim/time. `pl` = `bomb_planted` in der Runde.
   Geprüft 30.11.2026 mit 10 echten Demos: alle 211 Runden (176 elim, 27 defuse, 7 explode, 1 time) und alle
   gelegten Bomben stimmen mit den Events überein, Runden pro Seite = `t_won`/`ct_won`.
+- `player_hurt.dmg_health` ist bei ~25 % der Treffer um 1 zu klein (abgerundet), `health` (Rest-Leben danach) stimmt
+  mit der Tick-Prop überein. Geprüft 01.12.2026 mit 11 echten Demos: Leben aus `health`-Differenzen = Tick-Prop in
+  allen 416.189 Replay-Bildern (mit `dmg_health` nur 91 %). Ab Datenversion 24 rechnet aller Schaden (ADR, Utility,
+  Scoreboard, Replay) über `hurt_damage()` = Rest-Leben vorher − `health`. Mit 11 echten Demos unabhängig
+  nachgerechnet (Teams über `team_num`): gleich. Eigener Schaden ändert sich um −10 bis +9 pro Match, weniger dann,
+  wenn Mitspieler vorher getroffen haben (deren Treffer zählen 1 mehr, der Kill-Treffer nur noch das echte Rest-Leben).
+  `hitgroup` kommt als Text (`head`, `chest`, `stomach`, `generic`, …).
 - Für spätere Features sind auch die Tick-Props `balance`, `armor_value` und `is_alive` vorhanden.
   Die Tick-Prop `velocity_X` ist unbrauchbar (riesige Werte, oft leer).
 - CS Rating: Event `rank_update` am Matchende, ein Eintrag pro Spieler (`rank_old`, `rank_new`, `rank_change`,
