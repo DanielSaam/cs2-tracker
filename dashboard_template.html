@@ -195,6 +195,22 @@
   .scale{height:8px;border-radius:4px;background:linear-gradient(90deg,#1e3a8a,#0ea5e9,#22c55e,#facc15,#ef4444)}
   .rp-top{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:8px}
   .rp-top select{padding:5px 8px}
+  .rp-rounds{display:flex;flex-wrap:wrap;gap:3px;margin:0 0 8px}
+  .rp-rounds .rr{width:32px;padding:2px 0 2px;display:flex;flex-direction:column;align-items:center;line-height:1.15;cursor:pointer;
+    font:11px var(--hud);color:var(--text);border:0;border-radius:3px;
+    background:linear-gradient(180deg,color-mix(in srgb,var(--sc) 18%,var(--panel2)),var(--panel2));
+    border-top:2px solid color-mix(in srgb,var(--sc) 70%,transparent);border-bottom:3px solid var(--bad)}
+  .rp-rounds .rr.w{border-bottom-color:var(--good)}
+  .rp-rounds .rr .no{color:var(--muted);font-size:9px}
+  /* Köpfe gestapelt: 3 pro Zeile, höchstens 2 Zeilen, damit jede Kachel gleich groß bleibt */
+  .rp-rounds .kh{display:flex;flex-wrap:wrap;justify-content:center;align-content:center;gap:1px 0;width:30px;height:20px;margin-top:1px}
+  .rp-rounds .khd{width:10px;height:9.5px;color:#ece9e1;overflow:visible}
+  .rp-rounds .khd.hs{color:#ffd76a}
+  .rp-rounds .nk{color:var(--muted);font-size:13px}
+  .rp-rounds .rr.half{margin-left:10px}
+  .rp-rounds .rr:hover{outline:1px solid var(--accent)}
+  .rp-rounds .rr.cur{outline:2px solid var(--text);outline-offset:1px}
+  #rpCanvas{touch-action:none}
   .rp-clock{font-size:18px;font-weight:650;font-variant-numeric:tabular-nums;margin-left:8px}
   .rp-bomb{color:var(--bad);font-weight:600;font-variant-numeric:tabular-nums}
   #rpSlider{width:100%;margin:0 0 12px;accent-color:var(--accent);display:block}
@@ -2299,6 +2315,7 @@ const SHOT_SHOW_S = 0.25, SHOT_LEN = 900;                 // Schusslinien: Sicht
 const RP_JUMP_LEAD_S = 2;                                   // Replay: Sprung zu Kill/Marker so viele s vorher
 const RP_SLOW_BEFORE_S = 1.2, RP_SLOW_AFTER_S = 0.4, RP_SLOW_FACTOR = 0.3;   // Zeitlupe um eigene Kills/Tode
 const RP_TRAIL_S = 2.5, RP_DMG_S = 1, RP_HIT_FLASH_S = 0.25; // Laufspur, Schadenszahl, rotes Aufblitzen (s)
+const RP_ZOOM_MAX = 6, RP_FOLLOW_ZOOM = 2.5;                 // Replay: größter Zoom, Zoom beim Einschalten von „Folgen“
 const NADE_TRAIL_S = 1, SMOKE_FADE_S = 2;                // Replay: Spur nach der Landung (s), Smoke löst sich auf (s)
 const NADE_COL = { smoke: "205,210,220", flash: "255,244,170", he: "239,68,68", fire: "255,140,40", decoy: "200,200,120" };
 const NADE_NAME = { smoke: "Smoke", fire: "Molotov", decoy: "Decoy" };
@@ -2881,12 +2898,8 @@ function startReplay(m, data, roundIdx, startTick) {
   const lvlSel = data.levels ? `<select id="rpLevel"><option value="0">obere Ebene</option><option value="1">untere Ebene</option></select>` : "";
   $("#rpBody").className = "";
   $("#rpBody").innerHTML = `
+    <div class="rp-rounds" id="rpRounds"></div>
     <div class="rp-top">
-      <select id="rpRound">${rounds.map((r, i) => {
-        const side = me >= 0 ? (r.teams[me] === 2 ? "T" : "CT") : "";
-        const won = me >= 0 && r.win === r.teams[me];
-        return `<option value="${i}">Runde ${i + 1} · ${side} · ${won ? "gewonnen" : "verloren"}</option>`;
-      }).join("")}</select>
       ${lvlSel}
       <button class="close" id="rpPrev" title="vorherige Runde">⏮</button>
       <button class="close" id="rpPlay" style="min-width:90px">▶ Play</button>
@@ -2898,6 +2911,8 @@ function startReplay(m, data, roundIdx, startTick) {
       <span style="flex:1"></span>
       <label class="rp-opt" title="Kurz vor deinen Kills und Toden langsamer abspielen"><input type="checkbox" id="rpOptSlow"> Zeitlupe</label>
       <label class="rp-opt" title="Laufweg der letzten Sekunden hinter jedem Spieler"><input type="checkbox" id="rpOptTrail"> Spuren</label>
+      <label class="rp-opt" title="Karte vergrößert und mit dir mitbewegt (Taste F)"><input type="checkbox" id="rpOptFollow"> Folgen</label>
+      <button class="close" id="rpFit" title="ganze Karte zeigen (Taste 0)">⤢</button>
     </div>
     <div class="rp-marks" id="rpMarks"></div>
     <input type="range" id="rpSlider" min="0" max="1000" value="0" step="1">
@@ -2909,20 +2924,65 @@ function startReplay(m, data, roundIdx, startTick) {
         <div id="rpSpray" class="rp-spray"></div>
         <h3 class="sub" style="margin:14px 0 6px">Killfeed</h3>
         <div id="rpFeed"></div>
-        <p class="sub" style="margin-top:14px">Leertaste: Play/Pause · ← →: 5 Sekunden · ↑ ↓: Runde wechseln · N / P: nächster / vorheriger Kill</p>
+        <p class="sub" style="margin-top:14px">Leertaste: Play/Pause · ← →: 5 Sekunden · ↑ ↓: Runde wechseln · N / P: nächster / vorheriger Kill
+          · Mausrad / + −: Zoom · Ziehen: verschieben · Doppelklick / 0: ganze Karte · F: dir folgen</p>
       </div>
     </div>`;
 
-  RP = { m, data, me, r: roundIdx, tick: 0, playing: false, speed: 1, lvl: 0, alive: true, last: 0, base: null, opt: rpOpts() };
+  RP = { m, data, me, r: roundIdx, tick: 0, playing: false, speed: 1, lvl: 0, alive: true, last: 0, base: null, opt: rpOpts(),
+    view: { z: 1, fx: 0.5, fy: 0.5 } };   // Zoom und Mittelpunkt (Anteil der Kartenfläche)
   $("#rpOptSlow").checked = RP.opt.slow;
   $("#rpOptTrail").checked = RP.opt.trail;
+  $("#rpOptFollow").checked = RP.opt.follow;
   const optChange = () => {
-    RP.opt = { slow: $("#rpOptSlow").checked, trail: $("#rpOptTrail").checked };
+    RP.opt = { slow: $("#rpOptSlow").checked, trail: $("#rpOptTrail").checked, follow: $("#rpOptFollow").checked };
     try { localStorage.setItem("cs2_rp_opts", JSON.stringify(RP.opt)); } catch (e) {}
     drawReplay();
   };
   $("#rpOptSlow").onchange = optChange;
   $("#rpOptTrail").onchange = optChange;
+  const setFollow = on => {
+    $("#rpOptFollow").checked = on;
+    if (on && RP.view.z < 1.5) RP.view.z = RP_FOLLOW_ZOOM;
+    optChange();
+  };
+  $("#rpOptFollow").onchange = e => setFollow(e.target.checked);
+  if (RP.opt.follow && me >= 0) RP.view.z = RP_FOLLOW_ZOOM;
+
+  // Zoom und Verschieben. fx/fy = Bildschirmpunkt als Anteil (0..1); der Kartenpunkt darunter bleibt stehen.
+  const cv = $("#rpCanvas");
+  const frac = e => { const b = cv.getBoundingClientRect(); return [(e.clientX - b.left) / b.width, (e.clientY - b.top) / b.height]; };
+  const zoomAt = (sx, sy, z2) => {
+    const v = RP.view;
+    z2 = Math.max(1, Math.min(RP_ZOOM_MAX, z2));
+    const bx = v.fx + (sx - 0.5) / v.z, by = v.fy + (sy - 0.5) / v.z;
+    v.fx = bx - (sx - 0.5) / z2; v.fy = by - (sy - 0.5) / z2; v.z = z2;
+    drawReplay();
+  };
+  const fit = () => { RP.view = { z: 1, fx: 0.5, fy: 0.5 }; if (RP.opt.follow) setFollow(false); else drawReplay(); };
+  $("#rpFit").onclick = fit;
+  cv.addEventListener("wheel", e => {
+    e.preventDefault();
+    const [x, y] = frac(e);
+    zoomAt(x, y, RP.view.z * Math.exp(-e.deltaY * 0.0015));
+  }, { passive: false });
+  cv.ondblclick = e => { if (RP.view.z > 1) fit(); else zoomAt(...frac(e), RP_FOLLOW_ZOOM); };
+  cv.onpointerdown = e => {
+    if (e.button !== 0) return;
+    RP.drag = { p: frac(e), fx: RP.view.fx, fy: RP.view.fy, moved: false };
+    cv.setPointerCapture(e.pointerId);
+  };
+  cv.onpointermove = e => {
+    const d = RP && RP.drag;
+    if (!d) return;
+    const [x, y] = frac(e), dx = x - d.p[0], dy = y - d.p[1];
+    if (!d.moved && Math.hypot(dx, dy) < 0.01) return;
+    if (!d.moved && RP.opt.follow) setFollow(false);   // Verschieben beendet das Folgen
+    d.moved = true;
+    RP.view.fx = d.fx - dx / RP.view.z; RP.view.fy = d.fy - dy / RP.view.z;
+    drawReplay();
+  };
+  cv.onpointerup = cv.onpointercancel = () => { if (RP) RP.drag = null; };
   // Sprung zum nächsten/vorherigen Kill (mit RP_JUMP_LEAD_S Vorlauf), über Rundengrenzen hinweg
   const jumpKill = dir => {
     const lead = RP_JUMP_LEAD_S * data.tickrate;
@@ -2938,7 +2998,7 @@ function startReplay(m, data, roundIdx, startTick) {
   };
   const setRound = i => {
     RP.r = Math.max(0, Math.min(rounds.length - 1, i));
-    $("#rpRound").value = RP.r;
+    document.querySelectorAll("#rpRounds .rr").forEach(b => b.classList.toggle("cur", +b.dataset.r === RP.r));
     RP.tick = rounds[RP.r].s;
     rpMarks();
     if (data.levels && me >= 0) {   // Ebene des eigenen Spielers zum Start wählen
@@ -2947,7 +3007,8 @@ function startReplay(m, data, roundIdx, startTick) {
     }
     drawReplay();
   };
-  $("#rpRound").onchange = e => setRound(+e.target.value);
+  RP.setRound = setRound;
+  rpRoundStrip();
   $("#rpPrev").onclick = () => setRound(RP.r - 1);
   $("#rpNext").onclick = () => setRound(RP.r + 1);
   $("#rpPlay").onclick = () => togglePlay();
@@ -2967,6 +3028,10 @@ function startReplay(m, data, roundIdx, startTick) {
     else if (e.key === "ArrowUp") { e.preventDefault(); setRound(RP.r - 1); }
     else if (e.key === "n" || e.key === "N") jumpKill(1);
     else if (e.key === "p" || e.key === "P") jumpKill(-1);
+    else if (e.key === "f" || e.key === "F") setFollow(!RP.opt.follow);
+    else if (e.key === "0") fit();
+    else if (e.key === "+") zoomAt(0.5, 0.5, RP.view.z * 1.4);
+    else if (e.key === "-") zoomAt(0.5, 0.5, RP.view.z / 1.4);
   };
   document.addEventListener("keydown", RP.keys);
   const state = RP;
@@ -3001,8 +3066,46 @@ function togglePlay(force) {
 }
 
 function rpOpts() {   // Replay-Optionen, gemerkt im Browser
-  try { return { slow: true, trail: true, ...JSON.parse(localStorage.getItem("cs2_rp_opts") || "{}") }; }
-  catch (e) { return { slow: true, trail: true }; }
+  try { return { slow: true, trail: true, follow: false, ...JSON.parse(localStorage.getItem("cs2_rp_opts") || "{}") }; }
+  catch (e) { return { slow: true, trail: true, follow: false }; }
+}
+
+// Kill-Symbol: Totenkopf (weiß), beim Headshot golden mit Einschussloch in der Stirn
+function killHead(hs) {
+  const hole = hs ? ` M6 3.3a1 1 0 1 0 2 0a1 1 0 1 0 -2 0z` : "";
+  return `<svg class="khd ${hs ? "hs" : ""}" viewBox="0 0 14 13" aria-hidden="true"><path fill-rule="evenodd" fill="currentColor"
+    d="M7 1.2C4 1.2 2 3.3 2 6c0 1.6.7 2.8 1.8 3.5v2.3h6.4V9.5C11.3 8.8 12 7.6 12 6c0-2.7-2-4.8-5-4.8z
+    M3.6 6.4a1.3 1.3 0 1 0 2.6 0a1.3 1.3 0 1 0 -2.6 0z M7.8 6.4a1.3 1.3 0 1 0 2.6 0a1.3 1.3 0 1 0 -2.6 0z
+    M6.3 9.9h1.4v1.4H6.3z${hole}"/></svg>`;
+}
+
+// Rundenleiste über dem Replay: Seite (oben), Sieg/Niederlage (unten), eigene Kills, ✝ = gestorben. Klick = Runde.
+// Aus m.rounds_detail, wenn es zur Rundenzahl des Replays passt, sonst aus den Replay-Daten selbst.
+function rpRoundStrip() {
+  const box = $("#rpRounds");
+  if (!box || !RP) return;
+  const { data, me, m } = RP;
+  const rd = m.rounds_detail && m.rounds_detail.length === data.rounds.length ? m.rounds_detail : [];
+  const OUT = { explode: "Bombe explodiert", defuse: "Bombe entschärft", time: "Zeit abgelaufen" };
+  let prev = null;
+  box.innerHTML = data.rounds.map((R, i) => {
+    const d = rd[i] || {}, myT = me >= 0 ? R.teams[me] : null;
+    const side = d.s || (myT === 2 ? "T" : myT === 3 ? "CT" : "?");
+    const won = d.w != null ? !!d.w : myT != null && R.win === myT;
+    // Kills aus dem Replay (dort steht der Headshot pro Kill), Teamkills zählen nicht
+    const kills = me >= 0 ? R.kills.filter(x => x.a === me && x.v >= 0 && R.teams[x.v] !== myT) : [];
+    const hs = kills.filter(x => x.hs).length;
+    const died = d.d != null ? !!d.d : me >= 0 && R.kills.some(x => x.v === me);
+    const half = prev && side !== prev;
+    prev = side;
+    const tip = [`Runde ${i + 1} (${side})`, won ? "gewonnen" : "verloren", OUT[d.o] || "",
+      `${kills.length} Kills${hs ? ` (${hs} HS)` : ""}`, died ? "gestorben" : "überlebt"].filter(Boolean).join(" · ");
+    const heads = kills.length ? kills.map(x => killHead(x.hs)).join("") : `<span class="nk">·</span>`;
+    return `<button class="rr ${won ? "w" : ""} ${half ? "half" : ""} ${i === RP.r ? "cur" : ""}" data-r="${i}"
+      style="--sc:var(--${side === "T" ? "t" : side === "CT" ? "ct" : "muted"})" title="${esc(tip)}">
+      <span class="no">${i + 1}${died ? " ✝" : ""}</span><span class="kh">${heads}</span></button>`;
+  }).join("");
+  box.querySelectorAll(".rr").forEach(b => b.onclick = () => RP.setRound(+b.dataset.r));
 }
 
 // Zeitlupe: kurz vor bis kurz nach einem Kill, an dem der eigene Spieler beteiligt ist
@@ -3117,12 +3220,6 @@ function drawReplay() {
   RP.tick = Math.max(R.s, Math.min(R.e, RP.tick));
   const cv = $("#rpCanvas"), dpr = window.devicePixelRatio || 1;
   const size = Math.round(Math.min(cv.clientWidth || 640, 820) * dpr);
-  if (!RP.base || RP.base.size !== size || RP.base.lvl !== RP.lvl) RP.base = replayView(data, RP.lvl, size);
-  const V = RP.base;
-  cv.width = cv.height = size;
-  const g = cv.getContext("2d");
-  g.drawImage(V.base, 0, 0);
-
   const t = RP.tick;
   const fi = (t - R.s) / data.step, i0 = Math.max(0, Math.min(R.frames.length - 1, Math.floor(fi)));
   const i1 = Math.min(R.frames.length - 1, i0 + 1), a = Math.max(0, Math.min(1, fi - i0));
@@ -3131,8 +3228,38 @@ function drawReplay() {
     const f = R.frames[Math.max(0, Math.min(R.frames.length - 1, frameIdx))] || [];
     return f[p * st] == null ? null : [f[p * st], f[p * st + 1]];
   };
+  // Position eines Spielers zu einem beliebigen Tick (zwischen zwei Bildern interpoliert)
+  const posTick = (p, tick) => {
+    const f = (tick - R.s) / data.step, i = Math.floor(f), k = f - i;
+    const A = posAt(p, i), B = posAt(p, i + 1) || A;
+    return A ? [A[0] + (B[0] - A[0]) * k, A[1] + (B[1] - A[1]) * k] : null;
+  };
   const dead = new Map();  // Spieler -> Todes-Tick
   R.kills.forEach(k => { if (k.t <= t && k.v >= 0) dead.set(k.v, k.t); });
+
+  // Folgen: Ebene und Mittelpunkt vom eigenen Spieler (nach dem Tod: Todesort)
+  const follow = RP.opt.follow && RP.me >= 0 && !(RP.drag && RP.drag.moved);
+  let focus = null;
+  if (follow) {
+    const dt = dead.get(RP.me);
+    focus = dt != null ? posAt(RP.me, Math.round((dt - R.s) / data.step)) : posTick(RP.me, t);
+    const l = st === 5 ? F0[RP.me * st + 4] : null;
+    if (l != null && l !== RP.lvl && dt == null) { RP.lvl = l; const sel = $("#rpLevel"); if (sel) sel.value = l; }
+  }
+  if (!RP.base || RP.base.size !== size || RP.base.lvl !== RP.lvl) RP.base = replayView(data, RP.lvl, size);
+  const B = RP.base, vw = RP.view;
+  if (focus) { vw.fx = B.sx(focus[0]) / size; vw.fy = B.sy(focus[1]) / size; }
+  const half = 0.5 / vw.z;   // nicht über den Kartenrand hinaus verschieben
+  vw.fx = Math.max(half, Math.min(1 - half, vw.fx)); vw.fy = Math.max(half, Math.min(1 - half, vw.fy));
+  const z = vw.z, ox = size / 2 - vw.fx * size * z, oy = size / 2 - vw.fy * size * z;
+  const V = { sx: x => B.sx(x) * z + ox, sy: y => B.sy(y) * z + oy, unit: B.unit * z };
+  cv.width = cv.height = size;
+  cv.style.cursor = z > 1 ? (RP.drag ? "grabbing" : "grab") : "";
+  const g = cv.getContext("2d");
+  // Hintergrund: vergrößert die Radar-Karte direkt zeichnen (schärfer), sonst das gecachte Bild
+  const radar = z > 1 ? radarFor(data.map) : null;
+  g.fillStyle = "#0b0d11"; g.fillRect(0, 0, size, size);
+  if (!(radar && drawRadar(g, radar, RP.lvl, V.sx, V.sy, 0.8))) g.drawImage(B.base, ox, oy, size * z, size * z);
   const levelOf = (p, F) => st === 5 ? F[p * st + 4] : 0;
   const dim = l => (st === 5 && l !== RP.lvl) ? 0.28 : 1;
 
@@ -3220,12 +3347,6 @@ function drawReplay() {
     g.setLineDash([5 * dpr, 4 * dpr]); g.beginPath(); g.moveTo(V.sx(pa[0]), V.sy(pa[1])); g.lineTo(V.sx(pv[0]), V.sy(pv[1])); g.stroke(); g.setLineDash([]);
   });
 
-  // Position eines Spielers zu einem beliebigen Tick (zwischen zwei Bildern interpoliert)
-  const posTick = (p, tick) => {
-    const f = (tick - R.s) / data.step, i = Math.floor(f), k = f - i;
-    const A = posAt(p, i), B = posAt(p, i + 1) || A;
-    return A ? [A[0] + (B[0] - A[0]) * k, A[1] + (B[1] - A[1]) * k] : null;
-  };
   // Schusslinien: jede Kugel kurz als Linie in Schussrichtung (inklusive Rückstoß), eigene weiß
   (R.shots || []).forEach(([t0, p, yaw]) => {
     if (t0 > t || t - t0 > SHOT_SHOW_S * tr) return;
