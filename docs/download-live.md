@@ -79,4 +79,5 @@
 - Vorschau ohne Firewall-Dialog: `Live.lan_open` und `lan_ips` ersetzen und einen zweiten Server auf 127.0.0.1
   starten, dessen Handler eine LAN-Adresse als Absender meldet (wie `lan_tests()`), mit Kopie der `config.json`
   (`t.CONFIG_PATH` umbiegen: die `live-*`-Konfigurationen speichern sonst `live_port` in die echte Datei).
-- Ungeprüft: echtes Handy im WLAN, Windows-Firewall-Dialog, Linux mit LAN-Adressen einzeln.
+- Vom Nutzer mit echtem Handy im WLAN geprüft (01.12.2026): Firewall, Kopplung per QR-Code, erneutes Öffnen ohne PIN,
+  Live-Verbindung. Ungeprüft: Linux mit LAN-Adressen einzeln.

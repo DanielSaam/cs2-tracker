@@ -62,5 +62,6 @@
 - `window.onresize` nur über `onWidth()`: Handy-Browser lösen beim Scrollen `resize` aus (Adressleiste), das komplette
   Neuzeichnen setzte sonst Animationen und offene Menüs zurück.
 - Geprüft in 375 × 812 (alle Reiter ohne Überbreite, Canvas mit doppelter Auflösung, Match-Fenster, Replay),
-  812 × 375 (Replay quer ohne Seiten-Scroll) und 1400 px (unverändert). Wischen und Zoom nur mit nachgebauten
-  Touch-/Pointer-Ereignissen geprüft. Ungeprüft: echtes Handy, iOS-Safari-Eigenheiten (Safe Area, Adressleiste).
+  812 × 375 (Replay quer ohne Seiten-Scroll) und 1400 px (unverändert). Am 01.12.2026 vom Nutzer auf dem echten Handy
+  durchgetestet (Startseite, Reiterleiste, Rundenkarte mit Wischen, Replay hochkant/quer mit Wischen und
+  Zwei-Finger-Zoom, Live-Verbindung): alles in Ordnung.
