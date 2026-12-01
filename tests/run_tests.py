@@ -1521,6 +1521,12 @@ def clip_tests(work: Path) -> None:
     cfg_file.write_text(json.dumps({"server_port": obs.port}), encoding="utf-8")
     waits: list[float] = []
     old = (t.CLIP_DIR, t.obs_config_dir, t.process_running, t.NETCON_PORT, t.clip_wait, t.clip_window, t.foreground_get)
+    old_req = (t.obs_exe, t.cs2_tools_installed, t.find_cs2_replay_folders, t.steam_exe)
+    have = {"obs": True, "tools": True, "steam": True}    # Vorabprüfung: was ist „installiert“?
+    t.obs_exe = lambda: Path("obs64.exe") if have["obs"] else None
+    t.cs2_tools_installed = lambda: have["tools"]
+    t.find_cs2_replay_folders = lambda: [work / "replays"]
+    t.steam_exe = lambda: "steam" if have["steam"] else None
     t.CLIP_DIR, t.NETCON_PORT = work / "clips", vcon.port
     t.obs_config_dir = lambda: obs_dir
     t.process_running = lambda *a: False
@@ -1575,6 +1581,24 @@ def clip_tests(work: Path) -> None:
             check(all(req("POST", "/api/clip", H, json.dumps({"file": m["file"], "kind": k}).encode())[0] == 400
                       for k in ("x", True, "h", "hx", "h123", "r1", -1, 100)),
                   "Clips: ungültige Art angenommen")
+            # Vorabprüfung: fehlt OBS oder die Workshop Tools, wird nichts gestartet; 409 mit der Liste fürs Einrichtungsfenster
+            have.update(obs=False, tools=False, steam=False)
+            st, body, _ = req("POST", "/api/clip", H, json.dumps({"file": m["file"], "kind": 2}).encode())
+            miss = {i["id"] for i in json.loads(body).get("setup", []) if not i["ok"]} if st == 409 else set()
+            time.sleep(0.3)
+            seen = []
+            while not q.empty():
+                seen.append(q.get_nowait()[0])
+            check(miss == {"obs", "tools", "steam"} and "clip" not in seen and not live.clip_pending,
+                  f"Clips: Vorabprüfung ohne OBS/Tools/Steam ({st}, {miss}, Auftrag {live.clip_pending})")
+            have.update(obs=True, steam=True)
+            st, body, _ = req("GET", "/api/clip-check")
+            d = json.loads(body)
+            check(st == 200 and not d["ok"] and [(i["id"], i["ok"]) for i in d["items"]] == [("obs", True), ("tools", False)]
+                  and all(i["hint"] and i["links"] for i in d["items"]),
+                  f"Clips: /api/clip-check nur ohne Workshop Tools {d}")
+            have["tools"] = True
+            check(json.loads(req("GET", "/api/clip-check")[1])["ok"], "Clips: /api/clip-check mit allem nicht ok")
             req("POST", "/api/clip", H, json.dumps({"file": m["file"], "kind": 2}).encode())
             d = until("done", 2)
             check(d and d["state"] == "done", f"Clips: Runde 3 nicht aufgenommen ({d})")
@@ -1621,6 +1645,16 @@ def clip_tests(work: Path) -> None:
             code, part, r = req("GET", f"/clips/{f.name}", {"Range": "bytes=4-11"})
             check(code == 206 and part == f.read_bytes()[4:12] and r.getheader("Content-Range") == f"bytes 4-11/{f.stat().st_size}",
                   f"Clips: Range-Anfrage {code} {part!r}")
+            # offene Range („bytes=0-“ wie im Video-Player) nur bis CLIP_CHUNK: sonst hält Firefox die Verbindung offen
+            old_chunk, t.CLIP_CHUNK = t.CLIP_CHUNK, 5
+            try:
+                parts = [req("GET", f"/clips/{f.name}", {"Range": rg}) for rg in ("bytes=0-", "bytes=3-")]
+            finally:
+                t.CLIP_CHUNK = old_chunk
+            size = f.stat().st_size
+            check([(c, p, rr.getheader("Content-Range")) for c, p, rr in parts]
+                  == [(206, f.read_bytes()[:5], f"bytes 0-4/{size}"), (206, f.read_bytes()[3:8], f"bytes 3-7/{size}")],
+                  f"Clips: offene Range nicht auf CLIP_CHUNK begrenzt {[(c, len(p)) for c, p, _ in parts]}")
             code, whole, r = req("GET", f"/clips/{f.name}")
             check(code == 200 and whole == f.read_bytes() and r.getheader("Accept-Ranges") == "bytes",
                   "Clips: Video nicht vollständig ausgeliefert")
@@ -1732,6 +1766,7 @@ def clip_tests(work: Path) -> None:
             srv.shutdown()
             srv.server_close()
         t.CLIP_DIR, t.obs_config_dir, t.process_running, t.NETCON_PORT, t.clip_wait, t.clip_window, t.foreground_get = old
+        t.obs_exe, t.cs2_tools_installed, t.find_cs2_replay_folders, t.steam_exe = old_req
         if "orig" in locals():     # Spielername für die folgenden Tests zurücksetzen
             con.execute("UPDATE matches SET data=? WHERE file=?", (json.dumps(orig), m["file"]))
             con.commit()

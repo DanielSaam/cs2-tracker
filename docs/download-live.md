@@ -22,7 +22,16 @@
   Unter Windows `allow_reuse_address` aus (sonst zwei Server auf einem Port).
 - `GET /` = Vorlage mit `/*__LIVE__*/false` → `true` (Daten nicht eingebettet), `/api/data` (JSON aus
   `dashboard_payload()`, gzip ~4:1), `/api/status`, `/api/events` (SSE `status`/`data`/`coach`/`clip`),
-  `/replays/*.js`, `/maps/*.png`, `/clips/*.mp4` (mit Range).
+  `/replays/*.js`, `/maps/*.png`, `/clips/*.mp4` (mit Range), `/api/clip-check`.
+- **Verbindungslimit:** Browser erlauben 6 Verbindungen pro Server über alle Tabs. Jede SSE-Verbindung belegt eine
+  dauerhaft; mit mehreren offenen Live-Tabs plus Videos luden Clips und sogar die Seite endlos, auch nach Neuladen
+  (nachgestellt 01.12.2026 mit 6 Tabs). Darum trennt `liveConnect()` die SSE-Verbindung, sobald der Tab im
+  Hintergrund ist (`visibilitychange`), und verbindet beim Zurückkehren neu; dabei werden verpasste Clip-/Coach-
+  „läuft“-Zustände anhand des ersten `status` aufgeräumt.
+- Videos: Firefox pausiert Video-Downloads bei genug Puffer (Vorschau mit `preload=metadata` sofort) und hält die
+  Verbindung offen; `bytes=0-` lieferte die ganze Datei → jede Kachel blockierte eine Verbindung. Darum Range-Antworten
+  höchstens `CLIP_CHUNK` (4 MB), danach schließt der Server (HTTP/1.0) und der Player fragt weiter. Gegencheck mit
+  Firefox headless (eigenes Profil): ohne Grenze 2 dauerhafte Verbindungen pro Tab, mit Grenze nur die SSE.
 - POST `/api/check|backup|rebuild|config|overview|goal|clip` nur mit Kopfzeile `X-CS2-Tracker: 1`, alle Anfragen nur
   mit Host 127.0.0.1/localhost (CSRF/DNS-Rebinding).
 - Klasse `Live`: Hintergrund-Thread mit eigener DB-Verbindung, alle `LIVE_SCAN_S` Ordner prüfen (Datei

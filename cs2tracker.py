@@ -3529,6 +3529,7 @@ class ClipError(RuntimeError):
 # 2D-Replay), "reel" (alle Highlights des Matches). Dateien: <Replay-ID>_r05.mp4 / _h05.mp4 (Runde 1-basiert) / _reel.mp4
 CLIP_FILE = re.compile(r"([0-9a-f]{16})_([rh]\d{2}|reel)\.mp4")
 CLIP_KIND = re.compile(r"h(\d{1,2})")
+CLIP_CHUNK = 4 << 20       # Live-Server: so viele Bytes höchstens pro Video-Antwort (~3 s bei 10 Mbit/s)
 
 
 def clip_kind_ok(kind) -> bool:
@@ -3697,8 +3698,15 @@ class Obs:
 
 def obs_exe() -> Path | None:
     if sys.platform == "win32":
-        for env in ("ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"):
-            p = Path(os.environ.get(env) or "-") / "obs-studio" / "bin" / "64bit" / "obs64.exe"
+        dirs = [Path(os.environ.get(env) or "-") / "obs-studio" for env in ("ProgramFiles", "ProgramW6432", "ProgramFiles(x86)")]
+        try:        # Installer trägt den Ordner ein (auch bei Installation außerhalb von Program Files)
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\OBS Studio") as k:
+                dirs.insert(0, Path(winreg.QueryValueEx(k, "")[0]))
+        except (OSError, ValueError):
+            pass
+        for d in dirs:
+            p = d / "bin" / "64bit" / "obs64.exe"
             if p.exists():
                 return p
         return None
@@ -4064,6 +4072,34 @@ def cs2_tools_installed() -> bool:
         if any((b / n).exists() for n in ("hammer.dll", "libhammer.so")):   # geprüft 01.12.2026: tools/hammer.dll
             return True
     return False
+
+
+def clip_requirements() -> list[dict]:
+    """Vorabprüfung vor einer Clip-Aufnahme: was muss installiert sein? Liste für das Einrichtungsfenster im
+    Dashboard, je Punkt {id, name, ok, hint, links}. Steam nur, wenn es fehlt (sonst immer da)."""
+    win = sys.platform == "win32"
+    obs_ok = bool(obs_exe()) or process_running("obs64.exe", "obs")   # läuft = da (z. B. portable Version)
+    cs2_found = bool(find_cs2_replay_folders())
+    tools_ok = cs2_found and cs2_tools_installed()
+    items = [
+        {"id": "obs", "name": "OBS Studio", "ok": obs_ok,
+         "hint": "Nimmt das Bild von CS2 auf. Kostenlos; Einstellungen nimmt der Tracker selbst vor (eigenes Profil, "
+                 "deine Szenen bleiben unverändert)."
+                 + (" Installieren per Download oder in PowerShell: winget install OBSProject.OBSStudio" if win else
+                    " Installieren über die Paketverwaltung (Paket „obs-studio“), der Befehl obs muss im PATH liegen."),
+         "links": [["obsproject.com", "https://obsproject.com/download"]]},
+        {"id": "tools", "name": "Counter-Strike 2 Workshop Tools", "ok": tools_ok,
+         "hint": ("Kostenloses DLC von CS2: nur damit lässt sich CS2 von außen steuern (Demo abspielen, springen, "
+                  "Kamera). In Steam: Bibliothek → Counter-Strike 2 → Seite „DLC“ → „Counter-Strike 2 Workshop Tools“ "
+                  "installieren.") if cs2_found else
+                 "Counter-Strike 2 wurde in keiner Steam-Bibliothek gefunden.",
+         "links": [["CS2 in Steam öffnen", "steam://nav/games/details/730"]]},
+    ]
+    if not steam_exe():
+        items.append({"id": "steam", "name": "Steam", "ok": False,
+                      "hint": "Steam wurde nicht gefunden; der Tracker startet CS2 über Steam im Tools-Modus.",
+                      "links": [["store.steampowered.com", "https://store.steampowered.com/about/"]]})
+    return items
 
 
 def cs2_netcon(log: Path | None = None) -> tuple[Netcon, bool]:
@@ -4766,6 +4802,9 @@ class LiveHandler(BaseHTTPRequestHandler):
             return self._send(200, raw, "application/json; charset=utf-8")
         if path == "/api/status":
             return self._json(self.live.snapshot())
+        if path == "/api/clip-check":
+            items = clip_requirements()
+            return self._json({"ok": all(i["ok"] for i in items), "items": items})
         if path == "/api/events":
             return self._events()
         m = LIVE_FILE.fullmatch(path)
@@ -4793,6 +4832,11 @@ class LiveHandler(BaseHTTPRequestHandler):
                 start = max(0, size - int(rng.group(2)))
             if start > end or start >= size:
                 return self._send(416, b"", extra={"Content-Range": f"bytes */{size}"})
+            # Höchstens CLIP_CHUNK pro Antwort: Firefox pausiert Video-Downloads, sobald genug gepuffert ist (Vorschau
+            # mit preload=metadata gleich nach dem Anfang), und hält die Verbindung dabei offen. Mit „bytes=0-“ = ganze
+            # Datei blieb so jede Kachel an einer Verbindung hängen; bei 6 pro Server (alle Tabs zusammen, dazu die
+            # SSE-Verbindungen) luden Clips dann gar nicht mehr. Kurze Antwort = Verbindung zu, Player fragt weiter.
+            end = min(end, start + CLIP_CHUNK - 1)
             code = 206
         self.send_response(code)
         self.send_header("Content-Type", "video/mp4")
@@ -4864,6 +4908,9 @@ class LiveHandler(BaseHTTPRequestHandler):
             file, kind = body.get("file"), body.get("kind")
             if not isinstance(file, str) or not 0 < len(file) <= 300 or not clip_kind_ok(kind):
                 return self._json({"ok": False}, 400)
+            items = clip_requirements()     # fehlt etwas: nichts starten, Dashboard zeigt das Einrichtungsfenster
+            if not all(i["ok"] for i in items):
+                return self._json({"ok": False, "setup": items}, 409)
             return self._json({"ok": True, "queued": self.live.clip_request(file, kind)})
         if path == "/api/config":
             if isinstance(body.get("auto_download"), bool):

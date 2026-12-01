@@ -238,6 +238,14 @@
   .clipbox{position:fixed;inset:0;background:rgba(0,0,0,.82);display:flex;align-items:center;justify-content:center;z-index:60;padding:24px}
   .clipbox .in{background:var(--panel);border:1px solid var(--line);border-top:3px solid var(--accent);border-radius:4px;padding:14px;width:min(1280px,100%);display:grid;gap:10px}
   .clipbox .hd{display:flex;gap:8px;align-items:center} .clipbox .hd b{flex:1;font-family:var(--hud);letter-spacing:.04em}
+  .clipbox .setup{width:min(640px,100%);gap:12px}
+  .clipbox .req{display:flex;gap:12px;align-items:flex-start;padding:10px 12px;background:var(--panel2);border:1px solid var(--line);border-left:3px solid var(--bad);border-radius:3px}
+  .clipbox .req.ok{border-left-color:var(--good)}
+  .clipbox .req .mk{font-weight:700;font-size:16px;color:var(--bad);width:16px} .clipbox .req.ok .mk{color:var(--good)}
+  .clipbox .req .sub{margin-top:3px;line-height:1.45} .clipbox .req.ok .sub{margin-left:6px}
+  .clipbox .req .lk{display:flex;gap:12px;margin-top:6px;font-size:13px} .clipbox .req .lk a{color:var(--accent)}
+  .clipbox .acts{display:flex;gap:8px;justify-content:flex-end}
+  .clipwarn{display:flex;gap:10px;align-items:center;margin:0 0 10px;padding:8px 12px;border:1px solid var(--line);border-left:3px solid var(--meh);border-radius:3px;background:var(--panel2);font-size:13px}
   .clipbox video{width:100%;max-height:78vh;background:#000;border-radius:3px}
   .rd.click{cursor:pointer}
   .rd.click:hover{outline:1px solid var(--accent)}
@@ -1696,11 +1704,68 @@ function bindClips(m) {
   });
 }
 
-function clipRequest(m, kind) {
-  clipBusy[clipKey(m.file, kind)] = "queued";
+async function clipRequest(m, kind) {
+  const k = clipKey(m.file, kind);
+  clipBusy[k] = "queued";
   refreshClipButtons();
-  livePost("api/clip", { file: m.file, kind });
+  let r = null, d = {};
+  try {
+    r = await fetch("api/clip", { method: "POST", headers: { "X-CS2-Tracker": "1", "Content-Type": "application/json" },
+      body: JSON.stringify({ file: m.file, kind }) });
+    d = await r.json().catch(() => ({}));
+  } catch (e) { /* Tracker aus */ }
+  if (!r || !r.ok) {
+    delete clipBusy[k];
+    refreshClipButtons();
+    if (r && r.status === 409 && d.setup) return clipSetup(d.setup, () => clipRequest(m, kind));
+    return toast("Der Tracker antwortet nicht.");
+  }
+  clipMissing = false;
   toast(`${clipName(kind)}: Aufnahme angefordert. CS2 startet im Tools-Modus und braucht während der Aufnahme den Vordergrund, bitte so lange nicht am PC arbeiten.`, 9000);
+}
+
+// Einrichtungsfenster: was für Clips fehlt (OBS, Workshop Tools, Steam), mit Anleitung und „Erneut prüfen“.
+// retry = Aufnahme, die daran gescheitert ist (wird angeboten, sobald alles da ist).
+let clipMissing = false;   // letzte Prüfung in der Live-Ansicht: fehlt etwas?
+function clipSetup(items, retry) {
+  closeClip();
+  const box = document.createElement("div");
+  box.className = "clipbox"; box.id = "clipBox";
+  const draw = list => {
+    const ok = list.every(i => i.ok);
+    clipMissing = !ok;
+    box.innerHTML = `<div class="in setup"><div class="hd"><b>Clips einrichten</b><button class="close" id="clipX">Schließen ✕</button></div>
+      <div class="sub">${ok ? "Alles da. Clips können aufgenommen werden." : "Für Clips spielt CS2 die Demo ab und OBS nimmt sie auf. Dafür fehlt noch:"}</div>
+      ${list.map(i => `<div class="req ${i.ok ? "ok" : "no"}"><span class="mk">${i.ok ? "✓" : "✗"}</span><div><b>${esc(i.name)}</b>
+        ${i.ok ? `<span class="sub">gefunden</span>` : `<div class="sub">${esc(i.hint)}</div>
+        <div class="lk">${(i.links || []).map(([t, u]) => `<a href="${esc(u)}" ${u.startsWith("http") ? 'target="_blank" rel="noopener"' : ""}>${esc(t)} ↗</a>`).join("")}</div>`}</div></div>`).join("")}
+      <div class="acts"><button class="btn ghost" id="clipRecheck">Erneut prüfen</button>
+        ${ok && retry ? `<button class="btn" id="clipGo">Aufnahme starten</button>` : ""}</div></div>`;
+    box.querySelector("#clipX").onclick = closeClip;
+    box.querySelector("#clipRecheck").onclick = async e => {
+      e.target.disabled = true; e.target.textContent = "Prüfe …";
+      try { draw((await (await fetch("api/clip-check")).json()).items); }
+      catch (err) { toast("Der Tracker antwortet nicht."); e.target.disabled = false; e.target.textContent = "Erneut prüfen"; }
+      if (LIVE && clipsMs.length) renderClipTodo(clipsMs);
+    };
+    const go = box.querySelector("#clipGo");
+    if (go) go.onclick = () => { closeClip(); retry(); };
+  };
+  draw(items);
+  box.onclick = e => { if (e.target === box) closeClip(); };
+  document.body.appendChild(box);
+}
+
+async function clipCheck() {   // beim Start der Live-Ansicht: Hinweis im Reiter Clips, falls etwas fehlt
+  try {
+    const d = await (await fetch("api/clip-check")).json();
+    clipMissing = !d.ok;
+    if (clipsMs.length) renderClipTodo(clipsMs);
+  } catch (e) { /* egal: geprüft wird beim Aufnehmen noch einmal */ }
+}
+async function clipSetupOpen() {
+  try { clipSetup((await (await fetch("api/clip-check")).json()).items); }
+  catch (e) { toast("Der Tracker antwortet nicht."); }
 }
 
 function refreshClipButtons() {
@@ -1827,9 +1892,13 @@ function renderClipTodo(ms) {
   todo.sort((a, b) => b[1].score - a[1].score || (a[0].date < b[0].date ? 1 : -1));
   box.innerHTML = `<h2>Highlights ohne Clip <span class="sub">${todo.length > CLIP_TODO_N ? `die besten ${CLIP_TODO_N} von ${todo.length} · ` : ""}nur Demos,
       die noch da sind · CS2 kommt während der Aufnahme in den Vordergrund</span></h2>
+    ${clipMissing ? `<div class="clipwarn">Für Clips fehlt noch etwas (OBS Studio oder die CS2 Workshop Tools).
+      <button class="mini" id="clipSetupBtn">Einrichtung ansehen</button></div>` : ""}
     ${todo.length ? todo.slice(0, CLIP_TODO_N).map(([m, h]) => hlRow(m, h, true, clipTodoBtn(m, "h" + h.r))).join("")
       : `<div class="sub">Zu allen Highlights mit vorhandener Demo gibt es schon einen Clip.</div>`}`;
   bindHighlightButtons(box);
+  const sb = box.querySelector("#clipSetupBtn");
+  if (sb) sb.onclick = clipSetupOpen;
   box.querySelectorAll("[data-clipreq]").forEach(b => b.onclick = e => {
     e.stopPropagation();
     const m = DATA.matches.find(x => x.file === b.dataset.file);
@@ -3680,9 +3749,27 @@ function liveInit() {
   };
   $("#liveAuto").onchange = e => livePost("api/config", { auto_download: e.target.checked });
   liveLoad();
-  const es = new EventSource("api/events");
+  clipCheck();
+  if (!document.hidden) liveConnect(false);
+  // Der Browser erlaubt nur 6 Verbindungen pro Server, über alle Tabs zusammen. Jeder Tab hält eine Ereignis-
+  // Verbindung offen; mit mehreren Tabs der Live-Ansicht (plus Videos) war das Limit voll, Clips und sogar die
+  // Seite selbst luden dann endlos (geprüft 01.12.2026). Darum trennen Tabs im Hintergrund die Verbindung.
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) { if (liveES) { liveES.close(); liveES = null; } }
+    else if (!liveES) liveConnect(true);
+  });
+}
+
+let liveES = null;
+function liveConnect(resumed) {
+  const es = liveES = new EventSource("api/events");
   es.addEventListener("status", e => {
     const s = JSON.parse(e.data);
+    if (resumed) {      // im Hintergrund verpasste Clip-/Coach-Meldungen: was nicht mehr läuft, nicht mehr als „läuft“ zeigen
+      resumed = false;
+      if (!s.clip && Object.keys(clipBusy).length) { for (const k in clipBusy) delete clipBusy[k]; refreshClipButtons(); }
+      for (const f in coachBusy) if (coachBusy[f] === "running" && f !== s.coach) { delete coachBusy[f]; refreshCoachCard(f); }
+    }
     liveBar(s);
     if (s.version && s.version !== liveVersion) liveLoad();   // z. B. nach einer Unterbrechung verpasst
   });

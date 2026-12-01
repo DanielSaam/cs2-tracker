@@ -48,6 +48,12 @@ Code: `clip_*`, `Obs`, `Netcon`, `ClipSession`, Ordner `clips/` (nicht committen
   Highlight `t0`…`t1` wie im Replay (`_hNN.mp4`), `"reel"` = alle Highlights (`_reel.mp4`). Datei 1-basiert,
   `m.clips` (`r4`, `h4`, `reel`) 0-basiert.
 - Live: `/api/clip` {file, kind}, Thread `clip_run()`, Event `clip` (queued/running/done/error).
+- **Vorabprüfung** `clip_requirements()`: OBS (`obs_exe()` – Program Files oder Registry `HKLM\SOFTWARE\OBS Studio` –
+  oder Prozess läuft), CS2 gefunden + Workshop Tools, Steam (nur gelistet, wenn es fehlt). `/api/clip` antwortet bei
+  Fehlendem mit 409 `{setup: [...]}` und startet nichts; `GET /api/clip-check` liefert dieselbe Liste. Dashboard:
+  `clipSetup()` (Einrichtungsfenster mit ✓/✗, Anleitung, Links, „Erneut prüfen“, danach „Aufnahme starten“),
+  `clipCheck()` beim Start der Live-Ansicht → Hinweis `.clipwarn` im Reiter Clips. Die späten Prüfungen in
+  `obs_connect()`/`cs2_netcon()` bleiben als Absicherung. Launch-Eintrag `live-ohne-clips` simuliert beides fehlend.
 - Dashboard: `clipBtn()` (Runde / Highlight / „Alle Highlights“), `clipKindOf()`, `openClip()`. Reiter „Clips“
   (`renderClips()`, folgt Filtern, `clipTile()`, Filter und Sortierung), live `renderClipTodo()` = beste
   `CLIP_TODO_N` Highlights ohne Clip.
