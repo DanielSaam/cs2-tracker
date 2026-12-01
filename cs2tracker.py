@@ -3506,6 +3506,10 @@ OBS_NAME = "CS2-Tracker"      # eigenes OBS-Profil und eigene Szenensammlung, di
 OBS_START_S = 40              # so lange auf die Fernsteuerung von OBS warten
 NETCON_PORT = 29000           # VConsole von CS2 (nur mit -tools; hört auf allen Netzwerk-Schnittstellen!)
 CS2_START_S = 240             # so lange auf CS2 warten (Start über Steam, Shader beim ersten Start)
+CS2_LAUNCH_S = 45             # spätestens dann muss cs2.exe laufen, sonst hat Steam den Start verweigert
+CS2_QUIT_S = 60               # so lange darf das selbst gestartete CS2 nach „quit“ zum Beenden brauchen (normal 3–5 s)
+# (Steam startet CS2 nicht, solange ein Prozess lebt, der sich per steam_api als App 730 angemeldet hat – auch nach
+# SteamAPI_Shutdown. Deshalb holt der Live-Server Matches nur in Unterprozessen, geprüft 01.12.2026.)
 CLIP_WINDOW = "Counter-Strike 2:SDL_app:cs2.exe"   # Fenster für die Spielaufnahme (Titel:Klasse:Programm)
 # Aufnahme-Encoder (erweiterter Modus von OBS): NVENC unter Windows, sonst x264 (läuft überall)
 OBS_ENCODER = "obs_nvenc_h264_tex" if sys.platform == "win32" else "obs_x264"
@@ -3517,16 +3521,39 @@ class ClipError(RuntimeError):
     pass
 
 
-CLIP_FILE = re.compile(r"([0-9a-f]{16})_(r\d{2}|reel)\.mp4")   # <Replay-ID>_r05.mp4 (Runde 5, 1-basiert) / _reel.mp4
+# Clip-Arten (kind): Runde als int (0-basiert, ganze Runde), "h<Runde>" (nur das Highlight der Runde, t0…t1 wie im
+# 2D-Replay), "reel" (alle Highlights des Matches). Dateien: <Replay-ID>_r05.mp4 / _h05.mp4 (Runde 1-basiert) / _reel.mp4
+CLIP_FILE = re.compile(r"([0-9a-f]{16})_([rh]\d{2}|reel)\.mp4")
+CLIP_KIND = re.compile(r"h(\d{1,2})")
 
 
-def clip_path(rid: str, kind: str) -> Path:
-    """kind: Runde (0-basiert, int) oder "reel" (alle Highlights des Matches)."""
-    return CLIP_DIR / (f"{rid}_reel.mp4" if kind == "reel" else f"{rid}_r{int(kind) + 1:02d}.mp4")
+def clip_kind_ok(kind) -> bool:
+    if kind == "reel":
+        return True
+    if isinstance(kind, str):
+        return bool(CLIP_KIND.fullmatch(kind))
+    return isinstance(kind, int) and not isinstance(kind, bool) and 0 <= kind < 100
+
+
+def clip_path(rid: str, kind) -> Path:
+    if kind == "reel":
+        return CLIP_DIR / f"{rid}_reel.mp4"
+    if isinstance(kind, str):
+        return CLIP_DIR / f"{rid}_h{int(kind[1:]) + 1:02d}.mp4"
+    return CLIP_DIR / f"{rid}_r{int(kind) + 1:02d}.mp4"
+
+
+def clip_label(kind) -> str:
+    if kind == "reel":
+        return "alle Highlights"
+    if isinstance(kind, str):
+        return f"Highlight Runde {int(kind[1:]) + 1}"
+    return f"Runde {int(kind) + 1}"
 
 
 def clip_index() -> dict[str, dict[str, str]]:
-    """Vorhandene Clips: Replay-ID -> {"r4": Datei (Runde 0-basiert wie im Dashboard, Datei _r05), "reel": Datei}."""
+    """Vorhandene Clips: Replay-ID -> {"r4": Datei _r05 (Runde 0-basiert wie im Dashboard), "h4": Datei _h05,
+    "reel": Datei}."""
     out: dict[str, dict[str, str]] = defaultdict(dict)
     try:
         files = sorted(CLIP_DIR.iterdir())
@@ -3536,7 +3563,7 @@ def clip_index() -> dict[str, dict[str, str]]:
         m = CLIP_FILE.fullmatch(f.name)
         if m:
             k = m.group(2)
-            out[m.group(1)]["reel" if k == "reel" else f"r{int(k[1:]) - 1}"] = f.name
+            out[m.group(1)]["reel" if k == "reel" else f"{k[0]}{int(k[1:]) - 1}"] = f.name
     return dict(out)
 
 
@@ -4052,9 +4079,13 @@ def cs2_netcon(log: Path | None = None) -> tuple[Netcon, bool]:
         raise ClipError("Steam wurde nicht gefunden.")
     subprocess.Popen([steam, "-applaunch", "730", "-tools", "-novid"],
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    end = time.time() + CS2_START_S
+    start = time.time()
+    end = start + CS2_START_S
     while time.time() < end:
         time.sleep(2)
+        if time.time() - start > CS2_LAUNCH_S and not cs2_running():
+            raise ClipError(f"Steam hat CS2 nach {CS2_LAUNCH_S} s nicht gestartet. Hält ein anderes Programm eine "
+                            "Steam-Sitzung als CS2 offen (z. B. ein älterer Tracker-Prozess)? Dann dieses schließen.")
         try:
             nc = Netcon(log=log)
         except OSError:
@@ -4107,10 +4138,15 @@ def load_replay(rel: str) -> dict | None:
 
 
 def clip_segments(m: dict, kind) -> list[tuple[int, int]]:
-    """Abschnitte (Start-, End-Tick) eines Clips: eine Runde (kind = Index) oder alle Highlights ("reel")."""
+    """Abschnitte (Start-, End-Tick) eines Clips: eine Runde (kind = Index), das Highlight einer Runde ("h<Index>",
+    t0…t1 wie im 2D-Replay: 4 s vor dem ersten bis 2 s nach dem letzten Kill) oder alle Highlights ("reel")."""
+    hs = [h for h in m.get("highlights") or [] if h.get("t0") and h.get("t1")]
     if kind == "reel":
-        hs = sorted((h for h in m.get("highlights") or [] if h.get("t0") and h.get("t1")), key=lambda h: h["t0"])
-        return [(h["t0"], h["t1"]) for h in hs]
+        return [(h["t0"], h["t1"]) for h in sorted(hs, key=lambda h: h["t0"])]
+    if isinstance(kind, str):
+        r = int(kind[1:])
+        best = max((h for h in hs if h["r"] == r), key=lambda h: h["score"], default=None)
+        return [(best["t0"], best["t1"])] if best else []
     rp = load_replay(m.get("replay") or "")
     rounds = (rp or {}).get("rounds") or []
     if not 0 <= int(kind) < len(rounds):
@@ -4152,7 +4188,8 @@ def clip_record(nc: Netcon, obs: Obs, m: dict, kind, me: str, say=print) -> Path
     """Spielt die Demo in CS2 ab und nimmt die Abschnitte mit OBS als ein Video auf (Pause zwischen den Abschnitten)."""
     segs = clip_segments(m, kind)
     if not segs:
-        raise ClipError("Keine Highlights in diesem Match." if kind == "reel" else "Runde nicht im Replay.")
+        raise ClipError("Keine Highlights in diesem Match." if kind == "reel" else "Kein Highlight in dieser Runde."
+                        if isinstance(kind, str) else "Runde nicht im Replay.")
     if not m.get("playdemo"):
         raise ClipError("Die Demo ist gepackt (.gz/.bz2) oder fehlt, CS2 kann sie nicht abspielen.")
     rid = Path(m.get("replay") or "").stem
@@ -4268,15 +4305,27 @@ class ClipSession:
             self.nc, self.cs2_started = cs2_netcon(self.log)
 
     def close(self) -> None:
-        if self.nc:
-            if self.cs2_started:
-                self.nc.send("quit")
-                time.sleep(1)       # sofort geschlossene Verbindung: CS2 verwirft den Befehl manchmal
-            self.nc.close()
+        # Erst OBS: zurückschalten löst die Spielaufnahme aus CS2. Mit noch eingehängter Aufnahme brauchte CS2 zum
+        # Beenden bis zu 2 min oder hing, ohne nur 3 s (geprüft 01.12.2026).
         if self.obs:
             obs_restore(self.obs, self.prev or {})
             self.obs.close()
         obs_close(self.obs_proc)
+        if self.nc:
+            if self.cs2_started:
+                # Ohne Fokus verarbeitet CS2 im Tools-Modus keine Befehle -> vorne halten, bis es zu ist
+                self.nc.send("quit")
+                end = time.time() + CS2_QUIT_S
+                while time.time() < end and cs2_running():
+                    clip_window()
+                    time.sleep(1)
+                if cs2_running():   # hängt trotzdem: unser Tools-CS2 hart beenden und warten, bis es weg ist
+                    subprocess.run(["taskkill", "/F", "/IM", "cs2.exe"] if sys.platform == "win32"
+                                   else ["pkill", "-9", "-x", "cs2"], capture_output=True)
+                    end = time.time() + 15
+                    while time.time() < end and cs2_running():
+                        time.sleep(0.5)
+            self.nc.close()
         self.obs = self.nc = self.obs_proc = None
         if self.focus:
             foreground_set(self.focus)
@@ -4304,6 +4353,15 @@ def download_subprocess() -> None:
                        stdin=subprocess.DEVNULL, timeout=30 * 60)
     except (OSError, subprocess.TimeoutExpired) as e:
         print(f"  ! Download-Prozess fehlgeschlagen: {e}")
+
+
+def startup_download(cfg: dict, serve: bool) -> None:
+    """Matches beim Start holen. Live-Server nur im eigenen Prozess: meldet er sich selbst als CS2 (App 730) bei
+    Steam an, hält Steam CS2 für gestartet, solange er läuft, und startet es für Clips nicht (geprüft 01.12.2026)."""
+    if serve:
+        download_subprocess()
+    else:
+        download_new_matches(cfg)
 
 
 def _stamp() -> str:
@@ -4370,6 +4428,10 @@ class Live:
         self.clip_jobs: queue.Queue = queue.Queue()    # (Datei, Runde 0-basiert oder "reel")
         self.clip_pending: set[tuple] = set()           # angefordert oder in Arbeit (doppelte Klicks ignorieren)
         self.clip_session = ClipSession                 # austauschbar für Tests
+        # Clip-Aufnahme läuft (CS2 im Tools-Modus gehört dem Tracker): kein Steam-Abruf, Start/Ende von CS2 zählt nicht
+        # als Spielen. Ein laufender Abruf meldet sich bei Steam als CS2 an, dann startet Steam CS2 nicht -> dl_lock.
+        self.clip_active = False
+        self.dl_lock = threading.Lock()
         self.build_lock = threading.Lock()             # dashboard.html schreiben zwei Threads
         self.title = ""                  # Fenstertitel (nur serve()), zeigt zusätzlich, was gerade läuft
         self.color = False               # farbige Konsolenausgabe
@@ -4457,7 +4519,8 @@ class Live:
 
     def tick(self, con, job: str | None) -> None:
         now = time.time()
-        running = self.cs2_running()
+        clip = self.clip_active    # CS2 läuft für eine Clip-Aufnahme: weder Download noch „CS2 geschlossen“
+        running = self.cs2 if clip else self.cs2_running()
         if self.cs2 and not running:
             self.dl_at = [now + s for s in LIVE_AFTER_CS2_S]
             while self.coach_wait:
@@ -4477,7 +4540,10 @@ class Live:
         auto = bool(self.cfg.get("auto_download"))
         due = auto and (any(t <= now for t in self.dl_at) or now - self.last_dl >= LIVE_DOWNLOAD_S)
         if job == "check" or due:
-            if running:
+            if clip:
+                if job == "check":
+                    self.log("Gerade läuft eine Clip-Aufnahme, bei Steam wird danach gefragt.")
+            elif running:
                 if job == "check":
                     self.log("CS2 läuft gerade. Steam lässt den Download erst nach dem Schließen zu.")
             else:
@@ -4485,7 +4551,8 @@ class Live:
                 self.last_dl = now
                 self.set_status(busy="Frage bei Steam nach neuen Matches …")
                 print(f"[{_stamp()}] ", end="", flush=True)
-                self.download()
+                with self.dl_lock:
+                    self.download()
         self.scan(con, rebuild=job == "rebuild", manual=job in ("check", "rebuild"))
 
     def scan(self, con, rebuild: bool = False, manual: bool = False) -> None:
@@ -4590,6 +4657,11 @@ class Live:
                     job = self.clip_jobs.get(timeout=1)
                 except queue.Empty:
                     continue
+                self.clip_active = True
+                if self.dl_lock.locked():
+                    self.set_status(clip="Clip wartet, bis die Abfrage bei Steam fertig ist …")
+                with self.dl_lock:       # laufenden Steam-Abruf abwarten (sonst startet Steam CS2 nicht)
+                    pass
                 session = self.clip_session()
                 try:
                     while job:
@@ -4599,13 +4671,20 @@ class Live:
                         except queue.Empty:
                             job = None
                 finally:
+                    if session.cs2_started:
+                        self.set_status(clip="Clips fertig, OBS und CS2 werden beendet …")
                     session.close()
-                    self.set_status(clip="")
+                    self.cs2 = self.cs2_running()   # das Tools-CS2 war kein Spielen: Zustand still übernehmen
+                    if not self.cs2:                # Coach-Berichte, die auf das Schließen von CS2 gewartet haben
+                        while self.coach_wait:
+                            self.coach_jobs.put((self.coach_wait.pop(0), False))
+                    self.clip_active = False
+                    self.set_status(clip="", cs2=bool(self.cs2))
         finally:
             con.close()
 
     def clip_task(self, con, session, file: str, kind) -> None:
-        what = "alle Highlights" if kind == "reel" else f"Runde {int(kind) + 1}"
+        what = clip_label(kind)
         say = lambda s: self.set_status(clip=f"Clip {what}: {s}")
         self.publish("clip", {"file": file, "kind": kind, "state": "running"})
         t0 = time.time()
@@ -4779,8 +4858,7 @@ class LiveHandler(BaseHTTPRequestHandler):
             return self._json({"ok": True})
         if path == "/api/clip":
             file, kind = body.get("file"), body.get("kind")
-            if not isinstance(file, str) or not 0 < len(file) <= 300 or not (
-                    kind == "reel" or (isinstance(kind, int) and not isinstance(kind, bool) and 0 <= kind < 100)):
+            if not isinstance(file, str) or not 0 < len(file) <= 300 or not clip_kind_ok(kind):
                 return self._json({"ok": False}, 400)
             return self._json({"ok": True, "queued": self.live.clip_request(file, kind)})
         if path == "/api/config":
@@ -5010,7 +5088,7 @@ def main() -> None:
             sys.exit(f"demoparser2 fehlt. Bitte den Tracker über {START_CMD} starten.")
 
         if not args.no_download and want_download(cfg):
-            download_new_matches(cfg)
+            startup_download(cfg, args.serve)
         demos = collect_demos(cfg)
         print(f"{len(demos)} Demo-Dateien gefunden.")
         if not demos:

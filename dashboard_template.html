@@ -81,6 +81,7 @@
   :root{--sec:var(--accent)}
   [data-tab=overview]{--sec:#e8b23a} [data-tab=aim]{--sec:#ff6b5a} [data-tab=duels]{--sec:#ff9640} [data-tab=utility]{--sec:#3fd0b0}
   [data-tab=nades]{--sec:#8ad04a} [data-tab=heatmap]{--sec:#ff5fa2} [data-tab=spray]{--sec:#5ec8ff} [data-tab=matches]{--sec:#a08cff} [data-tab=trophies]{--sec:#f7d354}
+  [data-tab=clips]{--sec:#e8e3d6}
   .card h2 select,.card h2 .mini,.card h2 .sub,.card h2 label{font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;letter-spacing:0;text-transform:none}
   .card h2 select{padding:4px 8px;font-size:12px}
   canvas{width:100%;display:block}
@@ -277,6 +278,19 @@
   .hl .ttl{font-weight:650}
   .hl .meta{color:var(--muted);font-size:12px;margin-top:2px}
   .hl .acts{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+  /* Reiter Clips: Kacheln mit Vorschau (erstes Bild, beim Darüberfahren stumm abspielen) */
+  .clipgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:14px}
+  .clipc{background:var(--panel2);border:1px solid var(--line);border-top:3px solid var(--mc);border-radius:4px;overflow:hidden;
+    cursor:pointer;transition:transform .15s,box-shadow .15s}
+  .clipc:hover{transform:translateY(-2px);box-shadow:0 6px 18px -8px var(--mc)}
+  .clipc .cv{position:relative;background:#000;aspect-ratio:16/9}
+  .clipc video{width:100%;height:100%;display:block;object-fit:cover;pointer-events:none}
+  .clipc .dur{position:absolute;right:6px;bottom:6px;background:rgba(0,0,0,.75);color:#fff;font:600 11px var(--hud);padding:2px 5px;border-radius:2px}
+  .clipc .kind{position:absolute;left:6px;top:6px;background:var(--k,#7b8496);color:#14110a;font:700 11px var(--hud);padding:2px 6px;border-radius:2px;letter-spacing:.04em}
+  .clipc .cb{padding:8px 10px 10px} .clipc .ct{font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .clipc .cm{color:var(--muted);font-size:12px;margin-top:2px}
+  .clipc.ace{--k:#ffd24a} .clipc.k4{--k:#f0803c} .clipc.clutch{--k:#b98cff} .clipc.k3{--k:#6f9be0} .clipc.reel{--k:var(--t)}
+  .cliptools{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
   .mini{background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:3px;padding:5px 9px;font:inherit;font-size:12px;cursor:pointer;white-space:nowrap}
   .mini:hover{border-color:var(--accent)}
   .mini.ok{border-color:var(--good);color:var(--good)}
@@ -810,7 +824,7 @@ const perMatch = {
 };
 
 const TABS = [["overview", "Übersicht"], ["aim", "Aim"], ["duels", "Duelle"], ["utility", "Utility & Wirtschaft"], ["nades", "Granaten"],
-  ["heatmap", "Heatmap"], ["spray", "Spray"], ["matches", "Matches & Mitspieler"], ["trophies", "Trophäen"]];
+  ["heatmap", "Heatmap"], ["spray", "Spray"], ["matches", "Matches & Mitspieler"], ["clips", "Clips"], ["trophies", "Trophäen"]];
 
 // Eigene Icons (24er-Raster, Linien in currentColor, Klasse "f" = gefüllt)
 const ICONS = {
@@ -852,6 +866,7 @@ const ICONS = {
 const ico = (k, cls = "") => ICONS[k] ? `<svg class="ico ${cls}" viewBox="0 0 24 24" aria-hidden="true">${ICONS[k]}</svg>` : "";
 // Icon vor Kartentiteln: erstes passendes Stichwort gewinnt
 ICONS.trophies = ICONS.trophy;
+ICONS.clips = ICONS.film;
 const H2_ICONS = [[/rekord|troph/i, "trophy"], [/coach|gesamtbild/i, "coach"], [/woche/i, "calendar"], [/verlauf/i, "chart"], [/arbeiten|tipp/i, "bulb"],
   [/highlight/i, "star"], [/^maps?\b|karte/i, "map"], [/waffe/i, "gun"], [/fadenkreuz|crosshair|aim/i, "aim"],
   [/flash/i, "flash"], [/granate|utility|smoke/i, "nades"], [/wirtschaft|eco|kauf/i, "coin"], [/stirbst|tod|tode/i, "skull"],
@@ -1481,6 +1496,11 @@ function render() {
   </section>
   </div>
 
+  <div class="tab ${curTab === "clips" ? "on" : ""}" data-tab="clips">
+  <section class="card" id="clipsCard"></section>
+  ${LIVE ? `<section class="card" id="clipsTodo"></section>` : ""}
+  </div>
+
   <div class="tab ${curTab === "trophies" ? "on" : ""}" data-tab="trophies">
   ${trophyCards()}
   </div>`;
@@ -1510,6 +1530,7 @@ function render() {
   setupNades(ms);
   setupSpray(ms);
   renderHighlights(ms);
+  renderClips(ms);
   bindOverview();
   drawTrend(ms);
 }
@@ -1623,7 +1644,7 @@ function openMatch(file) {
         <td>${fmt(p.adr, 0)}</td><td>${pct(p.k ? p.hs / p.k : NaN)}</td><td>${fmt(p.rating)}</td><td>${rankCell(p.cs)}</td></tr>`).join("")}</tbody></table></div>`;
     body = `<div class="card"><h2>Runden <span class="sub">Zahl = deine Kills · ♥ überlebt · ✝ gestorben · OK/OT = Opening-Kill/-Tod${m.replay ? " · Klick auf eine Runde startet das Replay" : ""}</span>
         ${m.replay ? `<button class="btn" id="rpOpen">▶ 2D-Replay</button>` : ""}${m.highlights && m.highlights.length ? clipBtn(m, "reel") : ""}</h2><div class="strip">${strip}</div>${legend}</div>
-      ${m.highlights && m.highlights.length ? `<div class="card"><h2>Highlights in diesem Match</h2>${m.highlights.map(h => hlRow(m, h, false)).join("")}</div>` : ""}
+      ${m.highlights && m.highlights.length ? `<div class="card"><h2>Highlights in diesem Match</h2>${m.highlights.map(h => hlRow(m, h, false, clipBtn(m, "h" + h.r))).join("")}</div>` : ""}
       <div class="card split">${sbTable("Dein Team", m.scoreboard.filter(p => p.mate))}${sbTable("Gegner", m.scoreboard.filter(p => !p.mate))}</div>`;
   }
   box.innerHTML = `<div class="modal">${head}${mine}${coachCard(m)}${body}</div>`;
@@ -1643,8 +1664,11 @@ function openMatch(file) {
 // ---- Clips: echte Spielszenen, von CS2 abgespielt und mit OBS aufgenommen (nur in der Live-Ansicht aufnehmbar)
 const clipBusy = {};   // "Datei|Art" -> "queued" | "running"
 const clipKey = (file, kind) => `${file}|${kind}`;
-const clipSrc = (m, kind) => (m.clips || {})[kind === "reel" ? "reel" : "r" + kind];
-const clipName = kind => kind === "reel" ? "Alle Highlights" : `Runde ${kind + 1}`;
+// Clip-Arten: Zahl = ganze Runde (0-basiert), "h<Runde>" = nur das Highlight der Runde (wie im 2D-Replay), "reel"
+const clipSrc = (m, kind) => (m.clips || {})[kind === "reel" ? "reel" : typeof kind === "string" ? kind : "r" + kind];
+const clipName = kind => kind === "reel" ? "Alle Highlights" : typeof kind === "string" ? `Highlight Runde ${+kind.slice(1) + 1}`
+  : `ganze Runde ${kind + 1}`;
+const clipKindOf = s => s === "reel" || /^h\d+$/.test(s) ? s : +s;   // aus data-Attributen
 
 function clipBtn(m, kind) {
   const src = clipSrc(m, kind), st = clipBusy[clipKey(m.file, kind)];
@@ -1655,13 +1679,16 @@ function clipBtn(m, kind) {
   if (kind === "reel")
     return `<button class="btn ghost" data-clip="reel" ${busy ? "disabled" : ""} title="${esc(title)}" style="margin-left:6px">🎬 ${
       busy ? (st === "running" ? "Nimmt auf …" : "Wartet …") : src ? "Alle Highlights" : "Alle Highlights aufnehmen"}</button>`;
+  if (typeof kind === "string")   // Highlight einer Runde (Zeile in „Highlights in diesem Match“)
+    return `<button class="mini" data-clip="${kind}" ${busy ? "disabled" : ""} title="${esc(title)}">🎬 ${
+      busy ? (st === "running" ? "Nimmt auf …" : "Wartet …") : src ? "Clip" : "Aufnehmen"}</button>`;
   return `<button class="rclip ${src ? "has" : ""} ${busy ? "busy" : ""}" data-clip="${kind}" title="${esc(title)}">🎬</button>`;
 }
 
 function bindClips(m) {
   document.querySelectorAll("#overlay [data-clip]").forEach(b => b.onclick = e => {
     e.stopPropagation();
-    const kind = b.dataset.clip === "reel" ? "reel" : +b.dataset.clip;
+    const kind = clipKindOf(b.dataset.clip);
     const st = clipBusy[clipKey(m.file, kind)];
     if (st === "queued" || st === "running") return;
     if (clipSrc(m, kind)) openClip(m, kind);
@@ -1677,10 +1704,11 @@ function clipRequest(m, kind) {
 }
 
 function refreshClipButtons() {
+  if (LIVE && $("#clipsTodo")) renderClipTodo(clipsMs);   // Knöpfe „Aufnehmen“ im Reiter Clips
   const m = openFile && DATA.matches.find(x => x.file === openFile);
   if (!m) return;
   document.querySelectorAll("#overlay [data-clip]").forEach(b => {
-    const kind = b.dataset.clip === "reel" ? "reel" : +b.dataset.clip;
+    const kind = clipKindOf(b.dataset.clip);
     const t = document.createElement("template");
     t.innerHTML = clipBtn(m, kind);
     if (t.content.firstChild) b.replaceWith(t.content.firstChild);
@@ -1713,6 +1741,103 @@ function openClip(m, kind) {
   clipKeys = e => { if (e.key === "Escape") { e.stopPropagation(); closeClip(); } };
   document.addEventListener("keydown", clipKeys, true);
 }
+// ---- Reiter „Clips“: alle aufgenommenen Clips als Kacheln, darunter (live) die besten Highlights ohne Clip
+const hlClass = h => /\bACE\b/.test(h.title) ? "ace" : /\b4K\b/.test(h.title) ? "k4" : h.title.includes("Clutch") ? "clutch"
+  : /\b3K\b/.test(h.title) ? "k3" : "";
+let clipsMs = [], clipsKind = "all", clipsSort = "new";
+const CLIP_TODO_N = 12;   // so viele Highlights ohne Clip zum Aufnehmen anbieten
+
+function clipList(ms) {
+  const out = [];
+  ms.forEach(m => Object.keys(m.clips || {}).forEach(k => {
+    const kind = k === "reel" ? "reel" : k[0] === "h" ? k : +k.slice(1);
+    const rr = kind === "reel" ? null : +String(kind).replace("h", "");   // Runde (0-basiert)
+    const hs = m.highlights || [];
+    const h = rr == null ? null : hs.filter(x => x.r === rr).sort((a, b) => b.score - a.score)[0];
+    out.push({ m, kind, rr, h, type: kind === "reel" ? "reel" : typeof kind === "string" ? "hl" : "round",
+      score: kind === "reel" ? Math.max(0, ...hs.map(x => x.score)) : h ? h.score : 0 });
+  }));
+  return out;
+}
+
+function clipTile(c) {
+  const { m, kind, rr, h, type } = c, r = rr == null ? null : (m.rounds_detail || [])[rr];
+  const title = type === "reel" ? `Alle Highlights (${(m.highlights || []).length})`
+    : type === "hl" ? `${h ? h.title : "Highlight"} · Runde ${rr + 1}` : `Runde ${rr + 1} komplett${h ? " · " + h.title : ""}`;
+  const badge = type === "reel" ? "BEST OF" : type === "round" ? "RUNDE" : h ? h.title.split(" + ")[0].toUpperCase() : "HIGHLIGHT";
+  const meta = [mapName(m.map), showDate(m), `${m.rounds_won}:${m.rounds_lost}`,
+    r ? `${r.k} Kill${r.k === 1 ? "" : "s"}${r.w ? " · gewonnen" : " · verloren"}` : ""].filter(Boolean).join(" · ");
+  return `<div class="clipc ${type === "reel" ? "reel" : type === "hl" && h ? hlClass(h) : ""}" style="--mc:${mapColor(m.map)}" data-file="${esc(m.file)}" data-kind="${kind}"
+      title="${esc(title)} – Klick zum Abspielen">
+    <div class="cv"><video muted preload="metadata" playsinline src="${esc(clipSrc(m, kind))}#t=1"></video>
+      <span class="kind">${esc(badge)}</span><span class="dur"></span></div>
+    <div class="cb"><div class="ct">${esc(title)}</div><div class="cm">${esc(meta)}</div>
+      ${h && h.tags.length ? `<div class="cm">${h.tags.map(t => `<span class="tag">${esc(t)}</span>`).join(" ")}</div>` : ""}</div></div>`;
+}
+
+function clipTodoBtn(m, kind) {
+  const st = clipBusy[clipKey(m.file, kind)];
+  const busy = st === "queued" || st === "running";
+  return `<button class="mini" data-clipreq="${kind}" data-file="${esc(m.file)}" ${busy ? "disabled" : ""} title="Nur das Highlight aufnehmen, wie im 2D-Replay">🎬 ${
+    busy ? (st === "running" ? "Nimmt auf …" : "Wartet …") : "Aufnehmen"}</button>`;
+}
+
+function renderClips(ms) {
+  clipsMs = ms;
+  const box = $("#clipsCard");
+  if (!box) return;
+  let list = clipList(ms).filter(c => clipsKind === "all" || c.type === clipsKind);
+  const pos = c => c.rr == null ? -1 : c.rr + (c.type === "hl" ? 0 : 0.5);   // im Match: Zusammenschnitt, dann nach Runde
+  list.sort(clipsSort === "best" ? (a, b) => b.score - a.score || (a.m.date < b.m.date ? 1 : -1)
+    : (a, b) => (a.m.date < b.m.date ? 1 : a.m.date > b.m.date ? -1 : 0) || pos(a) - pos(b));
+  const all = clipList(ms).length;
+  box.innerHTML = `<h2>Clips <span class="sub">${all ? `${all} Clip${all === 1 ? "" : "s"} in den gewählten Matches · Maus drüber = Vorschau, Klick = abspielen` : ""}</span>
+      <span class="cliptools"><select id="clipKind"><option value="all">Alle</option><option value="hl">Highlights</option><option value="round">Ganze Runden</option><option value="reel">Zusammenschnitte</option></select>
+      <select id="clipSort"><option value="new">Neueste zuerst</option><option value="best">Beste Highlights zuerst</option></select></span></h2>
+    ${list.length ? `<div class="clipgrid">${list.map(clipTile).join("")}</div>`
+      : `<div class="sub">${all ? "Keine Clips dieser Art." : LIVE
+        ? "Noch keine Clips. Unten kannst du deine besten Highlights aufnehmen, oder im Match-Fenster über 🎬 an einer Runde."
+        : "Noch keine Clips. Aufgenommen werden sie in der Live-Ansicht (live.bat) über 🎬 im Match-Fenster oder in diesem Reiter."}</div>`}`;
+  $("#clipKind").value = clipsKind;
+  $("#clipSort").value = clipsSort;
+  $("#clipKind").onchange = e => { clipsKind = e.target.value; renderClips(clipsMs); };
+  $("#clipSort").onchange = e => { clipsSort = e.target.value; renderClips(clipsMs); };
+  box.querySelectorAll(".clipc").forEach(el => {
+    const m = DATA.matches.find(x => x.file === el.dataset.file), kind = clipKindOf(el.dataset.kind);
+    const v = el.querySelector("video"), dur = el.querySelector(".dur");
+    v.onloadedmetadata = () => { if (isFinite(v.duration)) dur.textContent = `${Math.floor(v.duration / 60)}:${String(Math.round(v.duration % 60)).padStart(2, "0")}`; };
+    el.onmouseenter = () => { v.play().catch(() => {}); };
+    el.onmouseleave = () => { v.pause(); v.currentTime = 1; };
+    el.onclick = () => openClip(m, kind);
+  });
+  decorateTitles(box.parentElement);
+  renderClipTodo(ms);
+}
+
+function renderClipTodo(ms) {
+  const box = $("#clipsTodo");
+  if (!box || !LIVE) return;
+  const todo = [];
+  ms.forEach(m => {
+    if (!m.playdemo || !m.replay) return;
+    const best = {};
+    (m.highlights || []).forEach(h => { if (!best[h.r] || h.score > best[h.r].score) best[h.r] = h; });
+    Object.values(best).forEach(h => { if (!clipSrc(m, "h" + h.r)) todo.push([m, h]); });
+  });
+  todo.sort((a, b) => b[1].score - a[1].score || (a[0].date < b[0].date ? 1 : -1));
+  box.innerHTML = `<h2>Highlights ohne Clip <span class="sub">${todo.length > CLIP_TODO_N ? `die besten ${CLIP_TODO_N} von ${todo.length} · ` : ""}nur Demos,
+      die noch da sind · CS2 kommt während der Aufnahme in den Vordergrund</span></h2>
+    ${todo.length ? todo.slice(0, CLIP_TODO_N).map(([m, h]) => hlRow(m, h, true, clipTodoBtn(m, "h" + h.r))).join("")
+      : `<div class="sub">Zu allen Highlights mit vorhandener Demo gibt es schon einen Clip.</div>`}`;
+  bindHighlightButtons(box);
+  box.querySelectorAll("[data-clipreq]").forEach(b => b.onclick = e => {
+    e.stopPropagation();
+    const m = DATA.matches.find(x => x.file === b.dataset.file);
+    if (m) clipRequest(m, clipKindOf(b.dataset.clipreq));
+  });
+  decorateTitles(box.parentElement);
+}
+
 let clipKeys = null;
 function closeClip() {
   const b = $("#clipBox");
@@ -3213,7 +3338,7 @@ const HL_KIND = {
   special: h => h.tags.some(t => !t.startsWith("in ")),
 };
 
-function hlRow(m, h, showMatch) {
+function hlRow(m, h, showMatch, extra = "") {
   // Farbe nach Art (Ace vor 4K vor Clutch vor 3K), gefüllt ab 70 Punkten
   const kind = /\bACE\b/.test(h.title) ? "ace" : /\b4K\b/.test(h.title) ? "k4" : h.title.includes("Clutch") ? "clutch"
     : /\b3K\b/.test(h.title) ? "k3" : "";
@@ -3225,6 +3350,7 @@ function hlRow(m, h, showMatch) {
     m.replay ? `<button class="mini" data-act="replay" data-file="${esc(m.file)}" data-r="${h.r}" data-t="${h.t0 || ""}">▶ 2D-Replay</button>` : "",
     m.playdemo ? `<button class="mini" data-act="copy" data-cmd="${esc(m.playdemo)}" title="${esc(m.playdemo)}">1. Demo laden</button>` : "",
     m.playdemo && h.t0 ? `<button class="mini" data-act="copy" data-cmd="demo_gototick ${h.t0}" title="demo_gototick ${h.t0}">2. Zur Stelle</button>` : "",
+    extra,
   ].join("");
   return `<div class="hl ${kind}"><div class="pts ${cls}">${h.score}</div>
     <div><div class="ttl">${esc(h.title)} ${tags}</div><div class="meta">${meta}</div></div>

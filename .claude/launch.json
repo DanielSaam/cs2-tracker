@@ -22,6 +22,13 @@
       "autoPort": false
     },
     {
+      "name": "live-voll",
+      "runtimeExecutable": ".venv/Scripts/python.exe",
+      "runtimeArgs": ["-c", "import sys; sys.argv = ['cs2tracker.py', '--serve', '--no-open']; import cs2tracker as t; lc = t.load_config; t.load_config = lambda: dict(lc(), live_port=8742, coach_auto=False); t.main()"],
+      "port": 8742,
+      "autoPort": false
+    },
+    {
       "name": "live",
       "runtimeExecutable": ".venv/Scripts/python.exe",
       "runtimeArgs": ["cs2tracker.py", "--only-dashboard", "--serve", "--no-open"],

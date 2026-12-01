@@ -93,6 +93,14 @@ Der Tracker soll auch unter Linux laufen: keine Windows-only-APIs ohne `sys.plat
     mit `engine_no_focus_sleep 0` und „immer im Vordergrund“. → `cs2_window()` holt CS2 nach vorne (Alt-Tastendruck
     + `SetForegroundWindow`, sonst lässt Windows das nicht zu), `clip_sleep()` hält es während der Aufnahme vorne,
     `ClipSession` gibt den Fokus am Ende zurück. Während einer Aufnahme kann man den PC also nicht nebenbei nutzen.
+    Ohne Fokus verarbeitet CS2 auch keine Konsolenbefehle (Echo bleibt aus). Beenden: `ClipSession.close()` schließt
+    **zuerst OBS** (mit eingehängter Spielaufnahme brauchte `quit` bis zu 2 min oder hing, ohne 3–5 s), dann `quit`
+    mit CS2 im Vordergrund bis `CS2_QUIT_S`, sonst hart beenden und warten, bis der Prozess weg ist (sonst hält der
+    Live-Server das Tools-CS2 für ein Spiel und fragt danach bei Steam), zuletzt Fokus zurück. **Steam startet CS2 nicht, solange ein Prozess lebt, der sich
+    per steam_api als App 730 angemeldet hat** (auch nach `SteamAPI_Shutdown`, geprüft 01.12.2026). Deshalb holt der
+    Live-Server auch beim Start nur per Unterprozess (`startup_download()`), eine Aufnahme wartet auf einen laufenden
+    Abruf (`Live.dl_lock`), und während einer Aufnahme (`clip_active`) gibt es keinen Abruf und das Schließen des
+    Tools-CS2 zählt nicht als „CS2 geschlossen“. Startet CS2 nicht, meldet `cs2_netcon()` das nach `CS2_LAUNCH_S`.
     `obs_fit()` passt die Fläche an die Fenstergröße an (Tools-Modus 1280x720, eigene Einstellungen in
     `cfg/cs2_video_tools.txt`), `capture_cursor` aus. OBS über obs-websocket 5
     (`WebSocket`/`Obs`, ohne Paket, Anmeldung SHA-256): `obs_websocket_settings()` schaltet den Server in der
@@ -111,14 +119,23 @@ Der Tracker soll auch unter Linux laufen: keine Windows-only-APIs ohne `sys.plat
     Aufnahme (`clip_record()`):
     playdemo, auf `DEMO_READY` warten, pro Abschnitt `demo_gototick` (`CLIP_SETTLE_S` früher), `demo_resume`,
     `clip_camera()`, Rest von `CLIP_SETTLE_S` abwarten, `Start`/`ResumeRecord`, warten, `PauseRecord` (nicht nach dem
-    letzten), am Ende `StopRecord`; bei Abbruch erst fortsetzen, dann stoppen und verwerfen → `clips/<Replay-ID>_rNN.mp4` (Runde,
-    1-basiert in der Datei, Schlüssel `r<0-basiert>` in `m.clips`) bzw. `_reel.mp4` (alle Highlights `t0`…`t1`).
+    letzten), am Ende `StopRecord`; bei Abbruch erst fortsetzen, dann stoppen und verwerfen. Drei Clip-Arten (`kind`,
+    `clip_kind_ok()`, `clip_path()`, `clip_label()`): Zahl = ganze Runde (`_rNN.mp4`), `"h<Runde>"` = nur das Highlight
+    der Runde, `t0`…`t1` wie im 2D-Replay (`_hNN.mp4`), `"reel"` = alle Highlights hintereinander (`_reel.mp4`). In der
+    Datei ist die Runde 1-basiert, in `m.clips` (`r4`, `h4`, `reel`) 0-basiert wie im Dashboard.
     Live: `/api/clip` {file, kind}, Thread `clip_run()`, Event `clip` (queued/running/done/error), `/clips/*.mp4` mit
-    Range. Dashboard: `clipBtn()` (🎬 an jeder Runde, „Alle Highlights“ im Runden-Kopf), `openClip()`.
+    Range. Dashboard: `clipBtn()` (🎬 an jeder Runde = ganze Runde, 🎬 in „Highlights in diesem Match“ = Highlight,
+    „Alle Highlights“ im Runden-Kopf), `clipKindOf()` liest die Art aus data-Attributen, `openClip()`. Reiter „Clips“
+    (`renderClips()`, folgt den Filtern): alle Clips als Kacheln (`clipTile()`, Vorschau = Video ab 1 s, beim
+    Darüberfahren stumm abspielen, Abzeichen nach Art des Highlights), Filter Highlights/Ganze Runden/Zusammenschnitte,
+    Sortierung neueste/beste; live darunter `renderClipTodo()` = beste `CLIP_TODO_N` Highlights ohne Highlight-Clip
+    mit „Aufnehmen“ (nimmt nur das Highlight auf). Echt geprüft: Mirage-4K 17,97 s = t1 − t0, CS2/OBS nach 4 s zu.
     Geprüft mit echtem OBS 33.0.3 und CS2 im Tools-Modus (01.12.2026, Cobblestone): alle 3 Highlights (24,3 s =
     Summe t0…t1), jeder Anfang aus eigener Sicht (Waffe passt zu den Highlight-Daten), OBS selbst gestartet und
     wieder beendet. Attrappen in `run_tests.py` bilden OBS- und CS2-Eigenheiten oben nach (Kamera-Wahl nach dem Sprung,
-    HTML-maskierte Namen). Ungeprüft: Linux, echter Ablauf über die Live-Ansicht, Runden-Clips mit neuer Kamera.
+    HTML-maskierte Namen). Echter Ablauf über die Live-Ansicht mit Steam-Abruf beim Start (Startkonfiguration
+    `live-voll` in `.claude/launch.json`): Runden-Clips Cobblestone 5, Mirage 12, Cache 16 aus eigener Sicht, CS2 und
+    OBS danach geschlossen, kein Abruf ausgelöst. Ungeprüft: Linux.
     Hintergrund-Threads des Live-Servers prüfen nach dem Warten `stop` (sonst durchsucht ein beendeter Test-Server
     noch einmal den Demo-Ordner und wertet Demos anderer Tests aus).
     Testbefehle wie `help` nicht über die VConsole schicken (CS2 hing einmal danach, Ursache unklar).

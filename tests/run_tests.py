@@ -1190,6 +1190,8 @@ def match_checks(name: str, m: dict, demo: dict, path: Path | None = None) -> No
 
 def dashboard_checks(html: str) -> None:
     check("/*__DATA__*/null" not in html and "/*__CONST__*/null" not in html, "Dashboard: Platzhalter nicht ersetzt")
+    check('["clips", "Clips"]' in html and 'id="clipsCard"' in html and "renderClips(ms);" in html,
+          "Dashboard: Reiter Clips fehlt oder wird nicht gerendert")
     # Konstanten kommen aus Python (eine Quelle für Gesamtbild und „Woran du arbeiten kannst“)
     start = html.index("const CONST = ") + len("const CONST = ")
     const = json.JSONDecoder().raw_decode(html.replace("<\\/", "</"), start)[0]
@@ -1563,8 +1565,8 @@ def clip_tests(work: Path) -> None:
                             return d
                 return None
             H = {t.LIVE_HEADER: "1", "Content-Type": "application/json"}
-            check(req("POST", "/api/clip", H, json.dumps({"file": m["file"], "kind": "x"}).encode())[0] == 400
-                  and req("POST", "/api/clip", H, json.dumps({"file": m["file"], "kind": True}).encode())[0] == 400,
+            check(all(req("POST", "/api/clip", H, json.dumps({"file": m["file"], "kind": k}).encode())[0] == 400
+                      for k in ("x", True, "h", "hx", "h123", "r1", -1, 100)),
                   "Clips: ungültige Art angenommen")
             req("POST", "/api/clip", H, json.dumps({"file": m["file"], "kind": 2}).encode())
             d = until("done", 2)
@@ -1638,6 +1640,20 @@ def clip_tests(work: Path) -> None:
                     check(False, f"Clips: Dauer {want} s eines Highlights nicht gewartet ({waits})")
             check(vcon.cmds.count("spec_next") == 2 * len(hs), f"Clips: Kamera pro Highlight {len(hs)} {vcon.cmds}")
 
+            # Highlight einer Runde: nur t0…t1 (wie im 2D-Replay), nicht die ganze Runde, eigene Datei _hNN
+            hb = max(hs, key=lambda h: h["score"])
+            vcon.cmds.clear(); waits.clear(); obs.calls.clear()
+            req("POST", "/api/clip", H, json.dumps({"file": m["file"], "kind": f"h{hb['r']}"}).encode())
+            d = until("done", f"h{hb['r']}")
+            gotos = [int(c.split()[1]) for c in vcon.cmds if c.startswith("demo_gototick")]
+            hf = t.CLIP_DIR / f"{rid}_h{hb['r'] + 1:02d}.mp4"
+            check(d and d["state"] == "done" and hf.is_file(), f"Clips: Highlight-Clip {d}")
+            check(gotos == [hb["t0"] - lead] and round((hb["t1"] - hb["t0"]) / t.TICKRATE, 6) in [round(w, 6) for w in waits]
+                  and [c[0] for c in obs.calls if c[0].endswith("Record")] == ["StartRecord", "StopRecord"],
+                  f"Clips: Highlight-Clip nicht genau t0…t1 ({gotos}, {waits})")
+            dm = next(x for x in json.loads(req("GET", "/api/data")[1])["matches"] if x["file"] == m["file"])
+            check(dm["clips"].get(f"h{hb['r']}") == f"clips/{hf.name}", f"Clips: Highlight-Clip in den Daten {dm['clips']}")
+
             # Kamera findet dich nicht (Name fehlt in der Demo): Fehler statt Clip aus fremder Sicht
             vcon.players.remove(m["player_name"])
             req("POST", "/api/clip", H, json.dumps({"file": m["file"], "kind": 0}).encode())
@@ -1645,6 +1661,40 @@ def clip_tests(work: Path) -> None:
             check(d and d["state"] == "error" and "Kamera" in d["msg"] and not (t.CLIP_DIR / f"{rid}_r01.mp4").exists(),
                   f"Clips: fehlender Spieler {d}")
             vcon.players.insert(2, m["player_name"])
+
+            # Steam-Abruf und Clip: ein laufender Abruf meldet sich bei Steam als CS2 an, dann startet Steam CS2 nicht
+            # -> Clip wartet, bis er fertig ist; während der Aufnahme kein Abruf, Tools-CS2 zählt nicht als Spielen
+            downloads = []
+            live.download = lambda: downloads.append(time.time())
+            live.cs2_running = lambda: False
+            end = time.time() + 10    # vorige Sitzung zu Ende (Aufträge in einer offenen Sitzung warten nicht)
+            while live.clip_active and time.time() < end:
+                time.sleep(0.05)
+            live.dl_lock.acquire()
+            try:
+                events.clear()
+                req("POST", "/api/clip", H, json.dumps({"file": m["file"], "kind": 1}).encode())
+                time.sleep(1.0)
+                while True:              # Ereignisse bis jetzt einsammeln
+                    try:
+                        ev, dd = q.get_nowait()
+                    except Exception:
+                        break
+                    if ev == "clip":
+                        events.append((dd["kind"], dd["state"], ""))
+                check([e[1] for e in events if e[0] == 1] == ["queued"] and "Steam" in live.snapshot()["clip"],
+                      f"Clips: Aufnahme wartet nicht auf den Steam-Abruf ({events}, {live.snapshot()['clip']!r})")
+            finally:
+                live.dl_lock.release()
+            d = until("done", 1)
+            check(d and d["state"] == "done", f"Clips: Aufnahme nach dem Steam-Abruf {d}")
+            live.clip_active, live.cs2, live.dl_at = True, True, []
+            live.tick(con, "check")
+            check(not downloads and live.cs2 is True and not live.dl_at and "Gerade läuft eine Clip-Aufnahme" in buf.getvalue(),
+                  f"Clips: Steam-Abruf oder „CS2 geschlossen“ während der Aufnahme ({downloads}, {live.dl_at})")
+            live.clip_active = False
+            live.tick(con, "check")
+            check(len(downloads) == 1, "Clips: Steam-Abruf nach der Aufnahme fehlt")
 
             # Fehler: Runde gibt es nicht, gepackte Demo kann CS2 nicht abspielen
             req("POST", "/api/clip", H, json.dumps({"file": m["file"], "kind": 99}).encode())
@@ -1654,10 +1704,21 @@ def clip_tests(work: Path) -> None:
                 req("POST", "/api/clip", H, json.dumps({"file": gz, "kind": 0}).encode())
                 d = until("error", 0)
                 check(d and d["state"] == "error" and "gepackt" in d["msg"], f"Clips: gepackte Demo {d}")
+        # Live-Server holt Matches beim Start nur im Unterprozess (Steam-Sitzung als CS2 blockiert sonst den Start)
+        calls = []
+        old_dl = (t.download_subprocess, t.download_new_matches)
+        t.download_subprocess = lambda: calls.append("unterprozess")
+        t.download_new_matches = lambda cfg: calls.append("im prozess")
+        try:
+            t.startup_download({}, True)
+            t.startup_download({}, False)
+        finally:
+            t.download_subprocess, t.download_new_matches = old_dl
+        check(calls == ["unterprozess", "im prozess"], f"Clips: Start-Abruf {calls}")
         # Statisches Dashboard kennt die Clips auch (relativ zu dashboard.html)
         payload = t.dashboard_payload(con, ME)
         pm = next(x for x in payload["matches"] if x["file"] == m["file"])
-        check(set((pm.get("clips") or {})) == {"r2", "reel"}, f"Clips: Dashboard-Daten {pm.get('clips')}")
+        check(set((pm.get("clips") or {})) == {"r1", "r2", "reel", f"h{hb['r']}"}, f"Clips: Dashboard-Daten {pm.get('clips')}")
     finally:
         if srv:
             live.stop.set()
