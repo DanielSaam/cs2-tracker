@@ -262,6 +262,9 @@ Eigenheiten echter Demos:
   nachgerechnet (Teams über `team_num`): gleich. Eigener Schaden ändert sich um −10 bis +9 pro Match, weniger dann,
   wenn Mitspieler vorher getroffen haben (deren Treffer zählen 1 mehr, der Kill-Treffer nur noch das echte Rest-Leben).
   `hitgroup` kommt als Text (`head`, `chest`, `stomach`, `generic`, …).
+- Highlights (`find_highlights()`, `SPECIAL_KILLS`): Ab Datenversion 25 zählt jeder Headshot mit Deagle/R8 als
+  Spezial-Kill (20 Punkte, mehrere in einer Runde → Titel „2× Deagle-Headshot“). Echte Demos: 11 Deagle-Headshots
+  in 11 Matches, alle in den Highlights (vorher keiner, eine Runde mit nur Kopfschüssen war nie ein Highlight).
 - Für spätere Features sind auch die Tick-Props `balance`, `armor_value` und `is_alive` vorhanden.
   Die Tick-Prop `velocity_X` ist unbrauchbar (riesige Werte, oft leer).
 - CS Rating: Event `rank_update` am Matchende, ein Eintrag pro Spieler (`rank_old`, `rank_new`, `rank_change`,

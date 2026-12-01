@@ -1107,7 +1107,7 @@ const TROPHIES = [
   { g: "match", k: "entry5", t: "Türöffner", d: "5 Opening-Kills in einem Match", ic: "duels", f: m => (m.entry_kills || 0) >= 5 },
   { g: "match", k: "fa3", t: "Flash-Meister", d: "3 Flash-Assists in einem Match", ic: "flash", f: m => (m.flash_assists || 0) >= 3 },
   { g: "match", k: "rout", t: "Abfuhr", d: "Sieg mit 10 Runden Vorsprung", ic: "trophy", f: m => m.result === "W" && m.rounds_won - m.rounds_lost >= 10 },
-  ...[["Messer-Kill", "knife"], ["Zeus-Kill", "bolt"], ["Noscope", "aim"], ["Wallbang", "burst"], ["Durch Smoke", "smoke"],
+  ...[["Messer-Kill", "knife"], ["Zeus-Kill", "bolt"], ["Noscope", "aim"], ["Wallbang", "burst"], ["Deagle-Headshot", "head"], ["Durch Smoke", "smoke"],
     ["Geblendet", "flash"], ["Im Sprung", "jump"]].map(([tag, ic]) =>
     ({ g: "special", k: "tag_" + tag, t: tag, d: tag === "Geblendet" ? "Kill, während du geblendet bist" : `${tag} geschafft`, ic, f: m => hasTag(m, tag) })),
   ...[3, 5, 8].map(n => ({ g: "series", k: "streak" + n, t: `${n} Siege am Stück`, d: `${n} Matches in Folge gewonnen`, ic: "bolt", streak: n })),

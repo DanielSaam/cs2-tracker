@@ -919,7 +919,7 @@ def ensure_levels(map_name: str) -> None:
 LEVELS = {"de_nuke": -495, "de_vertigo": 11700, "de_train": -50}
 WALK_CELL = 24            # Rastergröße (Units) für den Map-Grundriss
 WALK_EVERY = 64           # jede wievielte Tick-Position (1 s) für den Grundriss gesammelt wird
-DATA_VERSION = 24 # erhöhen, wenn neue Stats dazukommen -> alte Einträge werden neu ausgewertet
+DATA_VERSION = 25# erhöhen, wenn neue Stats dazukommen -> alte Einträge werden neu ausgewertet
 MOVING_SPEED = 100        # ab dieser Geschwindigkeit (Units/s) gilt ein Schuss als "in Bewegung"
 FIRST_SHOT_GAP = 32       # Ticks Pause (0,5 s), nach denen ein Schuss als "erster Schuss" zählt
 HIT_WINDOW = 2            # Ticks zwischen Schuss und Treffer-Event
@@ -1220,6 +1220,9 @@ SPECIAL_KILLS = [  # (Prüfung, Bezeichnung, Punkte)
     (lambda d, w: bool(d.get("noscope")) and w in ("awp", "ssg08", "scar20", "g3sg1"), "Noscope", 25),
     (lambda d, w: "knife" in w or "bayonet" in w, "Messer-Kill", 30),
     (lambda d, w: w == "taser", "Zeus-Kill", 25),
+    # Einzelschuss-Pistolen: ein Headshot ist hier fast immer ein One-Tap (echte Demos: ~1 pro Match)
+    (lambda d, w: bool(d.get("headshot")) and w == "deagle", "Deagle-Headshot", 20),
+    (lambda d, w: bool(d.get("headshot")) and w == "revolver", "R8-Headshot", 20),
     (lambda d, w: (num(d.get("penetrated")) or 0) > 0, "Wallbang", 15),
     (lambda d, w: bool(d.get("thrusmoke")), "Durch Smoke", 15),
     (lambda d, w: bool(d.get("attackerblind")), "Geblendet", 15),
@@ -1262,7 +1265,8 @@ def find_highlights(deaths, me, n_rounds, won, clutch_round, team_of) -> list[di
         if not score:
             continue
         if not parts:
-            parts.append(tags[0] if tags else "Highlight")
+            n_same = tags.count(tags[0]) if tags else 0
+            parts.append((f"{n_same}× " if n_same > 1 else "") + tags[0] if tags else "Highlight")
         ticks = [int(d["tick"]) for d in kills] or [None]
         out.append({
             "r": r, "score": score, "title": " + ".join(parts),

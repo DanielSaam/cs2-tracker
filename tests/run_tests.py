@@ -44,6 +44,13 @@ def unit_tests() -> None:
     check(t.sid("76561198000000001.0") == "76561198000000001" and t.sid(76561198000000001) == "76561198000000001",
           "sid() vereinheitlicht SteamIDs nicht")
     check(t.sid(float("nan")) == "", "sid(NaN) sollte leer sein")
+    # Deagle-Headshots: jeder zählt, Körpertreffer und andere Pistolen nicht
+    dk = lambda r, tick, w, hs: {"_r": r, "_att": "me", "_vic": "e", "tick": tick, "weapon": w, "headshot": hs}
+    hl = t.find_highlights([dk(0, 100, "deagle", True), dk(0, 300, "deagle", True), dk(1, 500, "deagle", False),
+                            dk(2, 700, "usp_silencer", True), dk(3, 900, "revolver", True)],
+                           "me", 4, [False] * 4, [None] * 4, lambda p, r: "T" if p == "me" else "CT")
+    got = {h["r"]: (h["title"], h["score"]) for h in hl}
+    check(got == {0: ("2× Deagle-Headshot", 40), 3: ("R8-Headshot", 20)}, f"find_highlights(): Deagle-Headshots {got}")
     line = [(i * 10.0, 0.0) for i in range(10)] + [(90.0, i * 10.0) for i in range(1, 6)]
     check(t.simplify_path(line, 4) == [0, 9, 14] and t.simplify_path([(0, 0), (0, 0)], 4) == [0, 1],
           f"simplify_path(): {t.simplify_path(line, 4)}")
