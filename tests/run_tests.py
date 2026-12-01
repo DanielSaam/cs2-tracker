@@ -958,6 +958,14 @@ def gsi_tests(work: Path) -> None:
     m = s["map"]
     check(m["name"] == "de_mirage" and m["ct"] == 2 and m["t"] == 1 and m["t_loss"] == 2
           and m["wins"] == ["ct_win_elimination", "t_win_bomb", "ct_win_defuse"], f"GSI: Map {m}")
+    # Ungenutzte Granaten: erstes Rundenende-Paket lebend (Runde 1: Flash ×2), Runde 2 tot/zugeschaut -> nicht gezählt
+    check(snaps[3]["nades"]["now"] == {"flashbang": 2} and snaps[2]["nades"]["now"] is None
+          and s["nades"] == {"rounds": 1, "left": 2, "with": 1, "now": None}, f"GSI: Granaten {snaps[3]['nades']} {s['nades']}")
+    g2 = t.GameState()
+    for pk in (gsi_packet(None, "live", "live", 0), gsi_packet(None, "live", "over", 0, health=0),
+               gsi_packet(None, "live", "over", 0)):    # tot im Rundenende; späteres Paket zählt nicht mehr
+        n2 = g2.update(pk)[0]["nades"]
+    check(n2["rounds"] == 0 and n2["now"] is None, f"GSI: Granaten tot gezählt {n2}")
     # Rating-Schätzung: K/D aus match_stats, Mehrfach-Kill aus Runde 1 (2 Kills), Rest einzeln; 3 Runden beendet
     want = round(t.hltv_rating(7, 3, 3, t.Counter({2: 1, 1: 5})), 2)
     check(s["rating"] == want and s["rating_n"] == 3 and not s["rating_full"], f"GSI: Rating {s['rating']} statt {want}")

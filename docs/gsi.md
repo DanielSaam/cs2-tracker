@@ -85,6 +85,17 @@ Spieler bekommt man nur die eigenen Daten, nichts über Gegner (`allplayers*` nu
   Stand seit Zielbeginn.
 - Karte als 3 × 2-Raster (`.ig-st`): K/A/D, Rating ≈, K/D, ADR, HS %, MVPs.
 
+## Ungenutzte Granaten
+
+- `GameState.update()`: im ersten eigenen Paket des Rundenendes (`over`) `rounds[n]["nade"]` = `gsi_nades()` (Granaten
+  im Inventar, `ammo_reserve`, Flash bis 2), tot = `None` (dann zählt auch ein späteres Paket nicht). Zuschauen
+  (fremder Spieler) setzt nichts.
+- Snapshot `nades`: `rounds` (überlebte, mitgezählte Runden), `left` (Summe), `with` (Runden mit Rest), `now`
+  (Inventar im laufenden Rundenende). Anzeige: in „Du“ im Rundenende „3 Granaten nicht geworfen: Flash ×2, Smoke“, in
+  „Dieses Match“ die Summe.
+- Geprüft 01.12.2026 mit `gsi_sim.py` (zwei Siege lebend mit Flash ×2 + Smoke = 6, Niederlage tot zählt nicht).
+  **Ungeprüft im echten Spiel.** Die gleiche Kennzahl aus den Demos ist ein eigenes Thema (Idee in `CLAUDE.md`).
+
 ## Todesorte (Karte „Hier stirbst du als …“)
 
 - `death_spots()` in `gsi_tips()`: eigene Tode (`positions.d`) aus den letzten `GSI_DEATHS_MATCHES` (20) Matches auf

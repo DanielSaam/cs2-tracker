@@ -665,6 +665,7 @@
   .ig-dead{color:var(--bad);font:600 13px var(--hud);letter-spacing:.8px;text-transform:uppercase;margin-bottom:6px}
   .ig-rd{margin-top:12px;padding-top:10px;border-top:1px solid var(--line);font-variant-numeric:tabular-nums}
   .ig-rd b{font:700 18px var(--hud)}
+  .ig-nl{margin-top:6px;color:var(--meh);font-weight:600}
   .ig-buy{--bc:var(--text)} .ig-buy.b-full,.ig-buy.b-all{--bc:var(--good)} .ig-buy.b-eco{--bc:var(--meh)}
   .ig-buy.b-force{--bc:var(--bad)} .ig-buy.b-pistol{--bc:var(--accent)}
   .ig-buy .bh{font:700 26px/1.1 var(--hud);letter-spacing:1px;text-transform:uppercase;color:var(--bc);margin-bottom:6px}
@@ -4622,7 +4623,16 @@ function igMe(s) {
     </div>
     ${weap ? `<div class="ig-weap">${weap}</div>` : ""}
     <div class="ig-rd">Diese Runde: <b>${me.rk}</b> Kill${me.rk === 1 ? "" : "s"}${me.rhs ? ` (${me.rhs} HS)` : ""} · <b>${me.rdmg}</b> Schaden</div>
+    ${igNadesLeft(s)}
   </section>`;
+}
+
+// Rundenende lebend: Granaten, die noch im Inventar sind (GameState zählt sie im ersten Paket des Rundenendes)
+function igNadesLeft(s) {
+  const n = s.nades && s.nades.now, list = n ? Object.entries(n).filter(([, k]) => k > 0) : [];
+  if (!list.length) return "";
+  const sum = list.reduce((a, [, k]) => a + k, 0);
+  return `<div class="ig-nl">${sum} Granate${sum === 1 ? "" : "n"} nicht geworfen: ${list.map(([w, k]) => esc(IG_ITEMS[w] || wName(w)) + (k > 1 ? ` ×${k}` : "")).join(", ")}</div>`;
 }
 
 function igBuy(s) {
@@ -4665,6 +4675,12 @@ function igGoals(s, kd) {
   }).join("")}</div>`;
 }
 
+function igNadesMatch(s) {
+  const n = s.nades;
+  if (!n || !n.rounds) return "";
+  return ` Ungenutzte Granaten: <b class="${n.left ? "down" : "up"}">${n.left}</b>${n.left ? ` in ${n.with} von ${n.rounds} Runden, die du überlebt hast` : ` in ${n.rounds} überlebten Runde${n.rounds === 1 ? "" : "n"}`}.`;
+}
+
 function igMatch(s) {
   const me = s.me, st = me && me.stats;
   const ref = REF("adr");
@@ -4690,7 +4706,7 @@ function igMatch(s) {
     ${igGoals(s, kd)}
     ${bars ? `<div class="ig-rounds">${bars}</div>` : ""}
     <p class="sub" style="margin-top:8px">${s.adr_n ? `ADR und HS % über ${s.adr_n} Runde${s.adr_n === 1 ? "" : "n"}, die der Tracker mitbekommen hat.`
-      : "ADR und HS % gibt es ab der ersten abgeschlossenen Runde."}${s.rating != null ? ` Rating geschätzt wie bei den Demos über ${s.rating_n} Runde${s.rating_n === 1 ? "" : "n"}${s.rating_full ? "" : ", Mehrfach-Kills nur aus den mitbekommenen"}.` : ""}</p>
+      : "ADR und HS % gibt es ab der ersten abgeschlossenen Runde."}${s.rating != null ? ` Rating geschätzt wie bei den Demos über ${s.rating_n} Runde${s.rating_n === 1 ? "" : "n"}${s.rating_full ? "" : ", Mehrfach-Kills nur aus den mitbekommenen"}.` : ""}${igNadesMatch(s)}</p>
   </section>`;
 }
 

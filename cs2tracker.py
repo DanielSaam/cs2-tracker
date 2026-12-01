@@ -5022,6 +5022,17 @@ def gsi_name(v) -> str:
     return html_unescape(str(v or ""))
 
 
+def gsi_nades(pl: dict) -> dict:
+    """Granaten im Inventar: {Name ohne weapon_: Anzahl} (Blendgranaten bis 2 Stück, ammo_reserve)."""
+    out: dict[str, int] = {}
+    for w in _obj(pl.get("weapons")).values():
+        w = _obj(w)
+        if w.get("type") == "Grenade":
+            name = str(w.get("name") or "").replace("weapon_", "")
+            out[name] = out.get(name, 0) + max(_int(w.get("ammo_reserve"), 1), 1)
+    return out
+
+
 def _float(v) -> float | None:
     try:
         f = float(v)
@@ -5122,6 +5133,9 @@ class GameState:
                     e["dmg"] = max(e["dmg"], _int(st.get("round_totaldmg")))
                     e["k"] = max(e["k"], _int(st.get("round_kills")))
                     e["hs"] = max(e["hs"], _int(st.get("round_killhs")))
+                    # Ungenutzte Granaten: erstes Paket im Rundenende, nur lebend (tot sind sie ohnehin weg)
+                    if rphase == "over" and "nade" not in e:
+                        e["nade"] = gsi_nades(pl) if _int(st.get("health")) > 0 else None
             if mine:
                 self.me_state = self._me(pl)
             snap = self.snap = self._snapshot(prov, mp, rd, pl, mine, _obj(d.get("phase_countdowns")))
@@ -5171,6 +5185,7 @@ class GameState:
                 or mp.get("phase") == "gameover"]
         dmg, k = sum(self.rounds[r]["dmg"] for r in done), sum(self.rounds[r]["k"] for r in done)
         wins, ct, tt = _obj(mp.get("round_wins")), _obj(mp.get("team_ct")), _obj(mp.get("team_t"))
+        nr = [self.rounds[r]["nade"] for r in done if self.rounds[r].get("nade") is not None]
         return {
             "enemy": self._enemy(mp, rd, wins, ct, tt),
             "match": self.match_id,
@@ -5196,6 +5211,11 @@ class GameState:
             "adr": round(dmg / len(done), 1) if done else None, "adr_n": len(done),
             "hs": round(sum(self.rounds[r]["hs"] for r in done) / k, 3) if k else None,
             **self._rating(mp, rd, wins),
+            # Ungenutzte Granaten: Runden, an deren Ende du gelebt hast, und was dabei noch im Inventar war
+            "nades": {"rounds": len(nr),
+                      "left": sum(sum(n.values()) for n in nr), "with": sum(1 for n in nr if n),
+                      "now": self.rounds[self.rn].get("nade") if rd.get("phase") == "over" and self.rn in self.rounds
+                      else None},
         }
 
     def _rating(self, mp: dict, rd: dict, wins: dict) -> dict:
