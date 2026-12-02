@@ -21,6 +21,22 @@ nativ; Replay, Spray und Radar bleiben als eingebettetes Dashboard (WebView).
 
 Code der App später im Ordner `android/` (Gradle). UI-Texte Deutsch, Farben wie `:root` im Dashboard.
 
+## Entscheidungen (Nutzer, 02.12.2026)
+
+- **Verteilung:** nur APK zum selbst Installieren (GitHub Releases), kein Play Store vorerst.
+- **Handy des Nutzers: Android 17** → `targetSdk` 37. Folgen:
+  - **Berechtigung für das lokale Netz:** Ab Android 17 ist der Zugriff aufs LAN für Apps mit `targetSdk` ≥ 37
+    standardmäßig gesperrt, nötig ist die Laufzeit-Berechtigung `ACCESS_LOCAL_NETWORK` (Gruppe „Geräte in der
+    Nähe“). Ohne sie laufen TCP-Verbindungen in einen Timeout (nicht sofort ein Fehler) → App muss die Berechtigung vor
+    der Kopplung anfragen und einen Timeout ins LAN als „Berechtigung fehlt?“ deuten. Ausnahme: Adressen, die über
+    `NsdManager#resolveService` gefunden wurden, brauchen sie nicht (Grund mehr für mDNS-Suche, Phase 1 oder 3).
+    Zum Testen gibt es den adb-Schalter `RESTRICT_LOCAL_NETWORK`. Quelle:
+    https://developer.android.com/privacy-and-security/local-network-permission (nachgelesen 02.12.2026; dass
+    einfaches HTTP an private IPs genauso betroffen ist, steht dort nicht ausdrücklich → am echten Handy prüfen).
+    Über Tailscale (100.64.0.0/10) ist es vermutlich kein „lokales Netz“, ebenfalls prüfen.
+  - Unverschlüsseltes HTTP an private Adressen über `network_security_config` erlauben.
+- `minSdk` 26 (Android 8), damit die App auch auf älteren Zweithandys läuft.
+
 ## Kopplung
 
 - Gleicher Ablauf wie im Browser (`docs/download-live.md`, Abschnitt Handy-Zugriff): PC erzeugt PIN und QR-Code
