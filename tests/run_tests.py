@@ -27,7 +27,7 @@ ROOT = TESTS.parent
 sys.path.insert(0, str(TESTS))      # Attrappe statt echtem demoparser2
 sys.path.insert(0, str(ROOT))
 # Eigener Datenordner, damit beim Import nie der echte (%LOCALAPPDATA%\CS2-Tracker bzw. ~/.local/share) gemeint ist
-DATA_TMP = Path(tempfile.mkdtemp(prefix="cs2-test-data-"))
+DATA_TMP = Path(tempfile.mkdtemp(prefix="cs2-test-data-")).resolve()   # Windows: Kurznamen (RUNNER~1) auflösen
 os.environ["CS2_DATA_DIR"] = str(DATA_TMP)
 import cs2tracker as t  # noqa: E402
 
