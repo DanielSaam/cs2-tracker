@@ -3,7 +3,7 @@ Regressionstest mit der Attrappe
 --------------------------------
 Erzeugt simulierte Demos, lässt den kompletten Tracker darüber laufen und prüft die Ergebnisse gegen
 die Rohdaten und gegen Summen, die immer aufgehen müssen (z. B. Duelle = Kills + Tode, Kaufarten = alle Runden).
-Projektdateien (config.json, cs2stats.db, dashboard.html, replays/) werden nicht angefasst.
+Der echte Datenordner (config.json, cs2stats.db, dashboard.html, replays/) wird nicht angefasst.
 
 Aufruf:  test.bat (Windows) / ./test.sh (Linux)   oder   python tests/run_tests.py [Anzahl Demos, Standard 8]
 """
@@ -12,6 +12,7 @@ from __future__ import annotations
 import io
 import json
 import math
+import os
 import re
 import shutil
 import subprocess
@@ -25,6 +26,9 @@ TESTS = Path(__file__).resolve().parent
 ROOT = TESTS.parent
 sys.path.insert(0, str(TESTS))      # Attrappe statt echtem demoparser2
 sys.path.insert(0, str(ROOT))
+# Eigener Datenordner, damit beim Import nie der echte (%LOCALAPPDATA%\CS2-Tracker bzw. ~/.local/share) gemeint ist
+DATA_TMP = Path(tempfile.mkdtemp(prefix="cs2-test-data-"))
+os.environ["CS2_DATA_DIR"] = str(DATA_TMP)
 import cs2tracker as t  # noqa: E402
 
 ME = "76561198000000001"
@@ -109,6 +113,37 @@ def unit_tests() -> None:
     ms = t.parse_match_list(t.pb_field_bytes(4, fake_match(42, 1795975566, url, (6, 13))))
     check(len(ms) == 1 and (ms[0]["matchid"], ms[0]["score"], ms[0]["name"]) == (42, "13:6", t.cs2_demo_name(url)),
           "parse_match_list()")
+
+
+def migration_tests(work: Path) -> None:
+    """Umzug der Daten aus dem Programmordner in den Datenordner (erster Start nach dem Update)."""
+    saved = (t.DATA_DIR, t.CONFIG_PATH)
+    check(t.DATA_DIR == DATA_TMP and t.DB_PATH.parent == DATA_TMP and t.BACKUP_DIR.parent == DATA_TMP
+          and t.TEMPLATE_PATH.is_file(), f"Datenordner: {t.DATA_DIR} / Vorlage {t.TEMPLATE_PATH}")
+    old, new = work / "alt", work / "neu"
+    (old / "replays").mkdir(parents=True)
+    (old / "config.json").write_text('{"steamid64": "1"}', encoding="utf-8")
+    (old / "cs2stats.db").write_bytes(b"db")
+    (old / "replays" / "a.js").write_text("x", encoding="utf-8")
+    (old / "maps").mkdir()
+    (old / "cs2tracker.py").write_text("# Programm", encoding="utf-8")
+    (new / "maps").mkdir(parents=True)            # liegt schon im Datenordner: nie überschreiben
+    (new / "maps" / "neu.png").write_bytes(b"n")
+    t.DATA_DIR, t.CONFIG_PATH = new, new / "config.json"
+    try:
+        moved = t.migrate_legacy_data(old)
+        check(sorted(moved) == ["config.json", "cs2stats.db", "replays"], f"Umzug: {moved}")
+        check((new / "config.json").read_text(encoding="utf-8") == '{"steamid64": "1"}'
+              and (new / "replays" / "a.js").is_file() and (new / "maps" / "neu.png").is_file()
+              and (old / "maps").is_dir() and (old / "cs2tracker.py").is_file()
+              and not (old / "config.json").exists() and (old / "DATEN_UMGEZOGEN.txt").is_file(),
+              "Umzug: Dateien falsch verschoben")
+        (old / "config.json").write_text("{}", encoding="utf-8")
+        check(t.migrate_legacy_data(old) == [], "Umzug: zweiter Start darf nichts mehr verschieben")
+        t.CONFIG_PATH = work / "anders" / "config.json"   # Pfade umgebogen (wie in run_tracker): nie umziehen
+        check(t.migrate_legacy_data(old) == [], "Umzug trotz umgebogener Pfade")
+    finally:
+        t.DATA_DIR, t.CONFIG_PATH = saved
 
 
 def run_tracker(work: Path) -> str:
@@ -2302,6 +2337,7 @@ def main() -> int:
     try:
         subprocess.run([sys.executable, str(TESTS / "gen_demos.py"), str(work / "demos"), str(COUNT)], check=True)
         print(f"{COUNT} simulierte Demos erzeugt, Tracker läuft ...")
+        migration_tests(work)
         bgra = setup_radar(work)
         out = run_tracker(work)
         check("Fehler" not in out, "Tracker meldet Fehler:\n" + "\n".join(l for l in out.splitlines() if "Fehler" in l))
@@ -2333,6 +2369,7 @@ def main() -> int:
         backup_tests(work)
     finally:
         shutil.rmtree(work, ignore_errors=True)
+        shutil.rmtree(DATA_TMP, ignore_errors=True)
     print(f"\n{checks} Prüfungen in {time.time() - t0:.0f} s")
     if failures:
         print(f"FEHLGESCHLAGEN: {len(failures)}")

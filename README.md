@@ -30,6 +30,18 @@ Liegt der Ordner bei Dual-Boot auf einer gemeinsamen Partition, legt Linux eine 
 
 Die Stats landen in `cs2stats.db`. Du kannst Demos danach löschen, die Werte bleiben gespeichert.
 
+### Datenordner
+
+Alles, was der Tracker speichert, liegt getrennt vom Programm in einem eigenen Datenordner:
+`config.json`, `cs2stats.db`, `dashboard.html` und die Ordner `replays`, `maps`, `backups`, `clips` und `demos`.
+
+- Windows: `%LOCALAPPDATA%\CS2-Tracker` (z. B. `C:\Users\<Name>\AppData\Local\CS2-Tracker`)
+- Linux: `~/.local/share/cs2-tracker` (bzw. `$XDG_DATA_HOME/cs2-tracker`)
+
+`start.bat --data-dir` zeigt den Ordner an und öffnet ihn. Mit der Umgebungsvariable `CS2_DATA_DIR` lässt sich ein
+anderer Ordner nutzen. Ältere Versionen haben alles neben `cs2tracker.py` abgelegt: Beim ersten Start zieht der
+Tracker diese Daten automatisch um und hinterlässt dort `DATEN_UMGEZOGEN.txt` mit dem neuen Ort.
+
 ### Live-Ansicht
 
 `live.bat` (oder `start.bat --serve`) macht zuerst dasselbe wie `start.bat` und läuft danach als kleiner Server weiter.
@@ -95,6 +107,8 @@ Spiel im CS2-Ordner `replays`, inklusive `.dem.info`. CS2 zeigt sie also auch un
 
 ## config.json
 
+Liegt im [Datenordner](#datenordner).
+
 | Feld | Bedeutung |
 |---|---|
 | `steamid64` | Deine SteamID64. Beim ersten Lauf wählst du dich aus einer Liste der Spieler aus deinen Demos aus. Neu wählen mit `start.bat --choose-player`. |
@@ -128,7 +142,7 @@ Unter Linux jeweils das `.sh`-Skript statt der `.bat`-Datei verwenden.
   Das Ergebnis steht auch in `diagnose_download.txt`.
 - `reset.bat` (oder `start.bat --reset`) leert die Datenbank komplett und liest alle vorhandenen Demos neu ein.
   Vorher kommt eine Rückfrage, danach wird automatisch eine Sicherung angelegt (siehe unten).
-- `backup.bat` (oder `start.bat --backup`) sichert Datenbank und Replays als ZIP-Datei in den Ordner `backups/`.
+- `backup.bat` (oder `start.bat --backup`) sichert Datenbank und Replays als ZIP-Datei in den Ordner `backups` im Datenordner.
   Automatisch gesichert wird außerdem vor `--reset`, vor `--rebuild` und bevor ein Tracker-Update alte Auswertungen
   überschreibt. Von den automatischen Sicherungen bleiben die letzten 5, deine eigenen werden nie gelöscht.
 - `restore.bat` (oder `start.bat --restore`) zeigt die Sicherungen zur Auswahl und spielt eine davon nach Rückfrage

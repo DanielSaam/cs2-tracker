@@ -42,12 +42,33 @@ from html import unescape as html_unescape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-BASE = Path(__file__).resolve().parent
-CONFIG_PATH = BASE / "config.json"
-DB_PATH = BASE / "cs2stats.db"
-TEMPLATE_PATH = BASE / "dashboard_template.html"
-DASHBOARD_PATH = BASE / "dashboard.html"
-REPLAY_DIR = BASE / "replays"
+FROZEN = bool(getattr(sys, "frozen", False))   # als Programm verpackt (PyInstaller)
+# Programmordner: Skripte bzw. die verpackte Exe. Nur lesen – nach einer Installation fehlt dort das Schreibrecht.
+BASE = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent
+RES_DIR = Path(getattr(sys, "_MEIPASS", BASE))  # mitgelieferte Dateien (Dashboard-Vorlage)
+
+
+def default_data_dir() -> Path:
+    """Datenordner des Nutzers: Windows %LOCALAPPDATA%\\CS2-Tracker, sonst $XDG_DATA_HOME/cs2-tracker.
+    CS2_DATA_DIR überschreibt (Tests, mehrere Profile)."""
+    if os.environ.get("CS2_DATA_DIR"):
+        return Path(os.environ["CS2_DATA_DIR"]).expanduser().resolve()
+    if sys.platform == "win32":
+        root = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+        return Path(root) / "CS2-Tracker"
+    root = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
+    return Path(root) / "cs2-tracker"
+
+
+DATA_DIR = default_data_dir()   # alles, was der Tracker schreibt: Konfiguration, Datenbank, Replays, Sicherungen …
+CONFIG_PATH = DATA_DIR / "config.json"
+DB_PATH = DATA_DIR / "cs2stats.db"
+TEMPLATE_PATH = RES_DIR / "dashboard_template.html"
+DASHBOARD_PATH = DATA_DIR / "dashboard.html"
+REPLAY_DIR = DATA_DIR / "replays"
+# Was früher neben cs2tracker.py lag und beim ersten Start in den Datenordner umzieht
+LEGACY_DATA = ("config.json", "cs2stats.db", "cs2stats.db-wal", "cs2stats.db-shm", "dashboard.html",
+               "replays", "maps", "backups", "clips", "demos")
 
 START_CMD = "start.bat" if sys.platform == "win32" else "./start.sh"   # für Hinweistexte
 
@@ -73,10 +94,59 @@ DEFAULT_CONFIG = {
 }
 
 
+# --------------------------------------------------------------------------- Datenordner
+def migrate_legacy_data(old: Path = BASE) -> list[str]:
+    """Daten aus dem Programmordner (bis Version 1 lag alles neben cs2tracker.py) in den Datenordner verschieben.
+    Läuft nur, solange der Datenordner noch keine config.json hat, und überschreibt dort nie etwas.
+    Gibt die verschobenen Namen zurück."""
+    if CONFIG_PATH.parent != DATA_DIR or CONFIG_PATH.exists() or old.resolve() == DATA_DIR.resolve():
+        return []   # Pfade umgebogen (Tests), schon umgezogen oder Datenordner = Programmordner
+    if not (old / "config.json").is_file() and not (old / "cs2stats.db").is_file():
+        return []
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    moved, failed = [], []
+    # config.json zuletzt: solange sie im Datenordner fehlt, wird ein abgebrochener Umzug beim nächsten Start fortgesetzt
+    for name in sorted(LEGACY_DATA, key=lambda n: n == "config.json"):
+        src, dst = old / name, DATA_DIR / name
+        if not src.exists() or dst.exists():
+            continue
+        try:
+            shutil.move(str(src), str(dst))   # anderes Laufwerk: kopieren, dann löschen
+            moved.append(name)
+        except OSError as e:
+            failed.append(f"{name} ({e})")
+    if moved:
+        print(f"Daten in den Datenordner verschoben: {DATA_DIR}\n  " + ", ".join(moved))
+        try:
+            (old / "DATEN_UMGEZOGEN.txt").write_text(
+                f"Die Daten des CS2-Trackers (config.json, Datenbank, Replays, Sicherungen …) liegen jetzt hier:\n"
+                f"{DATA_DIR}\n", encoding="utf-8")
+        except OSError:
+            pass
+    if failed:
+        print("  ! Nicht verschoben (z. B. noch geöffnet), bitte von Hand nachholen: " + ", ".join(failed))
+    return moved
+
+
+def open_folder(path: Path) -> None:
+    """Ordner im Explorer bzw. Dateimanager öffnen (Fehler nur melden)."""
+    try:
+        if sys.platform == "win32":
+            os.startfile(str(path))   # noqa: S606
+        else:
+            subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", str(path)],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError as e:
+        print(f"  ! Ordner ließ sich nicht öffnen: {e}")
+
+
 # --------------------------------------------------------------------------- config
 def load_config() -> dict:
+    migrate_legacy_data()   # vor dem Anlegen einer neuen config.json, sonst bliebe die alte zurück
+    CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
     if not CONFIG_PATH.exists():
         CONFIG_PATH.write_text(json.dumps(DEFAULT_CONFIG, indent=2), encoding="utf-8")
+        print(f"Neue Konfiguration angelegt: {CONFIG_PATH}")
     cfg = dict(DEFAULT_CONFIG)
     cfg.update(json.loads(CONFIG_PATH.read_text(encoding="utf-8")))
     return cfg
@@ -502,9 +572,9 @@ def download_folder(cfg: dict) -> Path:
     """Standard: der CS2-replays-Ordner (wie ein Download im Spiel), sonst demos/ im Tracker."""
     if cfg.get("download_folder"):
         p = Path(cfg["download_folder"])
-        return p if p.is_absolute() else BASE / p
+        return p if p.is_absolute() else DATA_DIR / p
     found = find_cs2_replay_folders() if cfg.get("auto_detect_cs2_replays", True) else []
-    return found[0] if found else BASE / "demos"
+    return found[0] if found else DATA_DIR / "demos"
 
 
 def demo_base(name: str) -> str:
@@ -651,7 +721,7 @@ def ev(parser, name, **kw):
 # Die echten Radar-Bilder liegen im Spielarchiv pak01_dir.vpk: Übersichtsdatei resource/overviews/<map>.txt
 # (Umrechnung Welt -> Bild, Ebenen) und panorama/images/overheadmaps/<map>[_lower]_radar_psd.vtex_c (Bild).
 # Sie werden einmalig als PNG nach maps/ geschrieben (nicht committen, Valves Bilder).
-RADAR_DIR = BASE / "maps"
+RADAR_DIR = DATA_DIR / "maps"
 VPK_SIGNATURE = 0x55AA1234
 VPK_SAME_FILE = 0x7FFF        # Daten liegen direkt in der _dir.vpk hinter dem Verzeichnis
 VTEX_BGRA8888 = 28            # Bildformat aller Defuse-Radare (ungepackt oder mit LZ4 gepackt)
@@ -2550,13 +2620,13 @@ def reset_database(con, demos: list[Path]) -> bool:
 
 
 # --------------------------------------------------------------------------- backup
-BACKUP_DIR = BASE / "backups"
+BACKUP_DIR = DATA_DIR / "backups"
 BACKUP_KEEP = 5            # so viele automatische Sicherungen bleiben, manuelle werden nie gelöscht
 BACKUP_DB = "cs2stats.db"  # Name der Datenbank in der ZIP-Datei
 
 
 def make_backup(con, reason: str = "manuell") -> Path:
-    """Sichert Datenbank und Replays als ZIP nach backups/. Gibt den Pfad der Sicherung zurück."""
+    """Sichert Datenbank und Replays als ZIP nach backups/ im Datenordner. Gibt den Pfad der Sicherung zurück."""
     import zipfile
 
     BACKUP_DIR.mkdir(exist_ok=True)
@@ -2618,7 +2688,7 @@ def auto_backup(con, reason: str) -> Path | None:
     except Exception as e:
         print(f"  WARNUNG: Sicherung fehlgeschlagen ({e}).")
         return None
-    print(f"  Sicherung angelegt: {path.relative_to(BASE) if path.is_relative_to(BASE) else path}")
+    print(f"  Sicherung angelegt: {path}")
     return path
 
 
@@ -3521,7 +3591,7 @@ def overview_due(con, me: str) -> bool:
 # --------------------------------------------------------------------------- Clips: echte Spielszenen (CS2 + OBS)
 # CS2 spielt die Demo ab, gesteuert über die Netcon-Konsole (Startoption -netconport), OBS nimmt über eine
 # Spielaufnahme auf, gesteuert über obs-websocket (seit OBS 28 eingebaut). Beides ohne Zusatzpaket.
-CLIP_DIR = BASE / "clips"
+CLIP_DIR = DATA_DIR / "clips"
 OBS_PORT = 4455               # Standard von obs-websocket
 OBS_NAME = "CS2-Tracker"      # eigenes OBS-Profil und eigene Szenensammlung, die des Nutzers bleiben unberührt
 OBS_START_S = 40              # so lange auf die Fernsteuerung von OBS warten
@@ -4694,7 +4764,8 @@ f.onsubmit = async e => {
 def download_subprocess() -> None:
     """Steam-Download in einem eigenen Prozess: die Sitzung als CS2 endet sicher mit dem Prozess."""
     try:
-        subprocess.run([sys.executable, str(Path(__file__).resolve()), "--download-only"],
+        me = [sys.executable] if FROZEN else [sys.executable, str(Path(__file__).resolve())]
+        subprocess.run(me + ["--download-only"],
                        stdin=subprocess.DEVNULL, timeout=30 * 60)
     except (OSError, subprocess.TimeoutExpired) as e:
         print(f"  ! Download-Prozess fehlgeschlagen: {e}")
@@ -6127,7 +6198,14 @@ def main() -> None:
                     help="KI-Coach: Gesamtbild über die letzten Matches erzeugen und ausgeben")
     ap.add_argument("--coach", nargs="?", const="", metavar="DEMO",
                     help="KI-Coach: Bericht zum neuesten Match (oder zur angegebenen Demo-Datei) erzeugen und ausgeben")
+    ap.add_argument("--data-dir", action="store_true", help="Datenordner anzeigen und öffnen")
     args = ap.parse_args()
+    migrate_legacy_data()
+    if args.data_dir:
+        print(f"Datenordner: {DATA_DIR}")
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        open_folder(DATA_DIR)
+        return
     if args.serve:
         console_title("CS2-Tracker LIVE-SERVER · startet …")
 
