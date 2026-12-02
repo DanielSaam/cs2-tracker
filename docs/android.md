@@ -13,7 +13,7 @@ nativ; Replay, Spray und Radar bleiben als eingebettetes Dashboard (WebView).
 | Phase | Inhalt | Stand |
 |---|---|---|
 | 0 | Server: Token für die App, `/api/v1/*`, API-Version, Tests | erledigt (02.12.2026) |
-| 1 | App-Gerüst, Kopplung per QR, Start, Match-Liste/-Detail, WebView, Offline-Stand | gebaut, Tests grün; am echten Handy ungeprüft |
+| 1 | App-Gerüst, Kopplung per QR, Start, Match-Liste/-Detail, WebView, Offline-Stand | erledigt, vom Nutzer auf dem echten Handy geprüft (02.12.2026) |
 | 2 | Live per SSE, natives Ingame-HUD (Bombentimer mit Vibration, Bildschirm bleibt an) | offen |
 | 3 | Benachrichtigungen (WorkManager), Widgets (Glance), Teilen als Bild, Clip-Player (Media3) | offen |
 | 4 | Build in GitHub Actions, signierte APK in den Releases (eigener Tag, getrennt von `APP_VERSION`) | offen |
@@ -130,4 +130,6 @@ Demos erzeugen, Tracker darauf laufen lassen, `start_live()`, beide Endpunkte ab
 - `lan_tests()`/`app_summary_checks()` in `tests/run_tests.py` (siehe `tests/README.md`).
 - Testserver mit 8 simulierten Demos: Größe der Antworten, Dashboard ohne JS-Fehler (`QUAL_MEH` jetzt aus
   `page_consts()`).
-- Ungeprüft: echte Demos, echtes Handy (Kopplung, Berechtigung fürs lokale Netz unter Android 17, WebView-Login).
+- Vom Nutzer mit Android 17 und PC-Version 1.1.0 geprüft (02.12.2026): „alles funktioniert“ (Kopplung, App läuft).
+  Einzelheiten (Berechtigung „Geräte in der Nähe“, WebView-Login, Replay-Link, Tailscale) nicht einzeln bestätigt.
+- Vorher mit PC-Version 1.0.0: Meldung „PC-Programm zu alt“ wie vorgesehen (`/api/status` ohne `api`).
