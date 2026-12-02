@@ -51,7 +51,9 @@ Lokal: `build.bat` / `./build.sh` (nutzen die `.venv` von `start`; Installer nur
   eine andere `app_version` und lädt neu.
 - API: `GET /api/update` (nur am PC), `POST /api/update` `{"check": true}` / `{"install": true}` (409 mit `msg`).
   Ereignis `update` an alle Tabs. Schlüssel mit `_` (Download-Adressen) gehen nie an den Browser.
-- Release-Text = Nachricht des Tags (`--notes-from-tag`), im Dialog als schlichter Text (`release_notes()`).
+- Release-Text = Nachricht des Tags (über `git/ref/tags` + `git/tags` der API, `--notes-from-tag` geht nicht mit
+  `--repo`), im Dialog als schlichter Text (`release_notes()`). Fehlt das Release nach einem Fehler im letzten Schritt:
+  Actions → Release → Run workflow mit `tag` = `v1.0.0` (baut den Stand des Tags, Tag bleibt).
 
 ## Ungeprüft
 

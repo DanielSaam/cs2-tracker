@@ -1,8 +1,10 @@
 # Baut den CS2-Tracker für Windows und Linux und veröffentlicht ihn als GitHub-Release.
 #  - Tag pushen (git tag -a v1.0.0 -m "Was neu ist" && git push origin v1.0.0): Tests, Builds, Release mit allen
 #    Dateien; die Tag-Nachricht wird zum Release-Text (zeigt auch der Update-Dialog im Dashboard)
-#  - Von Hand starten (Actions → Release → Run workflow) oder Push mit Änderungen an der Verpackung:
+#  - Von Hand starten (Actions → Release → Run workflow) ohne Tag oder Push mit Änderungen an der Verpackung:
 #    nur Tests und Builds, Dateien als Artefakte zum Testen
+#  - Von Hand mit Tag (z. B. v1.0.0): baut den Stand des Tags und veröffentlicht das Release (z. B. nach einem
+#    Fehler im Release-Schritt, ohne den Tag neu zu setzen)
 # Der Tag muss zu APP_VERSION in cs2tracker.py passen.
 name: Release
 
@@ -16,9 +18,18 @@ on:
       - ".github/workflows/release.yml"
       - "requirements.txt"
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Vorhandenen Tag (z. B. v1.0.0) bauen und als Release veröffentlichen – leer: nur bauen"
+        required: false
+        default: ""
 
 permissions:
   contents: read
+
+env:
+  # Tag des Releases: gepushter Tag oder von Hand angegebener; leer = nur bauen
+  TAG: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || inputs.tag }}
 
 jobs:
   build:
@@ -37,6 +48,8 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG || github.ref }}
 
       - uses: actions/setup-python@v5
         with:
@@ -51,8 +64,8 @@ jobs:
         run: |
           v=$(python packaging/version.py)
           echo "version=$v" >> "$GITHUB_OUTPUT"
-          if [[ "$GITHUB_REF" == refs/tags/v* && "$GITHUB_REF_NAME" != "v$v" ]]; then
-            echo "::error::Tag $GITHUB_REF_NAME passt nicht zu APP_VERSION $v in cs2tracker.py"
+          if [[ -n "$TAG" && "$TAG" != "v$v" ]]; then
+            echo "::error::Tag $TAG passt nicht zu APP_VERSION $v in cs2tracker.py"
             exit 1
           fi
 
@@ -99,7 +112,7 @@ jobs:
   release:
     name: GitHub-Release
     needs: build
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.tag != ''
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -117,7 +130,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" out/* \
+          # Release-Text = Nachricht des Tags (git tag -a … -m …); bei einem Tag ohne Nachricht leer
+          obj=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq '.object.type + " " + .object.sha')
+          if [[ "$obj" == tag\ * ]]; then
+            gh api "repos/$GITHUB_REPOSITORY/git/tags/${obj#tag }" --jq .message > notes.md
+          else
+            : > notes.md
+          fi
+          cat notes.md
+          gh release create "$TAG" out/* \
             --repo "$GITHUB_REPOSITORY" \
-            --title "CS2-Tracker ${GITHUB_REF_NAME#v}" \
-            --notes-from-tag
+            --verify-tag \
+            --title "CS2-Tracker ${TAG#v}" \
+            --notes-file notes.md
