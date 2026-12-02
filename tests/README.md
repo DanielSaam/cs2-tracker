@@ -29,6 +29,10 @@ darüber laufen und prüft u. a.:
   nur die Kopplungsseite, PIN-Fehlversuche und einmalige PIN, Cookie und gespeicherte Prüfsumme, am Handy alle
   POST-Aktionen abgewiesen, Entfernen beendet die offene Ereignis-Verbindung, Ausschalten sperrt sofort. Das „Handy“
   ist ein zweiter Server auf 127.0.0.1, dessen Handler eine LAN-Adresse als Absender meldet
+- die Schnittstelle der Android-App (in `lan_tests()`, `app_summary_checks()`): Kopplung mit `"client": "app"` gibt
+  das Token im JSON, `Authorization: Bearer` für Daten und Seite (setzt das Cookie für die WebView), falsches Token 401,
+  Aktionen weiter 403; `/api/v1/summary` gegen die Rohdaten aus `/api/data` nachgerechnet (Zeilen, letztes Match,
+  Rating-Schnitt davor, Highlights, Formkurve, Kennzahlen aus eigenen Summen mit Bewertung, Ziele), `/api/v1/match`
 - die Ingame-Daten (`gsi_tests()`): `GameState` über eine Rundenfolge (ADR nur aus abgeschlossenen Runden, Tod mit
   beobachtetem Spieler, neues Match), GSI-Datei, Einrichtung, Token, kaputte/zu große Pakete, LAN abgewiesen,
   SSE-Ereignis, Map-Hinweise gegen `metric_values()`. Der CS2-Ordner ist im ganzen Test eine künstliche Installation.

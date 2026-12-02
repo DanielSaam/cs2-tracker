@@ -1505,7 +1505,7 @@ function trophyNews(a, b) {
 
 // Bewertung eines Werts gegen den Richtwert aus METRICS (Python): erreicht = gut, bis QUAL_MEH relativ
 // darunter = knapp, sonst schwach. Reine Anzeige-Farbe, die Richtwerte selbst stehen nur in Python.
-const QUAL_MEH = 0.08;
+const QUAL_MEH = CONST.QUAL_MEH;   // aus Python (page_consts), gilt auch für die App
 function quality(k, v) {
   const M = CONST.metrics[k];
   if (!M || v == null || !isFinite(v)) return "";

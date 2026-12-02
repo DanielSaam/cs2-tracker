@@ -19,6 +19,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.parse
 from contextlib import redirect_stdout
 from pathlib import Path
 
@@ -902,6 +903,48 @@ def update_tests(work: Path) -> None:
         t._http_get, t.install_kind, t.UPDATE_FIRST_S = old
 
 
+def app_summary_checks(sm: dict, data: dict, get_match) -> None:
+    """/api/v1/summary gegen die Rohdaten aus /api/data nachgerechnet (unabhängig von coach_stats)."""
+    ms = sorted(data["matches"], key=lambda m: m["date"])
+    check(len(ms) >= 2, f"App: zu wenige Test-Matches ({len(ms)})")
+    check(sm["api"] == t.API_VERSION and sm["total"] == len(ms) and sm["live_version"] == data["live_version"],
+          f"App: Kopf der Zusammenfassung {sm['api']} {sm['total']} {sm['live_version']}")
+    check([r["file"] for r in sm["matches"]] == [m["file"] for m in reversed(ms)], "App: Match-Liste nicht neueste zuerst")
+    by = {m["file"]: m for m in ms}
+    for r in sm["matches"]:
+        m = by[r["file"]]
+        adr = m["damage"] / m["rounds"] if m["rounds"] else None
+        hs = m["hs"] / m["kills"] if m["kills"] else None
+        check((r["kills"], r["deaths"], r["rounds_won"], r["rounds_lost"], r["result"]) ==
+              (m["kills"], m["deaths"], m["rounds_won"], m["rounds_lost"], m["result"])
+              and (adr is None) == (r["adr"] is None) and abs((r["adr"] or 0) - (adr or 0)) < 1e-9
+              and abs((r["hs"] or 0) - (hs or 0)) < 1e-9 and r["coach"] == bool(m.get("coach")), f"App: Zeile {r['file']}")
+        check("rounds_list" not in r and "highlights" not in r and len(json.dumps(r)) < 1000, f"App: Zeile nicht schlank {r['file']}")
+    last, prev = sm["last"], ms[-11:-1]
+    check(last["file"] == ms[-1]["file"] and last["prev_n"] == len(prev), f"App: letztes Match {last['file']}")
+    check(abs(last["prev_rating"] - sum(m["rating"] for m in prev) / len(prev)) < 1e-9, "App: Rating-Schnitt davor")
+    hl = sorted((h["score"] for h in ms[-1].get("highlights") or []), reverse=True)[:3]
+    check([h["score"] for h in last["highlights"]] == hl, f"App: beste Highlights {last['highlights']}")
+    check([f["file"] for f in sm["form"]] == [m["file"] for m in ms[-10:]], "App: Formkurve")
+    # Kennzahlen über die letzten OVERVIEW_WINDOW Matches, Summen selbst gebildet
+    win = ms[-t.OVERVIEW_WINDOW:]
+    S = lambda k: sum(m.get(k) or 0 for m in win)
+    want = {"rating": sum(m["rating"] for m in win) / len(win), "adr": S("damage") / S("rounds"), "hs": S("hs") / S("kills"),
+            "kd": S("kills") / S("deaths")}
+    check(sm["metrics_window"] == len(win), f"App: Zeitraum {sm['metrics_window']}")
+    for k, v in want.items():
+        got = sm["metrics"][k]
+        check(abs(got["value"] - v) < 1e-9 and got["ref"] == t.METRICS[k][3], f"App: Kennzahl {k} {got['value']} != {v}")
+        sc = (v - got["ref"]) / got["ref"] * (1 if got["higher"] else -1)
+        q = "good" if sc >= 0 else "meh" if sc >= -t.QUAL_MEH else "bad"
+        check(got["quality"] == q, f"App: Bewertung {k} {got['quality']} != {q}")
+    check(sm["goals"] == data["goals"], "App: Ziele weichen von /api/data ab")
+    # Einzelnes Match: vollständig wie in /api/data
+    code, body, _ = get_match(ms[0]["file"])
+    check(code == 200 and json.loads(body) == ms[0], f"App: Match einzeln {code}")
+    check(get_match("gibt-es-nicht.dem")[0] == 404, "App: unbekanntes Match nicht 404")
+
+
 def lan_tests(work: Path) -> None:
     """Handy-Zugriff im WLAN: Host-Prüfung, QR-Code, Kopplung per PIN (Fehlversuche, einmalig), Token im Cookie,
     nur lesend, Entfernen beendet offene Verbindungen. Das „Handy“ ist ein zweiter Server auf 127.0.0.1, dessen
@@ -1026,7 +1069,8 @@ def lan_tests(work: Path) -> None:
             check(json.loads(t.CONFIG_PATH.read_text(encoding="utf-8"))["lan_access"] is True, "LAN: Handy konnte Zugriff ändern")
             check(P("POST", "/api/pair", {"pin": "123456"})[0] == 400, "LAN: Kopplung am PC")
             st = json.loads(req(port, "GET", "/api/lan")[1])
-            check([d["name"] for d in st["devices"]] == ["Testhandy"] and st["devices"][0]["seen"] and "hash" not in st["devices"][0],
+            check([d["name"] for d in st["devices"]] == ["Testhandy"] and st["devices"][0]["seen"] and "hash" not in st["devices"][0]
+                  and st["devices"][0]["client"] == "browser",
                   f"LAN: Geräteliste {st['devices']}")
 
             # Offene Ereignis-Verbindung des Handys endet, sobald das Gerät entfernt wird
@@ -1041,6 +1085,34 @@ def lan_tests(work: Path) -> None:
             c.close()
             check(r.status == 200 and first == "event: status" and time.time() - t0 < 5, "LAN: Verbindung nach Entfernen offen")
             check(st["devices"] == [] and L("GET", "/api/data", C)[0] == 401, "LAN: entferntes Gerät hat noch Zugriff")
+
+            # Android-App: Token im JSON statt nur im Cookie, danach per „Authorization: Bearer“
+            pin = json.loads(P("POST", "/api/lan", {"pair": True})[1])["pin"]
+            code, body, r = L("POST", "/api/pair", H, json.dumps({"pin": pin, "name": "Pixel", "client": "app"}).encode())
+            res = json.loads(body)
+            app_tok = res.get("token") or ""
+            check(code == 200 and len(app_tok) > 30 and res.get("api") == t.API_VERSION
+                  and (r.getheader("Set-Cookie") or "").startswith(f"{t.LAN_COOKIE}={app_tok};"), f"App: Kopplung {code} {res}")
+            st = json.loads(req(port, "GET", "/api/lan")[1])
+            check({d["name"]: d["client"] for d in st["devices"]} == {"Pixel": "app"},
+                  f"App: Art der Geräte {st['devices']}")
+            check("token" not in json.loads(L("POST", "/api/pair", H, json.dumps({"pin": "1"}).encode())[1]), "App: Token ohne PIN")
+            B = {"Authorization": f"Bearer {app_tok}"}
+            check(L("GET", "/api/data", B)[0] == 200 and L("GET", "/api/v1/summary", B)[0] == 200, "App: Bearer nicht angenommen")
+            check(L("GET", "/api/v1/summary", {"Authorization": "Bearer falsch"})[0] == 401
+                  and L("GET", "/api/v1/summary")[0] == 401, "App: Zusammenfassung ohne gültiges Token")
+            check(L("POST", "/api/check", {**H, **B}, b"{}")[0] == 403, "App: Bearer darf Aktionen auslösen")
+            st_lan = json.loads(L("GET", "/api/status", B)[1])
+            check(st_lan.get("api") == t.API_VERSION, f"App: API-Version fehlt im Status {st_lan}")
+            # WebView: Seite mit Bearer setzt das Cookie (eingebettetes Dashboard ohne zweite Kopplung)
+            code, _, r = L("GET", "/", B)
+            check(code == 200 and (r.getheader("Set-Cookie") or "").startswith(f"{t.LAN_COOKIE}={app_tok};"), "App: kein Cookie für die WebView")
+            app_summary_checks(json.loads(L("GET", "/api/v1/summary", B)[1]), json.loads(L("GET", "/api/data", B)[1]),
+                               lambda f: L("GET", "/api/v1/match?" + urllib.parse.urlencode({"file": f}), B))
+            code, _, r = L("GET", "/api/v1/summary", {**B, "Accept-Encoding": "gzip"})
+            check(code == 200 and r.getheader("Content-Encoding") == "gzip", "App: Zusammenfassung nicht komprimiert")
+            check(L("GET", "/api/v1/gibtsnicht", B)[0] == 404, "App: unbekannter Endpunkt")
+            check(req(port, "GET", "/api/v1/summary")[0] == 200, "App: Zusammenfassung am PC nicht erreichbar")
 
             # Ausschalten sperrt das LAN sofort
             pin = json.loads(P("POST", "/api/lan", {"pair": True})[1])["pin"]
