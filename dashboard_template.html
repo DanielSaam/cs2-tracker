@@ -1505,7 +1505,7 @@ function trophyNews(a, b) {
 
 // Bewertung eines Werts gegen den Richtwert aus METRICS (Python): erreicht = gut, bis QUAL_MEH relativ
 // darunter = knapp, sonst schwach. Reine Anzeige-Farbe, die Richtwerte selbst stehen nur in Python.
-const QUAL_MEH = 0.08;
+const QUAL_MEH = CONST.QUAL_MEH;   // aus Python (page_consts), gilt auch für die App
 function quality(k, v) {
   const M = CONST.metrics[k];
   if (!M || v == null || !isFinite(v)) return "";
@@ -4268,6 +4268,20 @@ function show() {
   render();
 }
 
+// Direkt-Link (Android-App): #m=<Datei> öffnet das Match, &r=<Runde, 0-basiert> gleich das Replay ab dieser Runde,
+// &t=<Tick> ab dieser Stelle (Highlight)
+function openDeepLink() {
+  const h = location.hash.slice(1);
+  if (!h.startsWith("m=")) return;
+  const q = new URLSearchParams(h), m = DATA && DATA.matches.find(x => x.file === q.get("m"));
+  history.replaceState(null, "", location.pathname + location.search);   // Neu laden öffnet nicht noch einmal
+  if (!m) return;
+  openMatch(m.file);
+  const r = parseInt(q.get("r"), 10);
+  const t = parseInt(q.get("t"), 10);
+  if (m.replay && r >= 0 && r < (m.rounds_detail || []).length) openReplay(m, r, t >= 0 ? t : undefined);
+}
+
 function init() {
   $("h1").insertAdjacentHTML("afterbegin", ico("aim"));
   const refilter = () => { animNext = "data"; render(); };
@@ -4297,6 +4311,7 @@ async function liveLoad(news) {
       for (const k in sprayRefCache) delete sprayRefCache[k];   // hängt an allen Matches
       window.__replays = {};                                      // Replays können neu ausgewertet sein
       show();
+      if (first) openDeepLink();
       refreshClipButtons();   // neue Clips im offenen Match-Fenster anzeigen
       if (!first && news && news.length) {
         const n = news[news.length - 1];

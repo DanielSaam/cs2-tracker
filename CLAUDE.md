@@ -17,6 +17,7 @@ Linux-Test über WSL: Projekt nach `~` kopieren (nicht `/mnt/d`, sonst kollidier
 | Ingame-Daten aus CS2 (GSI), Reiter Ingame, Kauf-Tipp | `docs/gsi.md` |
 | KI-Coach, Gesamtbild/Ziele, `METRICS` | `docs/coach.md` |
 | Clips (CS2-VConsole + OBS) | `docs/clips.md` |
+| Android-App: Plan, Schnittstelle `/api/v1`, Kopplung per Token | `docs/android.md` |
 | Dashboard-Aufbau, Handy-Layout, Trophäen, Wochen-Rückblick | `docs/dashboard.md` |
 | `diagnose*.py`, `cheat_check.py` | `docs/diagnose.md` |
 | PyInstaller, Installer, Releases, `APP_VERSION` | `docs/release.md` |

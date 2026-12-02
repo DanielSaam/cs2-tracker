@@ -42,8 +42,9 @@ from html import unescape as html_unescape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-APP_VERSION = "1.0.0"   # Programmversion (Releases: Tag v<APP_VERSION>); unabhängig von DATA_VERSION
+APP_VERSION = "1.1.0"   # Programmversion (Releases: Tag v<APP_VERSION>); unabhängig von DATA_VERSION
 APP_NAME = "CS2-Tracker"
+API_VERSION = 1         # Schnittstelle /api/v1/* für die Android-App; erhöhen, wenn sich Felder inkompatibel ändern
 FROZEN = bool(getattr(sys, "frozen", False))   # als Programm verpackt (PyInstaller)
 # Programmordner: Skripte bzw. die verpackte Exe. Nur lesen – nach einer Installation fehlt dort das Schreibrecht.
 BASE = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent
@@ -2925,9 +2926,74 @@ def page_consts() -> dict:
     return {
         "metrics": {k: {"label": v[0], "fmt": v[1], "higher": v[2], "ref": v[3], "min": v[4]} for k, v in METRICS.items()},
         "ALONE_M": ALONE_M, "OVERPEEK_S": OVERPEEK_S, "SESSION_GAP_H": SESSION_GAP_H, "LATE_FROM": LATE_FROM,
-        "RANK_PREMIER": RANK_PREMIER, "OVERVIEW_MIN": OVERVIEW_MIN,
+        "RANK_PREMIER": RANK_PREMIER, "OVERVIEW_MIN": OVERVIEW_MIN, "QUAL_MEH": QUAL_MEH,
         "BUY": BUY_RULES, "GSI_STALE_S": GSI_STALE_S, "BOMB": {"timer": BOMB_TIMER_S, **DEFUSE_S},
         "ROUND": {"time": ROUND_TIME_S, "freeze": FREEZE_S}, "ANTI_ECO": ANTI_ECO_MIN,
+    }
+
+
+# --------------------------------------------------------------------------- Schnittstelle für die Android-App
+APP_FORM_N = 10      # Formkurve: so viele letzte Matches (wie lastCard() im Dashboard)
+APP_HIGHLIGHTS = 3   # beste Highlights des letzten Matches
+
+
+def match_mode_of(m: dict) -> str | None:
+    """Spielmodus wie modeOf() im Dashboard (ältere Daten ohne "mode": aus dem Rang-Typ)."""
+    return m.get("mode") or {11: "premier", 12: "competitive", 7: "wingman"}.get((m.get("cs") or {}).get("type"))
+
+
+def metric_quality(key: str, v: float | None) -> str:
+    """good/meh/bad wie quality() im Dashboard ("" ohne Wert)."""
+    if v is None:
+        return ""
+    sc = metric_score(key, v)
+    return "good" if sc >= 0 else "meh" if sc >= -QUAL_MEH else "bad"
+
+
+def app_match_row(m: dict) -> dict:
+    """Schlanke Zeile für Listen: nur Kopfdaten, keine Runden, Highlights oder Wege."""
+    r, k = m.get("rounds") or 0, m.get("kills") or 0
+    return {"file": m.get("file"), "date": m.get("date"), "map": m.get("map"), "mode": match_mode_of(m),
+            "result": m.get("result"), "rounds_won": m.get("rounds_won"), "rounds_lost": m.get("rounds_lost"),
+            "kills": m.get("kills"), "deaths": m.get("deaths"), "assists": m.get("assists"),
+            "adr": (m.get("damage") or 0) / r if r else None, "hs": (m.get("hs") or 0) / k if k else None,
+            "rating": m.get("rating"), "cs": m.get("cs"), "coach": bool(m.get("coach")),
+            "replay": bool(m.get("replay")), "clips": len(m.get("clips") or {})}
+
+
+def app_summary(payload: dict) -> dict:
+    """Fertig berechnete Startseite für die App (/api/v1/summary). Die App zeigt nur an und rechnet nichts nach,
+    damit es neben dem Dashboard keine zweite Stelle mit eigenen Formeln gibt. Kennzahlen über dieselben Matches
+    wie das Gesamtbild des Coaches (overview_findings)."""
+    ms = [m for m in payload["matches"] if m.get("date")]
+    last = None
+    if ms:
+        m, prev = ms[-1], ms[-1 - APP_FORM_N:-1]
+        last = dict(app_match_row(m), prev_rating=coach_stats(prev)["rating"] if prev else None, prev_n=len(prev),
+                    highlights=sorted(m.get("highlights") or [], key=lambda h: -(h.get("score") or 0))[:APP_HIGHLIGHTS])
+    metrics = {}
+    if ms:
+        fd = overview_findings(ms)
+        for r in fd["rows"]:
+            k = r["key"]
+            label, f, higher, ref, need, unit = METRICS[k]
+            metrics[k] = {"label": label, "fmt": f, "higher": higher, "ref": ref, "min": need, "unit": unit,
+                          "value": r["value"], "n": r["n"], "conf": r["conf"], "score": r["score"],
+                          "quality": metric_quality(k, r["value"]), "trend": r["trend"] and r["trend"][2]}
+        window = len(fd["win"])
+    else:
+        window = 0
+    ov = payload.get("overview")
+    return {
+        "api": API_VERSION, "app_version": APP_VERSION, "generated": payload.get("generated"),
+        "live_version": payload.get("live_version"), "player": payload.get("player"), "steamid": payload.get("steamid"),
+        "total": len(ms), "last": last,
+        "form": [{k: v for k, v in app_match_row(m).items() if k in ("file", "date", "map", "result", "rounds_won",
+                                                                     "rounds_lost", "rating")} for m in ms[-APP_FORM_N:]],
+        "metrics": metrics, "metrics_window": window,
+        "goals": payload.get("goals") or [],
+        "overview": ov and {k: ov.get(k) for k in ("text", "created", "model", "matches", "until", "goal")},
+        "matches": [app_match_row(m) for m in reversed(ms)],     # neueste zuerst
     }
 
 
@@ -3344,6 +3410,7 @@ METRICS = {
     "flash_eff": ("wirksame Flashes", "pct", True, 0.40, 15, "Flashes"),
     "flash_rate": ("Flashes pro Runde", "num", True, 0.30, 100, "Runden"),
 }
+QUAL_MEH = 0.08     # bis zu diesem relativen Abstand unter dem Richtwert gilt eine Kennzahl als „knapp“ (Farbe meh)
 
 
 def metric_fmt(key: str, v: float | None) -> str:
@@ -5484,6 +5551,7 @@ class Live:
         self.stop = threading.Event()
         self.version = 0
         self.payload = b"null"
+        self.app_summary, self.app_summary_gz, self.app_matches = b"null", b"", {}
         self.payload_gz = b""
         self.known: set[str] = set()    # ausgewertete oder übersprungene Demos (aktuelle Datenversion)
         self.failed: set[str] = set()   # mit Fehler abgebrochen -> erst nach Neustart oder geänderter Datei wieder
@@ -5520,7 +5588,7 @@ class Live:
         self.download_update = download_update
         self.launch_installer = launch_installer
         self.quit = lambda: os._exit(0)       # nach dem Start des Installers: Port und Dateien freigeben
-        self.status = {"app": "cs2-tracker", "app_version": APP_VERSION, "busy": "", "msg": "", "checked": "", "cs2": False,
+        self.status = {"app": "cs2-tracker", "app_version": APP_VERSION, "api": API_VERSION, "busy": "", "msg": "", "checked": "", "cs2": False,
                        "auto_download": bool(cfg.get("auto_download")), "version": 0,
                        "coach_model": str(cfg.get("coach_model") or ""), "coach": "", "clip": ""}
 
@@ -5562,7 +5630,8 @@ class Live:
     def lan_state(self) -> dict:
         """Für den Dialog „Handy verbinden“ am PC (nie an Geräte im LAN)."""
         with self.lock:
-            devs = [{"id": d["id"], "name": d["name"], "added": d.get("added", ""), "seen": self.lan_seen.get(d["id"], "")}
+            devs = [{"id": d["id"], "name": d["name"], "added": d.get("added", ""), "seen": self.lan_seen.get(d["id"], ""),
+                     "client": d.get("client", "browser")}
                     for d in self.cfg.get("lan_devices") or []]
             pin = dict(self.pair) if self.pair and self.pair["until"] > time.time() else None
         ips = lan_ips()
@@ -5617,8 +5686,8 @@ class Live:
             self.pair = {"pin": f"{secrets.randbelow(1_000_000):06d}", "until": time.time() + LAN_PIN_S, "tries": 0}
         return self.lan_state()
 
-    def lan_pair(self, pin: str, name: str) -> tuple[str | None, str]:
-        """PIN gegen ein Token tauschen. (Token, "") oder (None, Fehlermeldung)."""
+    def lan_pair(self, pin: str, name: str, client: str = "browser") -> tuple[str | None, str]:
+        """PIN gegen ein Token tauschen. (Token, "") oder (None, Fehlermeldung). client: "browser" oder "app"."""
         import hmac
         with self.lock:
             p = self.pair
@@ -5634,7 +5703,8 @@ class Live:
             self.pair = None
             token = secrets.token_urlsafe(32)
             dev = {"id": secrets.token_hex(4), "name": (name or "Gerät").strip()[:40] or "Gerät",
-                   "added": datetime.now().isoformat(timespec="minutes"), "hash": lan_hash(token)}
+                   "added": datetime.now().isoformat(timespec="minutes"), "hash": lan_hash(token),
+                   "client": "app" if client == "app" else "browser"}
             self.cfg["lan_devices"] = list(self.cfg.get("lan_devices") or []) + [dev]
             save_config(self.cfg)
         self.log(f"Gerät gekoppelt: {dev['name']}")
@@ -5697,6 +5767,10 @@ class Live:
             payload["live_version"] = self.version
             self.payload = json.dumps(payload, ensure_ascii=False).encode("utf-8")
             self.payload_gz = _gzip.compress(self.payload, 5)
+            # Android-App: fertige Startseite und Matches einzeln (statt der ganzen Daten auf einmal)
+            self.app_summary = json.dumps(app_summary(payload), ensure_ascii=False).encode("utf-8")
+            self.app_summary_gz = _gzip.compress(self.app_summary, 5)
+            self.app_matches = {m["file"]: m for m in payload["matches"]}
             self.known = known
             self.status["version"] = self.version
             version = self.version
@@ -6034,7 +6108,11 @@ class LiveHandler(BaseHTTPRequestHandler):
         return ""
 
     def _token(self) -> str | None:
+        """Token des Geräts: von der App als „Authorization: Bearer …“, vom Browser als Cookie."""
         from http.cookies import CookieError, SimpleCookie
+        auth = (self.headers.get("Authorization") or "").strip()
+        if auth[:7].lower() == "bearer ":
+            return auth[7:].strip() or None
         try:
             c = SimpleCookie(self.headers.get("Cookie") or "")
         except CookieError:
@@ -6094,6 +6172,8 @@ class LiveHandler(BaseHTTPRequestHandler):
             return self._send(200, raw, "application/json; charset=utf-8")
         if path == "/api/status":
             return self._json(self.live.snapshot())
+        if path.startswith("/api/v1/"):
+            return self._app_api(path[8:])
         if path == "/api/update":
             if who != "local":
                 return self._send(403, b"Nur am PC")
@@ -6118,6 +6198,23 @@ class LiveHandler(BaseHTTPRequestHandler):
                 return self._send(200, f.read_bytes(), LIVE_TYPES[m.group(3)])
         if path.startswith("/clips/") and CLIP_FILE.fullmatch(path[7:]):
             return self._video(CLIP_DIR / path[7:])
+        self._send(404, b"Nicht gefunden")
+
+    def _app_api(self, name: str) -> None:
+        """Schnittstelle für die Android-App (Version API_VERSION, nur lesend). Zugriff wie /api/data."""
+        if name == "summary":
+            with self.live.lock:
+                raw, gz = self.live.app_summary, self.live.app_summary_gz
+            if gz and "gzip" in (self.headers.get("Accept-Encoding") or ""):
+                return self._send(200, gz, "application/json; charset=utf-8", {"Content-Encoding": "gzip"})
+            return self._send(200, raw, "application/json; charset=utf-8")
+        if name == "match":
+            file = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("file", [""])[0]
+            with self.live.lock:
+                m = self.live.app_matches.get(file)
+            if m is None:
+                return self._json({"ok": False, "msg": "Match nicht gefunden"}, 404)
+            return self._json(m)
         self._send(404, b"Nicht gefunden")
 
     def _video(self, f: Path) -> None:
@@ -6189,10 +6286,14 @@ class LiveHandler(BaseHTTPRequestHandler):
         if path == "/api/pair":
             if who != "lan":
                 return self._json({"ok": False, "msg": "Am PC ist keine Kopplung nötig."}, 400)
-            token, msg = self.live.lan_pair(str(body.get("pin") or ""), str(body.get("name") or ""))
+            app = body.get("client") == "app"
+            token, msg = self.live.lan_pair(str(body.get("pin") or ""), str(body.get("name") or ""),
+                                            "app" if app else "browser")
             if not token:
                 return self._json({"ok": False, "msg": msg}, 403)
-            body_ok = json.dumps({"ok": True}).encode("utf-8")
+            # Die App braucht das Token selbst (Kopfzeile Authorization); der Browser bekommt es nur als HttpOnly-Cookie.
+            # Das Cookie geht auch an die App: damit läuft das eingebettete Dashboard (WebView) ohne zweite Kopplung.
+            body_ok = json.dumps({"ok": True, "token": token, "api": API_VERSION} if app else {"ok": True}).encode("utf-8")
             return self._send(200, body_ok, "application/json; charset=utf-8", {"Set-Cookie": lan_cookie(token)})
         if path == "/api/update":
             if body.get("check"):

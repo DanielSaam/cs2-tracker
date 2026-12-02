@@ -72,6 +72,9 @@
 - Gerät im LAN: ungekoppelt nur `/pair` und `POST /api/pair`, `/` leitet nach `/pair` um, alles andere 401. Gekoppelt
   alle GET außer `/api/lan` und `/api/clip-check`; **jedes andere POST 403** (nur lesend). Seite mit
   `/*__REMOTE__*/false` → `true`; im JS `CAN = LIVE && !REMOTE` für alle Knöpfe, die etwas auslösen.
+- Android-App: Kopplung mit `"client": "app"` gibt das Token zusätzlich im JSON zurück, danach
+  `Authorization: Bearer <Token>` statt Cookie (`_token()` nimmt beides). Gleiche Rechte wie der Browser am Handy.
+  Details und `/api/v1/*`: `docs/android.md`.
 - Entfernen (`{"remove": id}`) oder Ausschalten beendet offene SSE-Verbindungen der Geräte (Prüfung bei jedem Ereignis
   oder Ping). Das Dashboard am Handy geht bei 401 (Daten oder abgelehnte SSE) zurück nach `/pair`.
 - Ohne aktive PIN zeigt der Dialog die Adresse als QR-Code (`qr_url`): gekoppelte Handys öffnen damit direkt das
