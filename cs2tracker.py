@@ -42,7 +42,7 @@ from html import unescape as html_unescape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-APP_VERSION = "1.1.0"   # Programmversion (Releases: Tag v<APP_VERSION>); unabhängig von DATA_VERSION
+APP_VERSION = "1.2.0"   # Programmversion (Releases: Tag v<APP_VERSION>); unabhängig von DATA_VERSION
 APP_NAME = "CS2-Tracker"
 API_VERSION = 1         # Schnittstelle /api/v1/* für die Android-App; erhöhen, wenn sich Felder inkompatibel ändern
 FROZEN = bool(getattr(sys, "frozen", False))   # als Programm verpackt (PyInstaller)

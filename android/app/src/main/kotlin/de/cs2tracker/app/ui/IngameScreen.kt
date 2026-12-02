@@ -48,6 +48,7 @@ import de.cs2tracker.app.data.BuyTip
 import de.cs2tracker.app.data.EnemyEcon
 import de.cs2tracker.app.data.GsiBomb
 import de.cs2tracker.app.data.GsiState
+import de.cs2tracker.app.data.MIN_PC_VERSION
 import kotlinx.coroutines.delay
 
 /**
@@ -90,6 +91,7 @@ fun IngameScreen(model: AppModel, adrRef: Double?, padding: PaddingValues) {
         }
         val clockLeft = s.clock?.left?.let { it - age }
         item { HeadCard(s, clockLeft, bombLeft) }
+        if (model.pcOld) item { OldPcCard() }
         if (s.map.phase == "gameover") {
             item { EndCard(s) }
             item { MatchCard(s, adrRef) }
@@ -161,12 +163,21 @@ private fun IdleCard(model: AppModel, s: GsiState?, age: Double) {
             else -> "Letzte Daten vor ${agoText(age)}, CS2 ist wohl geschlossen."
         }
         Muted(st)
+        if (model.pcOld) Muted(OLD_PC)
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Box(Modifier.width(8.dp).height(8.dp).background(if (model.live) C.good else C.bad, RoundedCornerShape(4.dp)))
             Muted(if (model.live) "Live-Verbindung zum PC steht" else "Keine Live-Verbindung zum PC (versuche es weiter …)")
         }
         VibrateSwitch(model)
     }
+}
+
+private val OLD_PC = "Das PC-Programm ist älter als $MIN_PC_VERSION: Rundenuhr, Bombentimer und Kauf-Tipp fehlen. " +
+    "Bitte am PC aktualisieren (Update-Knopf im Dashboard)."
+
+@Composable
+private fun OldPcCard() {
+    Card(title = "PC-Programm zu alt") { Text(OLD_PC, fontSize = 14.sp) }
 }
 
 @Composable

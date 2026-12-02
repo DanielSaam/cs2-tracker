@@ -55,8 +55,11 @@ Code im Ordner `android/` (Gradle, eigenes Projekt neben dem Python-Teil). UI-Te
 ## Schnittstelle `/api/v1` (`API_VERSION` = 1, nur lesend)
 
 `/api/status` enthält `"api": API_VERSION`. Die App vergleicht und meldet „PC-Programm aktualisieren“, statt mit
-unbekannten Feldern abzustürzen. Erste PC-Version mit `/api/v1`: 1.1.0 (`MIN_PC_VERSION` in der App, nur für
-die Meldung). `API_VERSION` nur bei inkompatiblen Änderungen erhöhen; neue Felder sind kein Grund.
+unbekannten Feldern abzustürzen. Erste PC-Version mit `/api/v1`: 1.1.0. `MIN_PC_VERSION` in der App = 1.2.0
+(Rundenuhr, Bombentimer, Kauf-Tipp in `/api/gsi`): Ist `app_version` aus `/api/status` älter, laufen Übersicht und
+Matches weiter, die App zeigt einmal einen Hinweis (weggeklickt kommt er bis zu einem anderen Text nicht wieder) und
+im Reiter Ingame eine Karte „PC-Programm zu alt“. Bei neuen Server-Feldern, die die App braucht: `APP_VERSION`
+erhöhen und `MIN_PC_VERSION` mitziehen. `API_VERSION` nur bei inkompatiblen Änderungen erhöhen; neue Felder sind kein Grund.
 Alle Felder können fehlen oder `null` sein (alte Matches ohne Demo behalten alte Daten).
 
 ### `GET /api/v1/summary`

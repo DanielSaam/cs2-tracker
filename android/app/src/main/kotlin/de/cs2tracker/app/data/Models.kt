@@ -18,8 +18,27 @@ val ApiJson = Json {
 /** Höchste Schnittstellen-Version, die diese App versteht (API_VERSION in cs2tracker.py). */
 const val API_VERSION = 1
 
-/** Erste Version des PC-Programms mit dieser Schnittstelle (für die Meldung „PC-Programm zu alt“). */
-const val MIN_PC_VERSION = "1.1.0"
+/**
+ * Version des PC-Programms, die alles liefert, was die App zeigt (für die Meldung „PC-Programm zu alt“).
+ * 1.1.0: erste mit /api/v1; 1.2.0: Rundenuhr, Bombentimer und Kauf-Tipp in /api/gsi (Reiter Ingame).
+ */
+const val MIN_PC_VERSION = "1.2.0"
+
+/** true, wenn Version [v] („1.1.0“) älter ist als [min]. Unlesbare Versionen gelten als nicht älter. */
+fun versionOlder(v: String?, min: String): Boolean {
+    fun parts(x: String): List<Int>? {
+        val p = x.trim().removePrefix("v").split('.').map { it.takeWhile(Char::isDigit).toIntOrNull() }
+        return if (p.any { it == null }) null else p.filterNotNull()
+    }
+    val a = v?.let { parts(it) } ?: return false
+    val b = parts(min) ?: return false
+    for (i in 0 until maxOf(a.size, b.size)) {
+        val x = a.getOrElse(i) { 0 }
+        val y = b.getOrElse(i) { 0 }
+        if (x != y) return x < y
+    }
+    return false
+}
 
 @Serializable
 data class Status(

@@ -23,6 +23,7 @@ import de.cs2tracker.app.data.MIN_PC_VERSION
 import de.cs2tracker.app.data.PairLink
 import de.cs2tracker.app.data.Store
 import de.cs2tracker.app.data.Summary
+import de.cs2tracker.app.data.versionOlder
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -54,6 +55,11 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     var error by mutableStateOf<String?>(null)
         private set
     var hint by mutableStateOf<String?>(null)   // z. B. Programm am PC zu alt
+        private set
+    /** Weggeklickter Hinweis: kommt beim nächsten Aktualisieren nicht wieder, bis sich der Text ändert. */
+    private var dismissedHint: String? = null
+    /** PC-Programm älter als [MIN_PC_VERSION]: Übersicht geht, im Reiter Ingame fehlen Rundenuhr und Bombentimer. */
+    var pcOld by mutableStateOf(false)
         private set
 
     val stack = mutableStateListOf<Screen>(Screen.Home)
@@ -112,11 +118,15 @@ class AppModel(app: Application) : AndroidViewModel(app) {
             try {
                 val api = api()
                 val st = api.status()
-                hint = when {
+                pcOld = st.api == null || versionOlder(st.app_version, MIN_PC_VERSION)
+                val h = when {
                     st.api == null -> "Das PC-Programm ist zu alt für die App. Bitte am PC auf Version $MIN_PC_VERSION oder neuer aktualisieren (Update-Knopf im Dashboard)."
                     st.api > API_VERSION -> "Das PC-Programm ist neuer als die App. Bitte die App aktualisieren."
+                    pcOld -> "Das PC-Programm (${st.app_version}) ist älter als $MIN_PC_VERSION: Im Reiter Ingame fehlen " +
+                        "Rundenuhr, Bombentimer und Kauf-Tipp. Bitte am PC aktualisieren (Update-Knopf im Dashboard)."
                     else -> null
                 }
+                hint = h?.takeIf { it != dismissedHint }
                 if (st.api != null && st.api <= API_VERSION) {
                     val (s, raw) = api.summary()
                     summary = s
@@ -247,6 +257,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun dismissHint() {
+        dismissedHint = hint
         hint = null
     }
 }
