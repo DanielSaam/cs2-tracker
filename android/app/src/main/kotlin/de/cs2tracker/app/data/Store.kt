@@ -21,6 +21,11 @@ class Store(context: Context) {
 
     val paired: Boolean get() = base != null && token != null
 
+    /** Vibration beim Bombentimer (Legen, „nur mit Kit“, „zu spät“). */
+    var vibrate: Boolean
+        get() = prefs.getBoolean("vibrate", true)
+        set(v) = prefs.edit().putBoolean("vibrate", v).apply()
+
     fun unpair() {
         prefs.edit().remove("token").apply()
         cacheFile.delete()

@@ -1240,22 +1240,57 @@ def gsi_tests(work: Path) -> None:
     def bomb(bomb_state, now, cd=None):
         p = gsi_packet(None, "live", "live", 5, bomb=bomb_state)
         p["phase_countdowns"] = {"phase": "bomb", "phase_ends_in": cd} if cd is not None else {"phase": "live", "phase_ends_in": "60.0"}
-        return g.update(p, now=now)[0]["round"]["planted"]
+        s = g.update(p, now=now)[0]
+        bt.append(s["bomb_timer"] and s["bomb_timer"]["left"])
+        return s["round"]["planted"]
+    bt = []
     pl = [bomb(None, 100), bomb("planted", 110), bomb("planted", 115), bomb("planted", 116, "30.0"), bomb("planted", 117),
           bomb("planted", 118, "kaputt"), bomb("defused", 120), bomb("planted", 130)]
     check(pl == [None, 0.0, 5.0, 10.0, 11.0, 12.0, None, 0.0], f"GSI: Bombentimer {pl}")
+    # Restzeit für Dashboard und App fertig gerechnet (BOMB_TIMER_S minus Zeit seit dem Legen)
+    check(bt == [None] + [t.BOMB_TIMER_S - x if x is not None else None for x in pl[1:]], f"GSI: Bomben-Restzeit {bt}")
+    check(t.gsi_bomb({"round": {"bomb": "planted", "planted": 31.5}}) == {"left": 8.5, "timer": t.BOMB_TIMER_S, "kit": 5, "nokit": 10},
+          "GSI: Bomben-Grenzen fehlen")
     # Rundenuhr: Phasenbeginn nur, wenn der Wechsel zu sehen war; Kaufzeit wird gemessen; Restzeit von CS2 hat Vorrang
     g = t.GameState()
     def clock(rphase, now, cd=None):
         p = gsi_packet(None, "live", rphase, 5)
         p["phase_countdowns"] = {"phase": rphase, "phase_ends_in": cd} if cd is not None else {}
-        r = g.update(p, now=now)[0]["round"]
+        s = g.update(p, now=now)[0]
+        cl.append(s["clock"] and s["clock"]["left"])
+        r = s["round"]
         return r["since"], r["left"], r["freeze_len"]
+    cl = []
     ck = [clock("live", 90), clock("over", 95), clock("freezetime", 100), clock("freezetime", 105), clock("live", 117),
           clock("live", 127), clock("live", 128, "80.5"), clock("over", 130, "5")]
     check(ck == [(None, None, None), (0.0, None, None), (0.0, None, None), (5.0, None, None), (0.0, None, 17.0),
                  (10.0, None, 17.0), (11.0, 80.5, 17.0), (0.0, None, 17.0)], f"GSI: Rundenuhr {ck}")
-    check(set(t.page_consts()["ROUND"]["time"]) == set(t.page_consts()["ROUND"]["freeze"]), "GSI: Rundenzeit/Kaufzeit-Modi verschieden")
+    # Restzeit: ohne gesehenen Beginn keine Uhr, Kaufzeit 15 s (FREEZE_S), danach gemessene Kaufzeit/Rundenzeit,
+    # Restzeit von CS2 hat Vorrang, im Rundenende keine Uhr
+    R, F = t.ROUND_TIME_S["competitive"], t.FREEZE_S["competitive"]
+    check(cl == [None, None, F - 0.0, F - 5.0, R - 0.0, R - 10.0, 80.5, None], f"GSI: Rundenuhr-Restzeit {cl}")
+    check(set(t.ROUND_TIME_S) == set(t.FREEZE_S), "GSI: Rundenzeit/Kaufzeit-Modi verschieden")
+    clk = lambda **kw: t.gsi_clock({"map": {"phase": "live", "mode": kw.pop("mode", "competitive")},
+                                    "round": {"phase": "live", "since": 5.0, "left": None, **kw}})
+    check(clk(bomb="planted") is None and clk(mode="deathmatch") is None and clk(phase="freezetime", freeze_len=20.0)["left"] == 15.0,
+          "GSI: Rundenuhr mit Bombe/Deathmatch/gemessener Kaufzeit falsch")
+    # Kauf-Tipp (buy_tip(), wie zuvor buyTip() im Dashboard): Preise aus BUY_RULES
+    B = t.BUY_RULES
+    def tip(money, rnd=5, rphase="freezetime", side="T", loss=0, mode="premier", phase="live", n=None):
+        m = {"mode": mode, "phase": phase, "round": rnd, "ct_loss": loss, "t_loss": loss}
+        b = t.buy_tip({"map": m, "me": {"team": side, "money": money}, "round": {"phase": rphase, "n": n}})
+        return b and b["k"]
+    full, bonus2 = B["full"]["T"], min(B["loss_base"] + 2 * B["loss_step"], B["loss_max"])
+    tk = [tip(800, 0), tip(800, 12), tip(9000, 11), tip(9000, 23), tip(full), tip(full - 1, side="CT", loss=4),
+          tip(full - bonus2, loss=2), tip(B["force_min"]), tip(B["force_min"] - 1), tip(9000, 26), tip(9000, 27),
+          tip(800, 11, "over", n=12), tip(9000, rphase="live"), tip(9000, phase="warmup"), tip(9000, mode="deathmatch"),
+          tip(9000, side=""), tip(800, 12, mode="scrimcomp2v2")]
+    # Wingman (8 Runden pro Hälfte): Runde 12 ist weder Pistolenrunde noch letzte vor dem Reset
+    check(tk == ["pistol", "pistol", "all", "all", "full", "eco", "eco", "force", "eco", "all", "full",
+                 "pistol", None, None, None, None, "eco"], f"GSI: Kauf-Tipp {tk}")
+    b = t.buy_tip({"map": {"mode": "premier", "phase": "live", "round": 5, "t_loss": 1}, "me": {"team": "T", "money": 2800},
+                   "round": {"phase": "over", "n": 6}})
+    check(b["t"].startswith("Nächste Runde: ") and "$4.700" in b["t"] and "$1.900" in b["t"], f"GSI: Kauf-Tipp-Text {b}")
     # Namen schickt CS2 HTML-kodiert (vom Nutzer im echten Spiel gesehen), die Seite kodiert selbst
     p = gsi_packet(None)
     p["player"]["name"] = "-&gt;danzn&lt;- &amp; Co"
@@ -1263,7 +1298,6 @@ def gsi_tests(work: Path) -> None:
     p = gsi_packet(None, mine=False)
     p["player"]["name"] = "Ul&quot;ric"
     check(me_name == "->danzn<- & Co" and g.update(p)[0]["spec"] == 'Ul"ric', f"GSI: Name nicht dekodiert {me_name!r}")
-    check(t.page_consts()["BOMB"] == {"timer": t.BOMB_TIMER_S, "kit": 5, "nokit": 10}, "GSI: Bomben-Konstanten fehlen")
 
     # Gegner-Wirtschaft: Geld pro Spieler aus den Rundenergebnissen nachgerechnet (Werte aus ECON/BUY_RULES)
     E, B = t.ECON, t.BUY_RULES
@@ -1377,7 +1411,10 @@ def gsi_tests(work: Path) -> None:
             s = st["state"]
             check(s["rounds"] == [[4, 101, 1, 1]] and s["adr"] == 101.0 and s["round"]["bomb"] == "planted"
                   and s["round"]["planted"] == 0.0
-                  and 0 <= st["age"] < 5 and st["setup"]["ok"], f"GSI: Zustand über HTTP {st}")
+                  and 0 <= st["age"] < 5 and st["setup"]["ok"] and st["stale_s"] == t.GSI_STALE_S
+                  # gelegt im Rundenende: Bombentimer läuft, keine Rundenuhr, Kauf-Tipp für die nächste Runde
+                  and s["bomb_timer"]["left"] == t.BOMB_TIMER_S and s["clock"] is None
+                  and s["buy"]["t"].startswith("Nächste Runde: "), f"GSI: Zustand über HTTP {st}")
             check("CS2 sendet Ingame-Daten." in buf.getvalue() and "Match auf de_mirage erkannt" in buf.getvalue(),
                   "GSI: Konsolenmeldung fehlt")
 
@@ -1423,6 +1460,10 @@ def gsi_tests(work: Path) -> None:
             ae = [m["econ"]["anti_eco"] for m in ms if m.get("econ")]
             check(here["anti_eco"] == [sum(a[0] for a in ae), sum(a[1] for a in ae)] and here["anti_eco"][0] > 0,
                   f"GSI: Anti-Eco-Bilanz {here['anti_eco']}")
+            A = t.ANTI_ECO_MIN
+            weak = here["anti_eco"][0] >= A["rounds"] and here["anti_eco"][1] / here["anti_eco"][0] < A["rate"]
+            check(here["anti_eco_weak"] is weak and t._anti_eco_weak(A["rounds"], 0) and not t._anti_eco_weak(A["rounds"] - 1, 0)
+                  and not t._anti_eco_weak(10, 10), f"GSI: Anti-Eco-Schwäche {here['anti_eco']} {here['anti_eco_weak']}")
 
             # Handy im LAN: Pakete von dort abgewiesen, Zustand lesbar, aber ohne Pfade und ohne Einrichtung
             class Phone(live.handler_cls):
@@ -1972,10 +2013,11 @@ def dashboard_checks(html: str) -> None:
         check(f'REF("{k}")' in tips, f"tips(): Richtwert {k} nicht aus Python")
     check(not re.search(r"[<>]=?\s*(0\.4|0\.7|75|0\.45|0\.35|0\.2|0\.15|0\.25|0\.3|1\.5|6)\b", tips.split("const wd")[0]),
           "tips(): fest eingetragener Richtwert übrig")
-    # Ingame-Reiter (nur Live): Kauf-Regeln aus Python, keine Preise im JS
-    buy = html[html.index("function buyTip("):html.index("function igPhase(")]
-    check('data-tab="ingame"' in html and 'addEventListener("gsi"' in html and "CONST.BUY" in buy
-          and not re.search(r"\b(4300|4900|1400|3400|2000|500)\b", buy), "Dashboard: Ingame-Reiter fehlt oder Preise fest im JS")
+    # Ingame-Reiter (nur Live): Kauf-Tipp, Uhr und Bombe aus dem Snapshot (Python rechnet, die App nutzt dieselben Werte)
+    ig = html[html.index("function igClockLeft("):html.index("function igPhase(")]
+    check('data-tab="ingame"' in html and 'addEventListener("gsi"' in html and "s.buy" in ig and "IG.clock" in ig
+          and "IG.bomb_timer" in ig and not re.search(r"\b(4300|4900|1400|3400|2000|500|40|115)\b", ig),
+          "Dashboard: Ingame-Reiter fehlt oder Regeln/Zeiten fest im JS")
     # metric_values() und coach_stats() zählen gleich
     con = t.db()
     ms = t.load_matches(con, ME)

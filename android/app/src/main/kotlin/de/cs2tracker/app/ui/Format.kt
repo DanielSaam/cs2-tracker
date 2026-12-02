@@ -66,6 +66,50 @@ fun buyText(b: String?): String = when (b) {
     else -> ""
 }
 
+// ---- Ingame
+
+/** Geldbetrag wie igMoney() im Dashboard: $4.100 */
+fun money(v: Int?): String {
+    val n = v ?: 0
+    val s = kotlin.math.abs(n).toString().reversed().chunked(3).joinToString(".").reversed()
+    return (if (n < 0) "-$" else "$") + s
+}
+
+/** Rundenuhr m:ss, aufgerundet wie igClockTick(). */
+fun clockText(left: Double): String {
+    val l = kotlin.math.ceil(left.coerceAtLeast(0.0)).toInt()
+    return String.format(Locale.ROOT, "%d:%02d", l / 60, l % 60)
+}
+
+/** Bombentimer: 0 = ohne Kit entschärfbar, 1 = nur mit Kit, 2 = zu spät (Grenzen vom Server). */
+fun bombStage(left: Double, b: de.cs2tracker.app.data.GsiBomb): Int = when {
+    left > b.nokit -> 0
+    left > b.kit -> 1
+    else -> 2
+}
+
+/** „3 min“, „2 h“ wie igIdle() im Dashboard. */
+fun agoText(seconds: Double): String =
+    if (seconds < 3600) "${maxOf(1, Math.round(seconds / 60).toInt())} min" else "${Math.round(seconds / 3600)} h"
+
+private val ITEMS = mapOf(
+    "flashbang" to "Flash", "smokegrenade" to "Smoke", "molotov" to "Molotov", "incgrenade" to "Brandgranate",
+    "decoy" to "Decoy", "hegrenade" to "HE", "c4" to "C4", "taser" to "Zeus",
+    "ak47" to "AK-47", "m4a1" to "M4A4", "m4a1_silencer" to "M4A1-S", "awp" to "AWP", "deagle" to "Desert Eagle",
+    "glock" to "Glock-18", "hkp2000" to "P2000", "usp_silencer" to "USP-S", "p250" to "P250", "fiveseven" to "Five-SeveN",
+    "tec9" to "Tec-9", "cz75a" to "CZ75-Auto", "elite" to "Dual Berettas", "revolver" to "R8", "galilar" to "Galil AR",
+    "famas" to "FAMAS", "sg556" to "SG 553", "aug" to "AUG", "ssg08" to "SSG 08", "mac10" to "MAC-10", "mp9" to "MP9",
+    "mp7" to "MP7", "mp5sd" to "MP5-SD", "ump45" to "UMP-45", "p90" to "P90", "bizon" to "PP-Bizon", "nova" to "Nova",
+    "xm1014" to "XM1014", "mag7" to "MAG-7", "sawedoff" to "Sawed-Off", "m249" to "M249", "negev" to "Negev",
+    "g3sg1" to "G3SG1", "scar20" to "SCAR-20",
+)
+
+/** Waffe oder Granate ohne „weapon_“ lesbar. */
+fun itemName(w: String): String {
+    val k = w.removePrefix("weapon_")
+    return ITEMS[k] ?: k.replaceFirstChar { it.uppercaseChar() }
+}
+
 fun goalStatusText(s: String?): String = when (s) {
     "erreicht" -> "erreicht"
     "verfehlt" -> "verfehlt"

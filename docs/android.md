@@ -13,8 +13,8 @@ nativ; Replay, Spray und Radar bleiben als eingebettetes Dashboard (WebView).
 | Phase | Inhalt | Stand |
 |---|---|---|
 | 0 | Server: Token für die App, `/api/v1/*`, API-Version, Tests | erledigt (02.12.2026) |
-| 1 | App-Gerüst, Kopplung per QR, Start, Match-Liste/-Detail, WebView, Offline-Stand | erledigt, vom Nutzer auf dem echten Handy geprüft (02.12.2026) |
-| 2 | Live per SSE, natives Ingame-HUD (Bombentimer mit Vibration, Bildschirm bleibt an) | offen |
+| 1 | App-Gerüst, Kopplung per QR, Start, Match-Liste/-Detail, WebView, Offline-Stand | erledigt; Kopplung von Hand am echten Handy geprüft (02.12.2026), QR-Scan noch nicht |
+| 2 | Live per SSE, natives Ingame-HUD (Bombentimer mit Vibration, Bildschirm bleibt an) | erledigt (02.12.2026), am echten Handy mit `gsi_sim.py` geprüft; mit echtem CS2 offen |
 | 3 | Benachrichtigungen (WorkManager), Widgets (Glance), Teilen als Bild, Clip-Player (Media3) | offen |
 | 4 | Build in GitHub Actions, signierte APK in den Releases (eigener Tag, getrennt von `APP_VERSION`) | offen |
 | 5 | optional: Fernsteuerung mit Freigabe pro Gerät, HTTPS mit Pinning, Wear OS, Play Store | offen |
@@ -87,8 +87,11 @@ Unbekannt = 404 mit JSON.
 
 ### Live
 
-Wie das Dashboard über `GET /api/events` (SSE). Ereignis `data` mit `version` → Zusammenfassung neu laden. Für das
-Ingame-HUD `GET /api/gsi` (Stand beim Öffnen) und danach SSE-Ereignis `gsi` (`docs/gsi.md`).
+Wie das Dashboard über `GET /api/events` (SSE). Ereignis `data` mit `version` → Zusammenfassung neu laden (ebenso
+`status` direkt nach dem Verbinden, falls `version` ≠ `live_version` der gespeicherten Zusammenfassung). Für das
+Ingame-HUD `GET /api/gsi` (Stand beim Öffnen, dazu `stale_s` = `GSI_STALE_S`) und danach SSE-Ereignis `gsi`
+(`docs/gsi.md`). Uhr, Bombe und Kauf-Tipp stehen fertig im Snapshot (`clock`, `bomb_timer`, `buy`, siehe
+`docs/gsi.md`), ebenso `here.anti_eco_weak`; die App zählt nur mit eigener Uhr ab dem Paket weiter (Alter `age`).
 
 ## App (`android/`)
 
@@ -101,8 +104,19 @@ Ingame-HUD `GET /api/gsi` (Stand beim Öffnen) und danach SSE-Ereignis `gsi` (`d
   eigener Rückwärts-Stapel `Screen`), `ui/` (ein Bildschirm pro Datei, `Format.kt` = Anzeige wie `fmt()`/`pct()`/
   `mapName()`/`relDay()` im Dashboard, `Theme.kt` = Farben aus `:root`).
 - Bildschirme: Kopplung (QR oder Adresse + PIN; fragt ab Android 17 `ACCESS_LOCAL_NETWORK` an), Übersicht (letztes
-  Match, Formkurve, Coach-Gesamtbild, Ziele, Kennzahlen), Matches (Filter nach Map), Match (Kopf, Runden-Zeitstrahl
-  mit Fakten wie `facts()` im Dashboard, Highlights, Scoreboard, Coach), Dashboard (WebView).
+  Match, Formkurve, Coach-Gesamtbild, Ziele, Kennzahlen), Ingame, Matches (Filter nach Map), Match (Kopf,
+  Runden-Zeitstrahl mit Fakten wie `facts()` im Dashboard, Highlights, Scoreboard, Coach), Dashboard (WebView).
+- **Live (`AppModel.startLive()`):** SSE-Verbindung nur, solange die App sichtbar ist (`LifecycleStartEffect`), im
+  Hintergrund geschlossen (kein Akku, Benachrichtigungen erst Phase 3). Abbruch → neu verbinden nach 1, 2, 4 … 15 s;
+  401 → entkoppeln. Lese-Timeout 40 s (Server pingt alle 15 s). SSE selbst geparst (`SseParser`, kein okhttp-sse).
+- **Ingame (`ui/IngameScreen.kt`)** wie der Dashboard-Reiter: Kopf mit Stand, Rundenuhr (Kaufzeit grün, ab 10 s rot),
+  Bombentimer mit Balken und Stufe (ohne Kit / nur mit Kit / zu spät), Rundenverlauf; in der Kaufzeit zuerst Kaufen
+  und Gegner, sonst zuerst „Du“; „Dieses Match“ mit Zielen und Schaden pro Runde (Richtwert ADR aus `metrics.adr.ref`
+  der Zusammenfassung); Tipps; bei `gameover` Kurzbilanz. Todesorte (Radar) nur im Dashboard.
+  - Läuft ein Match (neues `match`, Daten frisch), wechselt die App einmal aus Übersicht/Matches in den Reiter.
+  - Bildschirm bleibt an, solange der Reiter offen ist und frische Daten da sind (`View.keepScreenOn`).
+  - Vibration pro gelegter Bombe (Match + Runde) je Stufe einmal: gelegt (2 kurz), nur mit Kit (lang), zu spät (3).
+    Abschaltbar im Reiter („Vibrieren beim Bombentimer“, `Store.vibrate`).
 - Neu laden beim Öffnen und bei jeder Rückkehr in die App, dazu Wischen nach unten. Ohne Verbindung bleibt der letzte
   Stand sichtbar („Offline · Stand …“). 401 → Kopplung vergessen, zurück zur Kopplung.
 - **Direkt-Link ins Dashboard:** `/#m=<Datei>&r=<Runde>&t=<Tick>` (`openDeepLink()` im Dashboard, nach dem ersten
@@ -121,6 +135,8 @@ Ingame-HUD `GET /api/gsi` (Stand beim Öffnen) und danach SSE-Ereignis `gsi` (`d
 
 ### Testdaten
 
+`gsi.json` = `GET /api/gsi` im Rundenende nach `gsi_sim.py` und einer gelegten Bombe, ohne `setup` (Pfade) und ohne
+`here` (persönliche Werte aus der echten Datenbank).
 `app/src/test/resources/summary.json` und `match.json` stammen aus dem Live-Server mit den 8 simulierten Demos aus
 `tests/gen_demos.py` (dazu ein Ziel „HS-Quote 45 %“ über `POST /api/goal`). Neu erzeugen, wenn sich `/api/v1` ändert:
 Demos erzeugen, Tracker darauf laufen lassen, `start_live()`, beide Endpunkte abrufen.
@@ -130,6 +146,18 @@ Demos erzeugen, Tracker darauf laufen lassen, `start_live()`, beide Endpunkte ab
 - `lan_tests()`/`app_summary_checks()` in `tests/run_tests.py` (siehe `tests/README.md`).
 - Testserver mit 8 simulierten Demos: Größe der Antworten, Dashboard ohne JS-Fehler (`QUAL_MEH` jetzt aus
   `page_consts()`).
-- Vom Nutzer mit Android 17 und PC-Version 1.1.0 geprüft (02.12.2026): „alles funktioniert“ (Kopplung, App läuft).
-  Einzelheiten (Berechtigung „Geräte in der Nähe“, WebView-Login, Replay-Link, Tailscale) nicht einzeln bestätigt.
-- Vorher mit PC-Version 1.0.0: Meldung „PC-Programm zu alt“ wie vorgesehen (`/api/status` ohne `api`).
+- Echtes Handy (Samsung A55, Android 17, WLAN, 02.12.2026) gegen Testserver mit den echten Daten des Nutzers
+  (Startkonfiguration `live-app`: Port 8730, `config.json` als Kopie in `%TEMP%/cs2tracker-app`, künstlicher
+  CS2-Ordner, Handy-Zugriff an; PIN über `POST /api/lan {"pair": true}`):
+  - Kopplung von Hand: Android fragt „Geräte in der Nähe“, danach lädt die App über HTTP an die private IP → die
+    Berechtigung reicht für einfaches HTTP ins LAN. Proton Pass bot an, die PIN als Passwort zu speichern → Feld jetzt
+    `KeyboardType.Number` statt `NumberPassword`.
+  - Ingame mit `gsi_sim.py` und von Hand gesendeten Paketen (Bombe 44 s gelegt): automatischer Wechsel in den Reiter,
+    Rundenuhr, Kaufzeit-Reihenfolge, Kauf-Tipp/Gegner nachgerechnet, Bombentimer zählt, alle drei Vibrationen im
+    System-Protokoll (`dumpsys vibrator_manager`: gelegt, nach 30 s „nur mit Kit“, 5 s später „zu spät“),
+    `SCREEN_BRIGHT_WAKE_LOCK` für die App (`dumpsys power`), Kurzbilanz bei Spielende.
+  - Hintergrund schließt die SSE-Verbindung, Rückkehr baut eine neue auf (`netstat`).
+  - WebView: Dashboard öffnet ohne zweite Kopplung, Reiter Ingame zeigt dieselben Server-Werte, keine JS-Fehler im
+    Logcat.
+- Ungeprüft: QR-Scan, Tailscale, Ingame mit echtem CS2, Vibration bei stummgeschaltetem Handy
+  auf anderen Geräten (Samsung vibrierte trotz Stumm).

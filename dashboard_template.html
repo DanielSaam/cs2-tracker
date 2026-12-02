@@ -4531,7 +4531,8 @@ function lanEvent(d) {
 }
 
 // ---- Ingame (Game State Integration): CS2 schickt den Spielstand an den Tracker (POST /api/gsi), der ihn per
-// Ereignis „gsi“ weiterreicht. Gedacht fürs Handy neben der Tastatur. Preise und Kauf-Regeln kommen aus Python (CONST.BUY).
+// Ereignis „gsi“ weiterreicht. Gedacht fürs Handy neben der Tastatur. Rundenuhr, Bombentimer und Kauf-Tipp rechnet Python
+// (Snapshot: clock, bomb_timer, buy), dieselben Werte nutzt die Android-App.
 let IG = null, igAt = 0, igSetup = null, igAuto = 0, igFresh = false;
 const IG_STALE = () => CONST.GSI_STALE_S || 30;
 const igAge = () => IG ? (Date.now() - igAt) / 1000 : Infinity;
@@ -4588,15 +4589,11 @@ function igDraw() {
 // Bombentimer: Sekunden bis zur Explosion. Der Server meldet, wie lange die Bombe beim letzten Paket schon lag; die
 // Seite zählt mit der eigenen Uhr weiter (die Uhr des Handys muss dafür nicht zum PC passen)
 let igTimer = null;
-// Rundenuhr: Restzeit der Kauf- oder Rundenzeit. Von CS2 (phase_countdowns), sonst ab dem gesehenen Phasenbeginn mit
-// Kaufzeit (gemessen oder CONST.ROUND.freeze) bzw. Rundenzeit aus Python. Mit gelegter Bombe aus, wie im Spiel.
+// Rundenuhr: Restzeit der Kauf- oder Rundenzeit beim Paket rechnet Python (gsi_clock()), die Seite zählt weiter.
+// Mit gelegter Bombe aus, wie im Spiel.
 function igClockLeft() {
-  const s = IG, rd = s && s.round, R = CONST.ROUND;
-  if (!rd || !R || !s.map || s.map.phase !== "live" || igAge() >= IG_STALE() || rd.bomb === "planted") return null;
-  if (rd.phase !== "freezetime" && rd.phase !== "live") return null;
-  if (rd.left != null) return rd.left - igAge();
-  const total = R.time[s.map.mode] && (rd.phase === "live" ? R.time[s.map.mode] : rd.freeze_len || R.freeze[s.map.mode]);
-  return total && rd.since != null ? total - rd.since - igAge() : null;
+  const c = IG && IG.clock;
+  return c && c.left != null && igAge() < IG_STALE() ? c.left - igAge() : null;
 }
 function igClockTick() {
   const el = $("#igClock"), left = igClockLeft();
@@ -4611,14 +4608,13 @@ function igTick100() {
   if (!a && !b) { clearInterval(igTimer); igTimer = null; }
 }
 function igBombLeft() {
-  const rd = IG && IG.round;
-  if (!rd || rd.bomb !== "planted" || rd.planted == null || !CONST.BOMB || igAge() >= IG_STALE()) return null;
-  return CONST.BOMB.timer - rd.planted - igAge();
+  const b = IG && IG.bomb_timer;
+  return b && b.left != null && igAge() < IG_STALE() ? b.left - igAge() : null;
 }
 function igBombTick() {
   const el = $("#igBomb"), left = igBombLeft();
   if (!el || left == null) return false;
-  const B = CONST.BOMB, L = Math.max(0, left);
+  const B = IG.bomb_timer, L = Math.max(0, left);
   el.className = "ig-bomb " + (L > B.nokit ? "" : L > B.kit ? "kit" : "late");
   el.querySelector(".bt b").textContent = L.toFixed(1).replace(".", ",");
   el.querySelector(".bb span").style.width = (L / B.timer * 100).toFixed(1) + "%";
@@ -4643,30 +4639,8 @@ function igBind() {
   };
 }
 
-// Kauf-Tipp aus Geld, Seite, Runde und Verlustbonus. r = gespielte Runden vor der Runde, um die es geht.
-function buyTip(s) {
-  const B = CONST.BUY, m = s.map, me = s.me, rd = s.round || {};
-  if (!B || !me || !m || !B.modes.includes(m.mode) || m.phase === "warmup" || m.phase === "gameover") return null;
-  const side = me.team;
-  if (side !== "T" && side !== "CT") return null;
-  if (rd.phase !== "freezetime" && rd.phase !== "over") return null;
-  const r = rd.phase === "over" ? rd.n || m.round + 1 : m.round;   // Rundenende: Tipp für die nächste Runde
-  const H = B.half[m.mode] || B.half.default, full = B.full[side];
-  let pistol = false, last = false;
-  if (r < 2 * H) { pistol = r === 0 || r === H; last = r === H - 1 || r === 2 * H - 1; }
-  else last = (r - 2 * H) % B.ot_half === B.ot_half - 1;
-  const losses = (side === "CT" ? m.ct_loss : m.t_loss) || 0;
-  const bonus = Math.min(B.loss_base + B.loss_step * losses, B.loss_max), next = me.money + bonus;
-  const when = rd.phase === "over" ? "Nächste Runde: " : "";
-  if (pistol) return { k: "pistol", h: "Pistolenrunde", t: when + (side === "CT"
-    ? "Weste oder Defuse-Kit plus eine Granate, oder eine bessere Pistole." : "Weste oder bessere Pistole plus Flash oder Smoke.") };
-  if (last) return { k: "all", h: "Alles ausgeben", t: when + "Danach wird das Geld zurückgesetzt, Sparen bringt nichts mehr." };
-  if (me.money >= full) return { k: "full", h: "Voll kaufen", t: when + (side === "CT"
-    ? "Gewehr, Weste mit Helm, Defuse-Kit und Granaten." : "Gewehr, Weste mit Helm und Granaten.") + ` Ab ${igMoney(full)} reicht es.` };
-  if (next >= full) return { k: "eco", h: "Sparen", t: when + `Verlierst du die Runde, hast du danach mindestens ${igMoney(next)} (Verlustbonus ${igMoney(bonus)}): genug für einen vollen Kauf.` };
-  if (me.money >= B.force_min) return { k: "force", h: "Force-Buy oder sparen", t: when + `Auch nach einer Eco reicht es nicht sicher für einen vollen Kauf (${igMoney(full)}). Mit dem Team absprechen: zusammen forcen oder zusammen sparen.` };
-  return { k: "eco", h: "Sparen", t: when + `Unter ${igMoney(B.force_min)} lohnt sich höchstens eine Pistole oder eine Granate.` };
-}
+// Kauf-Tipp rechnet Python (buy_tip(), gleich für Dashboard und App)
+function buyTip(s) { return s.buy || null; }
 
 function igPhase(s) {
   const m = s.map, rd = s.round || {}, side = s.me && s.me.team;
@@ -4696,7 +4670,7 @@ function igHead(s) {
     <div class="ig-top"><span class="ig-map">${esc(mapName(m.name))}</span><span class="ig-mode">${esc(IG_MODES[m.mode] || m.mode || "")}</span></div>
     <div class="ig-score">${sd("CT", m.ct)}
       <div class="mid">${igClockLeft() != null ? `<div class="ig-clock" id="igClock"></div>` : ""}<div class="ig-rn">Runde ${rd.n || m.round + 1}</div>${igBombLeft() != null
-        ? `<div class="ig-bomb" id="igBomb" title="Ohne Defuse-Kit dauert das Entschärfen ${CONST.BOMB.nokit} s, mit Kit ${CONST.BOMB.kit} s">
+        ? `<div class="ig-bomb" id="igBomb" title="Ohne Defuse-Kit dauert das Entschärfen ${s.bomb_timer.nokit} s, mit Kit ${s.bomb_timer.kit} s">
             <div class="bt">${ico("bomb")}<b></b></div><div class="bb"><span></span></div><div class="bd"></div></div>`
         : `${pt ? `<div class="ig-ph ${pk}">${pt}</div>` : ""}${ps ? `<div class="ig-cd">${ps}</div>` : ""}`}</div>
       ${sd("T", m.t)}</div>

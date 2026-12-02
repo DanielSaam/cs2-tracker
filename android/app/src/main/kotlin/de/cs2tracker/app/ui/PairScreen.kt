@@ -124,7 +124,8 @@ fun PairScreen(model: AppModel) {
             )
             OutlinedTextField(
                 pin, { pin = it.filter(Char::isDigit).take(6) }, label = { Text("PIN") }, singleLine = true,
-                modifier = Modifier.fillMaxWidth(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                // Number statt NumberPassword: sonst bieten Passwort-Manager an, die Einmal-PIN zu speichern (am Handy gesehen)
+                modifier = Modifier.fillMaxWidth(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
             )
             OutlinedButton(onClick = { pairWithPermission() }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
                 Text(if (busy) "Kopple …" else "Koppeln")

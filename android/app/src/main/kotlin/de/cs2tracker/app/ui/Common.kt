@@ -56,13 +56,16 @@ fun Heading(text: String) {
 
 /** Beschriftete Zahl (wie die Kacheln im Dashboard). */
 @Composable
-fun Stat(label: String, value: String, modifier: Modifier = Modifier, color: Color = C.text, extra: String? = null, extraColor: Color = C.muted) {
+fun Stat(label: String, value: String, modifier: Modifier = Modifier, color: Color = C.text, extra: String? = null,
+         extraColor: Color = C.muted, extraBelow: Boolean = false) {
     Column(modifier) {
         Text(label, color = C.muted, fontSize = 11.sp)
         Row {
             Text(value, color = color, fontSize = 20.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.SansSerif)
-            if (extra != null) Text(" $extra", color = extraColor, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
+            if (extra != null && !extraBelow) Text(" $extra", color = extraColor, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
         }
+        // Unter der Zahl, wenn die Spalte schmal ist (drei Spalten im Reiter Ingame)
+        if (extra != null && extraBelow) Text(extra, color = extraColor, fontSize = 11.sp)
     }
 }
 

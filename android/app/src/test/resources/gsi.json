@@ -1,0 +1,145 @@
+{
+ "state": {
+  "enemy": {
+   "side": "CT",
+   "round": 3,
+   "level": "full",
+   "money": 4400,
+   "why": [
+    "Genug Geld für Gewehre und Weste."
+   ],
+   "loss": 3,
+   "loss_gsi": 1
+  },
+  "match": 1,
+  "steamid": "76561198000000001",
+  "map": {
+   "name": "de_mirage",
+   "mode": "competitive",
+   "phase": "live",
+   "round": 1,
+   "ct": 0,
+   "t": 2,
+   "ct_loss": 1,
+   "t_loss": 1,
+   "wins": [
+    "t_win_bomb",
+    "t_win_bomb"
+   ]
+  },
+  "round": {
+   "n": 2,
+   "phase": "over",
+   "bomb": "exploded",
+   "planted": null,
+   "since": 0.0,
+   "left": null,
+   "freeze_len": 3.0,
+   "win": "T"
+  },
+  "countdown": null,
+  "activity": "playing",
+  "me": {
+   "name": "Ich",
+   "team": "T",
+   "health": 80,
+   "armor": 100,
+   "helmet": true,
+   "kit": false,
+   "money": 4000,
+   "equip": 4600,
+   "flashed": 0,
+   "rk": 1,
+   "rhs": 1,
+   "rdmg": 120,
+   "weapons": [
+    {
+     "name": "knife_t",
+     "type": "Knife",
+     "clip": null,
+     "clip_max": null,
+     "reserve": null,
+     "active": false
+    },
+    {
+     "name": "glock",
+     "type": "Pistol",
+     "clip": 20,
+     "clip_max": 20,
+     "reserve": 120,
+     "active": false
+    },
+    {
+     "name": "ak47",
+     "type": "Rifle",
+     "clip": 23,
+     "clip_max": 30,
+     "reserve": 90,
+     "active": true
+    },
+    {
+     "name": "flashbang",
+     "type": "Grenade",
+     "clip": null,
+     "clip_max": null,
+     "reserve": 2,
+     "active": false
+    },
+    {
+     "name": "smokegrenade",
+     "type": "Grenade",
+     "clip": null,
+     "clip_max": null,
+     "reserve": 1,
+     "active": false
+    }
+   ],
+   "stats": {
+    "k": 10,
+    "a": 3,
+    "d": 6,
+    "mvps": 2,
+    "score": 24
+   }
+  },
+  "spec": "",
+  "rounds": [
+   [
+    1,
+    214,
+    2,
+    1
+   ],
+   [
+    2,
+    214,
+    2,
+    1
+   ]
+  ],
+  "adr": 214.0,
+  "adr_n": 2,
+  "hs": 0.5,
+  "rating": 3.12,
+  "rating_n": 2,
+  "rating_full": true,
+  "nades": {
+   "rounds": 2,
+   "left": 6,
+   "with": 2,
+   "now": {
+    "flashbang": 2,
+    "smokegrenade": 1
+   }
+  },
+  "clock": null,
+  "bomb_timer": null,
+  "buy": {
+   "k": "eco",
+   "h": "Sparen",
+   "t": "Nächste Runde: Verlierst du die Runde, hast du danach mindestens $5.900 (Verlustbonus $1.900): genug für einen vollen Kauf."
+  }
+ },
+ "age": 50.012858390808105,
+ "stale_s": 30
+}
