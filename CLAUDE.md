@@ -19,6 +19,7 @@ Linux-Test über WSL: Projekt nach `~` kopieren (nicht `/mnt/d`, sonst kollidier
 | Clips (CS2-VConsole + OBS) | `docs/clips.md` |
 | Dashboard-Aufbau, Handy-Layout, Trophäen, Wochen-Rückblick | `docs/dashboard.md` |
 | `diagnose*.py`, `cheat_check.py` | `docs/diagnose.md` |
+| PyInstaller, Installer, Releases, `APP_VERSION` | `docs/release.md` |
 | Testumfang | `tests/README.md` |
 
 Neue gesicherte Erkenntnisse dort eintragen, nicht hier (hier nur Regeln, die immer gelten).
@@ -36,11 +37,14 @@ Neue gesicherte Erkenntnisse dort eintragen, nicht hier (hier nur Regeln, die im
   (`page_consts()`, Richtwerte aus `METRICS` usw.) und `/*__DATA__*/null` ein → `dashboard.html`. **Diese Werte nie im
   JS eintragen.** Farben nur über CSS-Variablen in `:root` (`--t` Gold, `--ct` Blau, `--good/--meh/--bad`).
   Neue Karten in den passenden `<div class="tab" data-tab="…">` einhängen.
-- Skripte: `start.bat/.sh` (venv + `demoparser2`, Linux `.venv-linux`), `reset` (= `--reset`), `live` (= `--serve`),
+- Skripte: `start.bat/.sh` (venv + `demoparser2`, Linux `.venv-linux`), `build` (PyInstaller + Installer), `reset` (= `--reset`), `live` (= `--serve`),
   `backup`/`restore` (ZIP in `backups/`: DB über `con.backup()`, `replays/`, `info.json`; automatisch vor `--reset`,
   `--rebuild` und Überschreiben älterer Datenversionen, auf `BACKUP_KEEP` = 5 gekürzt, `_manuell` nie).
 - Optionen: `--rebuild`, `--reset`, `--only-dashboard`, `--choose-player`, `--no-open`, `--serve`, `--no-download`,
-  `--download-only`, `--data-dir`, `--coach [Demo]`, `--coach-overview`, `--backup`, `--restore [zip]`, Debug `CS2_DEBUG=1`.
+  `--download-only`, `--data-dir`, `--version`, `--selftest`, `--coach [Demo]`, `--coach-overview`, `--backup`, `--restore [zip]`, Debug `CS2_DEBUG=1`.
+- Verpackt (`FROZEN`, PyInstaller) und aus dem Quellcode muss alles gleich laufen. Programmversion `APP_VERSION`
+  (Release-Tag `v<APP_VERSION>`), getrennt von `DATA_VERSION`. Neue Python-Abhängigkeiten auch in
+  `packaging/cs2tracker.spec` prüfen (`--selftest`).
 - `tests/` – Attrappe von `demoparser2`, Demo-Generator, `run_tests.py` (`test.bat`, ~100 s).
 
 ## Arbeitsweise

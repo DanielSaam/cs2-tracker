@@ -42,6 +42,8 @@ from html import unescape as html_unescape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+APP_VERSION = "1.0.0"   # Programmversion (Releases: Tag v<APP_VERSION>); unabhängig von DATA_VERSION
+APP_NAME = "CS2-Tracker"
 FROZEN = bool(getattr(sys, "frozen", False))   # als Programm verpackt (PyInstaller)
 # Programmordner: Skripte bzw. die verpackte Exe. Nur lesen – nach einer Installation fehlt dort das Schreibrecht.
 BASE = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent
@@ -70,7 +72,10 @@ REPLAY_DIR = DATA_DIR / "replays"
 LEGACY_DATA = ("config.json", "cs2stats.db", "cs2stats.db-wal", "cs2stats.db-shm", "dashboard.html",
                "replays", "maps", "backups", "clips", "demos")
 
-START_CMD = "start.bat" if sys.platform == "win32" else "./start.sh"   # für Hinweistexte
+if FROZEN:   # für Hinweistexte
+    START_CMD = Path(sys.executable).name if sys.platform == "win32" else f"./{Path(sys.executable).name}"
+else:
+    START_CMD = "start.bat" if sys.platform == "win32" else "./start.sh"
 
 TICKRATE = 64
 TRADE_WINDOW_S = 5
@@ -4784,6 +4789,43 @@ def _stamp() -> str:
     return datetime.now().strftime("%H:%M:%S")
 
 
+def own_console() -> bool:
+    """Windows: Konsole gehört nur diesem Prozess (Doppelklick auf die Exe) – sie schließt sich mit dem Ende."""
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+        # 1 = nur wir; 0 = gar keine Konsole (CI, Dienst): dann nicht warten
+        return ctypes.windll.kernel32.GetConsoleProcessList((ctypes.c_uint * 2)(), 2) == 1 and sys.stdin.isatty()
+    except Exception:
+        return False
+
+
+def self_test() -> int:
+    """Prüft das verpackte Programm (CI): Abhängigkeiten importierbar, Vorlage mitgeliefert."""
+    problems = []
+    for mod in ("demoparser2", "pandas", "pyarrow", "polars", "sqlite3", "zipfile", "ctypes"):
+        try:
+            __import__(mod)
+        except Exception as e:   # noqa: BLE001 – jede Art von Importfehler melden
+            problems.append(f"{mod}: {e}")
+    try:   # derselbe Weg wie in demoparser2: Arrow-Daten -> polars -> pandas
+        import polars
+        import pyarrow
+        df = polars.from_arrow(pyarrow.table({"tick": [1, 2]})).to_pandas()
+        if list(df["tick"]) != [1, 2]:
+            problems.append(f"Umwandlung Arrow -> pandas falsch: {df}")
+    except Exception as e:   # noqa: BLE001
+        problems.append(f"Umwandlung Arrow -> pandas: {e}")
+    if "/*__DATA__*/null" not in TEMPLATE_PATH.read_text(encoding="utf-8"):
+        problems.append(f"Vorlage unvollständig: {TEMPLATE_PATH}")
+    print(f"{APP_NAME} {APP_VERSION} ({'verpackt' if FROZEN else 'Skript'}), Datenordner {DATA_DIR}")
+    for x in problems:
+        print("  ! " + x)
+    print("Selbsttest: " + ("FEHLER" if problems else "in Ordnung"))
+    return 1 if problems else 0
+
+
 def console_title(text: str) -> None:
     """Titel des Konsolenfensters (Taskleiste, Tab) setzen, damit man den Live-Server sofort erkennt."""
     try:
@@ -6199,7 +6241,14 @@ def main() -> None:
     ap.add_argument("--coach", nargs="?", const="", metavar="DEMO",
                     help="KI-Coach: Bericht zum neuesten Match (oder zur angegebenen Demo-Datei) erzeugen und ausgeben")
     ap.add_argument("--data-dir", action="store_true", help="Datenordner anzeigen und öffnen")
-    args = ap.parse_args()
+    ap.add_argument("--version", action="version", version=f"{APP_NAME} {APP_VERSION}")
+    ap.add_argument("--selftest", action="store_true", help=argparse.SUPPRESS)   # Prüfung des verpackten Programms
+    argv = sys.argv[1:]
+    if FROZEN and not argv:
+        argv = ["--serve"]   # Doppelklick auf das Programm: Live-Ansicht, läuft bis zum Schließen des Fensters
+    args = ap.parse_args(argv)
+    if args.selftest:
+        sys.exit(self_test())
     migrate_legacy_data()
     if args.data_dir:
         print(f"Datenordner: {DATA_DIR}")
@@ -6301,5 +6350,28 @@ def main() -> None:
         webbrowser.open(out.as_uri())
 
 
+def run() -> None:
+    """Einstieg mit Fehlerausgabe: Bei einem Doppelklick unter Windows bleibt das Fenster offen, bis Enter kommt
+    (wie das pause in start.bat), damit Meldungen lesbar bleiben."""
+    code = 0
+    try:
+        main()
+    except KeyboardInterrupt:
+        code = 130
+    except SystemExit as e:
+        code = e.code if isinstance(e.code, int) else (0 if e.code is None else 1)
+        if e.code is not None and not isinstance(e.code, int):
+            print(e.code, file=sys.stderr)
+    except Exception:   # noqa: BLE001 – unerwarteter Fehler: anzeigen statt Fenster schließen
+        traceback.print_exc()
+        code = 1
+    if FROZEN and own_console() and code != 130:
+        try:
+            input("\nEnter drücken zum Schließen …")
+        except (EOFError, KeyboardInterrupt):
+            pass
+    sys.exit(code)
+
+
 if __name__ == "__main__":
-    main()
+    run()

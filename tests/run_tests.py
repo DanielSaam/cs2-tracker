@@ -45,6 +45,17 @@ def check(cond: bool, msg: str) -> None:
 
 
 def unit_tests() -> None:
+    import importlib.util
+    if importlib.util.find_spec("polars") and importlib.util.find_spec("pyarrow"):   # kommen mit dem echten demoparser2
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = t.self_test()   # wie das verpackte Programm im CI: Abhängigkeiten, Arrow -> pandas, Vorlage
+        check(rc == 0 and "in Ordnung" in buf.getvalue(), "Selbsttest:\n" + buf.getvalue())
+    else:
+        print("Hinweis: polars/pyarrow fehlen (echter demoparser2 nicht installiert), Selbsttest übersprungen")
+    check(re.fullmatch(r"\d+\.\d+\.\d+", t.APP_VERSION) is not None, f"APP_VERSION {t.APP_VERSION}")
+    ver = subprocess.run([sys.executable, str(ROOT / "packaging" / "version.py")], capture_output=True, text=True)
+    check(ver.stdout.strip() == t.APP_VERSION, f"packaging/version.py: {ver.stdout!r} {ver.stderr!r}")
     check(t.sid("76561198000000001.0") == "76561198000000001" and t.sid(76561198000000001) == "76561198000000001",
           "sid() vereinheitlicht SteamIDs nicht")
     check(t.sid(float("nan")) == "", "sid(NaN) sollte leer sein")

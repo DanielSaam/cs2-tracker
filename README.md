@@ -3,7 +3,26 @@
 Wertet deine CS2-Demos lokal aus und zeigt deine Entwicklung in einem Dashboard.
 Es braucht keinen Account und keine API. Alles bleibt auf deinem PC. Läuft unter Windows und Linux.
 
-## Einrichtung unter Windows (einmalig)
+## Installation (empfohlen)
+
+Fertige Programme gibt es unter [Releases](https://github.com/DanielSaam/cs2-tracker/releases). Python ist dabei
+schon enthalten, du musst nichts weiter installieren.
+
+- **Windows:** `CS2-Tracker-Setup-<Version>.exe` herunterladen und ausführen. Es braucht keine Adminrechte, das Programm
+  landet in `%LOCALAPPDATA%\Programs\CS2-Tracker`. Danach im Startmenü **CS2-Tracker** starten. Ohne Installation geht es
+  auch: `…-windows-x64-portable.zip` entpacken und `CS2-Tracker.exe` starten.
+  Windows SmartScreen warnt beim ersten Start, weil das Programm nicht signiert ist: **Weitere Informationen** →
+  **Trotzdem ausführen**.
+- **Linux:** `CS2-Tracker-<Version>-linux-x64.tar.gz` entpacken und `./CS2-Tracker/CS2-Tracker` starten.
+
+Das Programm macht beim Start dasselbe wie `live.bat` unten: Matches laden, auswerten und die Live-Ansicht im Browser
+öffnen. Das Konsolenfenster ist der Server, schließen beendet ihn. Alle Optionen gehen auch hier, z. B.
+`CS2-Tracker.exe --rebuild`. Im Startmenü gibt es zusätzlich Einträge für Datenordner, Sicherung und Wiederherstellung.
+Deine Daten liegen im [Datenordner](#datenordner) und bleiben bei Updates und bei der Deinstallation erhalten.
+
+Wer am Tracker selbst arbeiten will, nimmt den Quellcode (unten).
+
+## Einrichtung aus dem Quellcode unter Windows (einmalig)
 
 1. **Python von python.org** installieren (am besten 3.13). Beim Setup „Add python.exe to PATH“ und den „py launcher“ anhaken.
    Ein Python aus MSYS2, Cygwin oder ähnlichen Umgebungen funktioniert nicht. `start.bat` ignoriert es.
@@ -11,7 +30,7 @@ Es braucht keinen Account und keine API. Alles bleibt auf deinem PC. Läuft unte
 3. `start.bat` doppelklicken. Beim ersten Start wird im Ordner eine eigene Python-Umgebung (`.venv`) angelegt
    und `demoparser2` dort installiert. An deinem System-Python ändert sich nichts.
 
-## Einrichtung unter Linux (einmalig)
+## Einrichtung aus dem Quellcode unter Linux (einmalig)
 
 1. Python ab 3.10 mit venv-Modul. Unter Debian/Ubuntu: `sudo apt update && sudo apt install python3-venv`
    (Fedora, Arch und openSUSE haben es meist schon dabei).

@@ -18,3 +18,7 @@ clips/
 __pycache__/
 *.pyc
 DATEN_UMGEZOGEN.txt
+
+# Build
+build/
+dist/
