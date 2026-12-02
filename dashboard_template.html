@@ -265,6 +265,13 @@
   .clipbox video{width:100%;max-height:78vh;background:#000;border-radius:3px}
   /* Dialog „Handy verbinden“ */
   .clipbox .lanbox{width:min(560px,100%)}
+  .live .upd.new{border-color:var(--good);color:var(--good);font-weight:650}
+  .clipbox .updbox{width:min(600px,100%)}
+  .updbox .notes{max-height:40vh;overflow:auto;white-space:pre-wrap;background:var(--panel2);border:1px solid var(--line);border-radius:3px;padding:10px 12px;font-size:13px;line-height:1.45}
+  .updbox .bar{height:8px;background:var(--panel2);border:1px solid var(--line);border-radius:4px;overflow:hidden}
+  .updbox .bar i{display:block;height:100%;background:var(--good);transition:width .3s}
+  .updbox .err{color:var(--bad)}
+  a.btn{text-decoration:none;display:inline-block}
   .lanpair{display:flex;gap:16px;align-items:center;flex-wrap:wrap;padding:12px;background:var(--panel2);border:1px solid var(--line);border-radius:3px}
   .lanpair .qr{width:180px;height:180px;flex:none;background:var(--text);padding:0;border-radius:3px}
   .lanpair .qr svg{display:block;width:100%;height:100%}
@@ -714,6 +721,7 @@
     <button class="mini" id="liveRebuild" title="Alle vorhandenen Demos neu auswerten (vorher automatische Sicherung)">Neu auswerten</button>
     <label title="Neue Matches automatisch von Steam laden, sobald CS2 geschlossen ist"><input type="checkbox" id="liveAuto"> Auto-Download</label>
     <button class="mini" id="liveLan" title="Dashboard auf dem Handy im WLAN ansehen (nur lesend)">📱 Handy</button>
+    <button class="mini upd" id="liveUpdate" title="Programmversion und Updates" hidden></button>
   </div>
   <button class="mini" id="fToggle" title="Filter ein-/ausblenden">⚙ Filter</button>
   <div class="filters">
@@ -4305,7 +4313,13 @@ async function liveLoad(news) {
   return liveLoading;
 }
 
+let liveAppVersion = "";
 function liveBar(s) {
+  // Nach einem Update läuft eine neue Programmversion: Seite neu laden, sonst passt das Dashboard nicht zum Server
+  if (s.app_version) {
+    if (liveAppVersion && s.app_version !== liveAppVersion) return location.reload();
+    liveAppVersion = s.app_version;
+  }
   const dot = $("#liveDot");
   dot.className = "dot" + (s.off ? " off" : s.busy ? " busy" : "");
   let msg = s.off ? (s.msg || "Verbindung zum Tracker getrennt. Läuft das Konsolenfenster noch?")
@@ -4331,7 +4345,7 @@ async function livePost(path, body) {
 function liveInit() {
   $("#live").hidden = false;
   if (REMOTE) {   // Handy: nur ansehen. Der Server lehnt Aktionen übers WLAN ohnehin ab.
-    ["#liveCheck", "#liveBackup", "#liveRebuild", "#liveLan"].forEach(id => $(id).remove());
+    ["#liveCheck", "#liveBackup", "#liveRebuild", "#liveLan", "#liveUpdate"].forEach(id => $(id).remove());
     $("#liveAuto").parentElement.remove();
   } else {
     $("#liveCheck").onclick = () => livePost("api/check");
@@ -4341,6 +4355,8 @@ function liveInit() {
     };
     $("#liveAuto").onchange = e => livePost("api/config", { auto_download: e.target.checked });
     $("#liveLan").onclick = lanOpen;
+    $("#liveUpdate").onclick = updOpen;
+    updLoad();
     clipCheck();
   }
   liveLoad().then(igLoad);
@@ -4353,6 +4369,70 @@ function liveInit() {
     if (document.hidden) { if (liveES) { liveES.close(); liveES = null; } }
     else if (!liveES) liveConnect(true);
   });
+}
+
+// ---- Updates: Versionsknopf in der Leiste, Dialog mit Änderungen und „Jetzt aktualisieren“ (nur Windows-Setup)
+let UPD = null;
+const UPD_HINT = {
+  portable: "Neue ZIP-Datei herunterladen und entpacken (am besten über die alte). Deine Daten liegen im Datenordner und bleiben erhalten.",
+  linux: "Neues Archiv herunterladen und über das alte entpacken. Deine Daten liegen im Datenordner und bleiben erhalten.",
+  source: "Du nutzt den Quellcode: im Projektordner „git pull“ ausführen und den Tracker neu starten.",
+};
+async function updLoad() {
+  try { const r = await fetch("api/update", { cache: "no-store" }); if (r.ok) updEvent(await r.json()); } catch (e) { /* ohne Server egal */ }
+}
+function updEvent(u) {
+  UPD = u;
+  const b = $("#liveUpdate");
+  if (!b) return;
+  b.hidden = false;
+  b.classList.toggle("new", !!u.newer);
+  b.textContent = u.state === "download" ? `⬇ ${u.pct || 0} %` : u.newer ? `⬆ Update ${u.latest}` : `v${u.current}`;
+  b.title = u.newer ? `Version ${u.latest} ist verfügbar (installiert: ${u.current})` : `Installierte Version ${u.current}`;
+  if ($("#updBox")) updDraw();
+}
+function updOpen() {
+  let box = $("#updBox");
+  if (!box) {
+    box = document.createElement("div");
+    box.className = "clipbox"; box.id = "updBox";
+    box.onclick = e => { if (e.target === box) box.remove(); };
+    document.body.appendChild(box);
+  }
+  updDraw();
+}
+function updDraw() {
+  const box = $("#updBox"), u = UPD || {};
+  if (!box) return;
+  let body;
+  if (u.state === "download" || u.state === "installing") {
+    body = `<p>${esc(u.msg || "")}</p><div class="bar"><i style="width:${u.pct || 0}%"></i></div>
+      <p class="sub">Danach schließt sich der Tracker kurz, das Setup läuft und er startet neu. Diese Seite lädt dann von selbst neu.</p>`;
+  } else if (u.newer) {
+    const act = u.can_install ? `<button class="btn" id="updGo">Jetzt aktualisieren</button>`
+      : `<a class="btn" href="${esc(u.url)}" target="_blank" rel="noopener">Zur Download-Seite</a>`;
+    body = `<p>Version <b>${esc(u.latest)}</b> ist verfügbar, installiert ist ${esc(u.current)}.</p>
+      ${u.notes ? `<div class="notes">${esc(u.notes)}</div>` : ""}
+      ${u.can_install ? `<p class="sub">Vorher wird automatisch gesichert. Deine Daten bleiben erhalten.</p>` : `<p class="sub">${esc(UPD_HINT[u.kind] || "")}</p>`}
+      ${u.state === "error" ? `<p class="err">${esc(u.msg)}</p>` : ""}
+      <div class="acts">${act}</div>`;
+  } else {
+    body = `<p>Installiert ist Version <b>${esc(u.current || "?")}</b>${u.latest ? ", das ist die neueste." : "."}</p>
+      ${u.msg ? `<p class="err">${esc(u.msg)}</p>` : ""}
+      <div class="acts"><button class="mini" id="updCheck">Nach Updates suchen</button></div>`;
+  }
+  box.innerHTML = `<div class="in setup updbox"><div class="hd"><b>CS2-Tracker ${esc(u.current || "")}</b><button class="close" id="updX">Schließen ✕</button></div>${body}</div>`;
+  $("#updX").onclick = () => box.remove();
+  if ($("#updCheck")) $("#updCheck").onclick = e => { e.target.disabled = true; e.target.textContent = "Suche …"; livePost("api/update", { check: true }); };
+  if ($("#updGo")) $("#updGo").onclick = async e => {
+    e.target.disabled = true;
+    try {
+      const r = await fetch("api/update", { method: "POST", headers: { "X-CS2-Tracker": "1", "Content-Type": "application/json" },
+        body: JSON.stringify({ install: true }) });
+      const d = await r.json();
+      if (!d.ok) { toast(d.msg || "Update nicht möglich."); e.target.disabled = false; }
+    } catch (err) { toast("Der Tracker antwortet nicht."); e.target.disabled = false; }
+  };
 }
 
 // ---- Handy im WLAN: Dialog am PC (Ein/Aus, PIN mit QR-Code, gekoppelte Geräte) und Rückfall am Handy
@@ -4848,6 +4928,7 @@ function liveConnect(resumed) {
   es.addEventListener("clip", e => clipEvent(JSON.parse(e.data)));
   es.addEventListener("lan", e => lanEvent(JSON.parse(e.data)));
   es.addEventListener("gsi", e => igEvent(JSON.parse(e.data)));
+  es.addEventListener("update", e => updEvent(JSON.parse(e.data)));
   es.onerror = async () => {   // EventSource verbindet sich selbst neu, außer der Server hat abgelehnt
     liveBar({ off: true });
     if (!REMOTE || es.readyState !== EventSource.CLOSED || liveES !== es) return;

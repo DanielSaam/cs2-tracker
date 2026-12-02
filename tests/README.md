@@ -47,7 +47,16 @@ darüber laufen und prüft u. a.:
   jede eigene Kugel gegen den erwarteten Abstand zum Kopf des Ziels und die Treffer, Runde, Ziel und Kugel-Zeiten der
   Salven, das Ergebnis (Kill/gestorben) und die Schusslinien im Replay (jede Kugel genau einmal)
 
-Projektdateien (`config.json`, `cs2stats.db`, `dashboard.html`, `replays/`) werden nicht angefasst.
+Mit installiertem polars/pyarrow (wie im CI) prüft `self_test()` zusätzlich das, was das verpackte Programm braucht,
+und `packaging/version.py` muss `APP_VERSION` liefern.
+
+Updates (`update_tests()`): Versionsvergleich, Release-Text, Download mit richtiger/falscher/fehlender Prüfsumme,
+Live-Ansicht mit erfundenem Release (Suche, Ereignis, Installation mit Sicherung, Start des Installers, Beenden,
+kein Doppelstart, POST ohne Kopfzeile). `fetch_release` ist im ganzen Test abgeklemmt, GitHub wird nie gefragt.
+
+Der echte Datenordner (`config.json`, `cs2stats.db`, `dashboard.html`, `replays/`) wird nicht angefasst: `run_tests.py`
+setzt `CS2_DATA_DIR` auf einen Temp-Ordner. Der Umzug alter Daten aus dem Programmordner (`migrate_legacy_data()`)
+wird mit eigenen Dateien geprüft: was verschoben wird, nichts überschreiben, kein zweiter Umzug, keiner bei umgebogenen Pfaden.
 Mit `run_tests.py 30` laufen mehr Demos durch (dauert entsprechend länger).
 
 ## Manuell

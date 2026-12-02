@@ -1,0 +1,123 @@
+# Baut den CS2-Tracker für Windows und Linux und veröffentlicht ihn als GitHub-Release.
+#  - Tag pushen (git tag -a v1.0.0 -m "Was neu ist" && git push origin v1.0.0): Tests, Builds, Release mit allen
+#    Dateien; die Tag-Nachricht wird zum Release-Text (zeigt auch der Update-Dialog im Dashboard)
+#  - Von Hand starten (Actions → Release → Run workflow) oder Push mit Änderungen an der Verpackung:
+#    nur Tests und Builds, Dateien als Artefakte zum Testen
+# Der Tag muss zu APP_VERSION in cs2tracker.py passen.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+    # Änderungen an der Verpackung auf jedem Zweig gleich bauen lassen (ohne Release)
+    branches: ["**"]
+    paths:
+      - "packaging/**"
+      - ".github/workflows/release.yml"
+      - "requirements.txt"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: windows
+            os: windows-2022
+          - target: linux
+            os: ubuntu-22.04    # ältere glibc: läuft auch auf älteren Distributionen
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            packaging/build-requirements.txt
+
+      - name: Version bestimmen
+        id: ver
+        run: |
+          v=$(python packaging/version.py)
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REF" == refs/tags/v* && "$GITHUB_REF_NAME" != "v$v" ]]; then
+            echo "::error::Tag $GITHUB_REF_NAME passt nicht zu APP_VERSION $v in cs2tracker.py"
+            exit 1
+          fi
+
+      - name: Abhängigkeiten
+        run: python -m pip install -r requirements.txt -r packaging/build-requirements.txt
+
+      - name: Tests (Attrappe)
+        run: python tests/run_tests.py
+
+      - name: PyInstaller
+        run: python -m PyInstaller --noconfirm packaging/cs2tracker.spec
+
+      - name: Selbsttest des Programms
+        env:
+          CS2_DATA_DIR: ${{ runner.temp }}/cs2-data
+        run: |
+          dist/CS2-Tracker/CS2-Tracker --selftest
+          dist/CS2-Tracker/CS2-Tracker --version
+
+      - name: Windows-Installer und portable ZIP
+        if: matrix.target == 'windows'
+        shell: pwsh
+        run: |
+          $v = "${{ steps.ver.outputs.version }}"
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress; }
+          & $iscc /Q "/DAppVersion=$v" packaging\installer.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Compress-Archive -Path dist\CS2-Tracker -DestinationPath "dist\CS2-Tracker-$v-windows-x64-portable.zip"
+
+      - name: Linux-Archiv
+        if: matrix.target == 'linux'
+        run: tar -czf "dist/CS2-Tracker-${{ steps.ver.outputs.version }}-linux-x64.tar.gz" -C dist CS2-Tracker
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cs2-tracker-${{ matrix.target }}
+          path: |
+            dist/*.exe
+            dist/*.zip
+            dist/*.tar.gz
+          if-no-files-found: error
+
+  release:
+    name: GitHub-Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+
+      - name: Prüfsummen
+        working-directory: out
+        run: sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
+
+      - name: Release anlegen
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" out/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "CS2-Tracker ${GITHUB_REF_NAME#v}" \
+            --notes-from-tag

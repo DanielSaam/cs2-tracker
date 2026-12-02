@@ -42,14 +42,40 @@ from html import unescape as html_unescape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-BASE = Path(__file__).resolve().parent
-CONFIG_PATH = BASE / "config.json"
-DB_PATH = BASE / "cs2stats.db"
-TEMPLATE_PATH = BASE / "dashboard_template.html"
-DASHBOARD_PATH = BASE / "dashboard.html"
-REPLAY_DIR = BASE / "replays"
+APP_VERSION = "1.0.0"   # Programmversion (Releases: Tag v<APP_VERSION>); unabhängig von DATA_VERSION
+APP_NAME = "CS2-Tracker"
+FROZEN = bool(getattr(sys, "frozen", False))   # als Programm verpackt (PyInstaller)
+# Programmordner: Skripte bzw. die verpackte Exe. Nur lesen – nach einer Installation fehlt dort das Schreibrecht.
+BASE = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent
+RES_DIR = Path(getattr(sys, "_MEIPASS", BASE))  # mitgelieferte Dateien (Dashboard-Vorlage)
 
-START_CMD = "start.bat" if sys.platform == "win32" else "./start.sh"   # für Hinweistexte
+
+def default_data_dir() -> Path:
+    """Datenordner des Nutzers: Windows %LOCALAPPDATA%\\CS2-Tracker, sonst $XDG_DATA_HOME/cs2-tracker.
+    CS2_DATA_DIR überschreibt (Tests, mehrere Profile)."""
+    if os.environ.get("CS2_DATA_DIR"):
+        return Path(os.environ["CS2_DATA_DIR"]).expanduser().resolve()
+    if sys.platform == "win32":
+        root = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+        return Path(root) / "CS2-Tracker"
+    root = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
+    return Path(root) / "cs2-tracker"
+
+
+DATA_DIR = default_data_dir()   # alles, was der Tracker schreibt: Konfiguration, Datenbank, Replays, Sicherungen …
+CONFIG_PATH = DATA_DIR / "config.json"
+DB_PATH = DATA_DIR / "cs2stats.db"
+TEMPLATE_PATH = RES_DIR / "dashboard_template.html"
+DASHBOARD_PATH = DATA_DIR / "dashboard.html"
+REPLAY_DIR = DATA_DIR / "replays"
+# Was früher neben cs2tracker.py lag und beim ersten Start in den Datenordner umzieht
+LEGACY_DATA = ("config.json", "cs2stats.db", "cs2stats.db-wal", "cs2stats.db-shm", "dashboard.html",
+               "replays", "maps", "backups", "clips", "demos")
+
+if FROZEN:   # für Hinweistexte
+    START_CMD = Path(sys.executable).name if sys.platform == "win32" else f"./{Path(sys.executable).name}"
+else:
+    START_CMD = "start.bat" if sys.platform == "win32" else "./start.sh"
 
 TICKRATE = 64
 TRADE_WINDOW_S = 5
@@ -61,6 +87,7 @@ DEFAULT_CONFIG = {
     "auto_detect_cs2_replays": True,
     "demo_folders": [],
     "open_dashboard": True,
+    "update_check": True,      # Live-Ansicht fragt bei GitHub nach einer neuen Version (nur die Versionsnummer)
     "auto_download": None,     # None = beim nächsten Start einmal fragen
     "download_folder": "",     # leer = CS2-replays-Ordner (sonst demos/ im Tracker)
     "live_port": 8730,         # Port der Live-Ansicht (--serve), bei Belegung der nächste freie
@@ -73,10 +100,59 @@ DEFAULT_CONFIG = {
 }
 
 
+# --------------------------------------------------------------------------- Datenordner
+def migrate_legacy_data(old: Path = BASE) -> list[str]:
+    """Daten aus dem Programmordner (bis Version 1 lag alles neben cs2tracker.py) in den Datenordner verschieben.
+    Läuft nur, solange der Datenordner noch keine config.json hat, und überschreibt dort nie etwas.
+    Gibt die verschobenen Namen zurück."""
+    if CONFIG_PATH.parent != DATA_DIR or CONFIG_PATH.exists() or old.resolve() == DATA_DIR.resolve():
+        return []   # Pfade umgebogen (Tests), schon umgezogen oder Datenordner = Programmordner
+    if not (old / "config.json").is_file() and not (old / "cs2stats.db").is_file():
+        return []
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    moved, failed = [], []
+    # config.json zuletzt: solange sie im Datenordner fehlt, wird ein abgebrochener Umzug beim nächsten Start fortgesetzt
+    for name in sorted(LEGACY_DATA, key=lambda n: n == "config.json"):
+        src, dst = old / name, DATA_DIR / name
+        if not src.exists() or dst.exists():
+            continue
+        try:
+            shutil.move(str(src), str(dst))   # anderes Laufwerk: kopieren, dann löschen
+            moved.append(name)
+        except OSError as e:
+            failed.append(f"{name} ({e})")
+    if moved:
+        print(f"Daten in den Datenordner verschoben: {DATA_DIR}\n  " + ", ".join(moved))
+        try:
+            (old / "DATEN_UMGEZOGEN.txt").write_text(
+                f"Die Daten des CS2-Trackers (config.json, Datenbank, Replays, Sicherungen …) liegen jetzt hier:\n"
+                f"{DATA_DIR}\n", encoding="utf-8")
+        except OSError:
+            pass
+    if failed:
+        print("  ! Nicht verschoben (z. B. noch geöffnet), bitte von Hand nachholen: " + ", ".join(failed))
+    return moved
+
+
+def open_folder(path: Path) -> None:
+    """Ordner im Explorer bzw. Dateimanager öffnen (Fehler nur melden)."""
+    try:
+        if sys.platform == "win32":
+            os.startfile(str(path))   # noqa: S606
+        else:
+            subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", str(path)],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError as e:
+        print(f"  ! Ordner ließ sich nicht öffnen: {e}")
+
+
 # --------------------------------------------------------------------------- config
 def load_config() -> dict:
+    migrate_legacy_data()   # vor dem Anlegen einer neuen config.json, sonst bliebe die alte zurück
+    CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
     if not CONFIG_PATH.exists():
         CONFIG_PATH.write_text(json.dumps(DEFAULT_CONFIG, indent=2), encoding="utf-8")
+        print(f"Neue Konfiguration angelegt: {CONFIG_PATH}")
     cfg = dict(DEFAULT_CONFIG)
     cfg.update(json.loads(CONFIG_PATH.read_text(encoding="utf-8")))
     return cfg
@@ -502,9 +578,9 @@ def download_folder(cfg: dict) -> Path:
     """Standard: der CS2-replays-Ordner (wie ein Download im Spiel), sonst demos/ im Tracker."""
     if cfg.get("download_folder"):
         p = Path(cfg["download_folder"])
-        return p if p.is_absolute() else BASE / p
+        return p if p.is_absolute() else DATA_DIR / p
     found = find_cs2_replay_folders() if cfg.get("auto_detect_cs2_replays", True) else []
-    return found[0] if found else BASE / "demos"
+    return found[0] if found else DATA_DIR / "demos"
 
 
 def demo_base(name: str) -> str:
@@ -651,7 +727,7 @@ def ev(parser, name, **kw):
 # Die echten Radar-Bilder liegen im Spielarchiv pak01_dir.vpk: Übersichtsdatei resource/overviews/<map>.txt
 # (Umrechnung Welt -> Bild, Ebenen) und panorama/images/overheadmaps/<map>[_lower]_radar_psd.vtex_c (Bild).
 # Sie werden einmalig als PNG nach maps/ geschrieben (nicht committen, Valves Bilder).
-RADAR_DIR = BASE / "maps"
+RADAR_DIR = DATA_DIR / "maps"
 VPK_SIGNATURE = 0x55AA1234
 VPK_SAME_FILE = 0x7FFF        # Daten liegen direkt in der _dir.vpk hinter dem Verzeichnis
 VTEX_BGRA8888 = 28            # Bildformat aller Defuse-Radare (ungepackt oder mit LZ4 gepackt)
@@ -2550,13 +2626,13 @@ def reset_database(con, demos: list[Path]) -> bool:
 
 
 # --------------------------------------------------------------------------- backup
-BACKUP_DIR = BASE / "backups"
+BACKUP_DIR = DATA_DIR / "backups"
 BACKUP_KEEP = 5            # so viele automatische Sicherungen bleiben, manuelle werden nie gelöscht
 BACKUP_DB = "cs2stats.db"  # Name der Datenbank in der ZIP-Datei
 
 
 def make_backup(con, reason: str = "manuell") -> Path:
-    """Sichert Datenbank und Replays als ZIP nach backups/. Gibt den Pfad der Sicherung zurück."""
+    """Sichert Datenbank und Replays als ZIP nach backups/ im Datenordner. Gibt den Pfad der Sicherung zurück."""
     import zipfile
 
     BACKUP_DIR.mkdir(exist_ok=True)
@@ -2618,7 +2694,7 @@ def auto_backup(con, reason: str) -> Path | None:
     except Exception as e:
         print(f"  WARNUNG: Sicherung fehlgeschlagen ({e}).")
         return None
-    print(f"  Sicherung angelegt: {path.relative_to(BASE) if path.is_relative_to(BASE) else path}")
+    print(f"  Sicherung angelegt: {path}")
     return path
 
 
@@ -3521,7 +3597,7 @@ def overview_due(con, me: str) -> bool:
 # --------------------------------------------------------------------------- Clips: echte Spielszenen (CS2 + OBS)
 # CS2 spielt die Demo ab, gesteuert über die Netcon-Konsole (Startoption -netconport), OBS nimmt über eine
 # Spielaufnahme auf, gesteuert über obs-websocket (seit OBS 28 eingebaut). Beides ohne Zusatzpaket.
-CLIP_DIR = BASE / "clips"
+CLIP_DIR = DATA_DIR / "clips"
 OBS_PORT = 4455               # Standard von obs-websocket
 OBS_NAME = "CS2-Tracker"      # eigenes OBS-Profil und eigene Szenensammlung, die des Nutzers bleiben unberührt
 OBS_START_S = 40              # so lange auf die Fernsteuerung von OBS warten
@@ -4389,6 +4465,119 @@ class ClipSession:
         self.focus = None
 
 
+# --------------------------------------------------------------------------- Updates (GitHub-Releases)
+UPDATE_REPO = "DanielSaam/cs2-tracker"
+UPDATE_API = f"https://api.github.com/repos/{UPDATE_REPO}/releases/latest"
+UPDATE_CHECK_S = 6 * 3600       # so oft fragt die Live-Ansicht nach einer neuen Version
+UPDATE_FIRST_S = 5              # erste Abfrage kurz nach dem Start (nicht mitten in den Start hinein)
+UPDATE_SUMS = "SHA256SUMS.txt"  # Prüfsummen im Release (vom Workflow erzeugt)
+UPDATE_SETUP = re.compile(r"CS2-Tracker-Setup-\d+\.\d+\.\d+\.exe")
+
+
+class UpdateError(RuntimeError):
+    pass
+
+
+def version_tuple(v: str) -> tuple[int, int, int] | None:
+    m = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)", str(v or "").strip())
+    return (int(m[1]), int(m[2]), int(m[3])) if m else None
+
+
+def install_kind() -> str:
+    """Wie läuft der Tracker? installer (Windows-Setup), portable (Windows-ZIP), linux (Archiv), source (Skripte).
+    Nur die Setup-Variante kann sich selbst aktualisieren, die anderen bekommen den Link zum Release."""
+    if not FROZEN:
+        return "source"
+    if sys.platform == "win32":
+        return "installer" if any(BASE.glob("unins*.exe")) else "portable"
+    return "linux"
+
+
+def _http_get(url: str, timeout: float = 10):
+    import urllib.request
+    req = urllib.request.Request(url, headers={"User-Agent": f"CS2-Tracker/{APP_VERSION}",
+                                               "Accept": "application/vnd.github+json"})
+    return urllib.request.urlopen(req, timeout=timeout)   # noqa: S310 – feste https-Adressen von GitHub
+
+
+def fetch_release() -> dict:
+    """Neuestes Release von GitHub (ohne Vorabversionen und Entwürfe)."""
+    try:
+        with _http_get(UPDATE_API) as r:
+            rel = json.loads(r.read())
+    except (OSError, ValueError) as e:
+        raise UpdateError(f"GitHub nicht erreichbar ({e})") from None
+    if not isinstance(rel, dict) or not version_tuple(rel.get("tag_name", "")):
+        raise UpdateError("Unerwartete Antwort von GitHub")
+    return rel
+
+
+def release_notes(body) -> str:
+    """Release-Text als schlichter Text: Markdown-Zeichen weg (Überschriften, Fett, Listenpunkte als •)."""
+    txt = str(body or "").replace("\r\n", "\n")
+    txt = re.sub(r"^#{1,6}\s*", "", txt, flags=re.M)
+    txt = re.sub(r"^\s*[-*]\s+", "• ", txt, flags=re.M)
+    txt = re.sub(r"\*\*(.+?)\*\*|__(.+?)__|`([^`]+)`", lambda m: next(g for g in m.groups() if g), txt)
+    return txt.strip()[:4000]
+
+
+def update_info(rel: dict) -> dict:
+    """Was das Dashboard zum Release zeigt. Schlüssel mit _ bleiben im Server (Download-Adressen)."""
+    latest = str(rel["tag_name"]).lstrip("v")
+    assets = {a.get("name"): a.get("browser_download_url") for a in rel.get("assets") or [] if isinstance(a, dict)}
+    setup = next((n for n in assets if n and UPDATE_SETUP.fullmatch(n)), None)
+    newer = (version_tuple(latest) or (0, 0, 0)) > (version_tuple(APP_VERSION) or (0, 0, 0))
+    kind = install_kind()
+    return {"current": APP_VERSION, "latest": latest, "newer": newer, "kind": kind,
+            "notes": release_notes(rel.get("body")), "url": str(rel.get("html_url") or ""),
+            "can_install": bool(newer and kind == "installer" and setup and assets.get(UPDATE_SUMS)),
+            "_setup": setup, "_setup_url": assets.get(setup), "_sums_url": assets.get(UPDATE_SUMS)}
+
+
+def download_update(info: dict, progress=lambda done, total: None) -> Path:
+    """Lädt den Installer nach updates/ im Datenordner und prüft ihn gegen SHA256SUMS.txt aus demselben Release."""
+    name = info["_setup"]
+    try:
+        with _http_get(info["_sums_url"]) as r:
+            sums = r.read().decode("utf-8", "replace")
+    except OSError as e:
+        raise UpdateError(f"Prüfsummen nicht ladbar ({e})") from None
+    want = next((ln.split()[0].lower() for ln in sums.splitlines()
+                 if len(ln.split()) == 2 and ln.split()[1].lstrip("*") == name), "")
+    if not re.fullmatch(r"[0-9a-f]{64}", want):
+        raise UpdateError(f"Keine Prüfsumme für {name} im Release")
+    folder = DATA_DIR / "updates"
+    folder.mkdir(parents=True, exist_ok=True)
+    for old in folder.glob("CS2-Tracker-Setup-*"):   # ältere Installer weg, die braucht keiner mehr
+        old.unlink(missing_ok=True)
+    dest, part = folder / name, folder / (name + ".part")
+    h = hashlib.sha256()
+    try:
+        with _http_get(info["_setup_url"], timeout=30) as r, part.open("wb") as f:
+            total, done = int(r.headers.get("Content-Length") or 0), 0
+            while chunk := r.read(1 << 20):
+                f.write(chunk)
+                h.update(chunk)
+                done += len(chunk)
+                progress(done, total)
+    except OSError as e:
+        part.unlink(missing_ok=True)
+        raise UpdateError(f"Download abgebrochen ({e})") from None
+    if h.hexdigest() != want:
+        part.unlink(missing_ok=True)
+        raise UpdateError("Prüfsumme stimmt nicht, der Download war fehlerhaft. Bitte noch einmal versuchen.")
+    part.replace(dest)
+    return dest
+
+
+def launch_installer(path: Path) -> None:
+    """Installer ohne Rückfragen starten, unabhängig von diesem Prozess. /relaunch=1 startet den Tracker danach neu
+    (siehe installer.iss), /CLOSEAPPLICATIONS schließt ihn, falls er bis dahin noch läuft."""
+    flags = 0x00000008 | 0x00000200 if sys.platform == "win32" else 0   # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+    subprocess.Popen([str(path), "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS", "/relaunch=1"],
+                     creationflags=flags, close_fds=True)
+
+
 # --------------------------------------------------------------------------- Live-Ansicht (--serve)
 LIVE_PORT = 8730           # Standard, falls in config.json kein live_port steht
 LIVE_PORTS = 10              # ist der Port belegt, werden so viele weitere probiert
@@ -4694,7 +4883,8 @@ f.onsubmit = async e => {
 def download_subprocess() -> None:
     """Steam-Download in einem eigenen Prozess: die Sitzung als CS2 endet sicher mit dem Prozess."""
     try:
-        subprocess.run([sys.executable, str(Path(__file__).resolve()), "--download-only"],
+        me = [sys.executable] if FROZEN else [sys.executable, str(Path(__file__).resolve())]
+        subprocess.run(me + ["--download-only"],
                        stdin=subprocess.DEVNULL, timeout=30 * 60)
     except (OSError, subprocess.TimeoutExpired) as e:
         print(f"  ! Download-Prozess fehlgeschlagen: {e}")
@@ -4711,6 +4901,43 @@ def startup_download(cfg: dict, serve: bool) -> None:
 
 def _stamp() -> str:
     return datetime.now().strftime("%H:%M:%S")
+
+
+def own_console() -> bool:
+    """Windows: Konsole gehört nur diesem Prozess (Doppelklick auf die Exe) – sie schließt sich mit dem Ende."""
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+        # 1 = nur wir; 0 = gar keine Konsole (CI, Dienst): dann nicht warten
+        return ctypes.windll.kernel32.GetConsoleProcessList((ctypes.c_uint * 2)(), 2) == 1 and sys.stdin.isatty()
+    except Exception:
+        return False
+
+
+def self_test() -> int:
+    """Prüft das verpackte Programm (CI): Abhängigkeiten importierbar, Vorlage mitgeliefert."""
+    problems = []
+    for mod in ("demoparser2", "pandas", "pyarrow", "polars", "sqlite3", "zipfile", "ctypes"):
+        try:
+            __import__(mod)
+        except Exception as e:   # noqa: BLE001 – jede Art von Importfehler melden
+            problems.append(f"{mod}: {e}")
+    try:   # derselbe Weg wie in demoparser2: Arrow-Daten -> polars -> pandas
+        import polars
+        import pyarrow
+        df = polars.from_arrow(pyarrow.table({"tick": [1, 2]})).to_pandas()
+        if list(df["tick"]) != [1, 2]:
+            problems.append(f"Umwandlung Arrow -> pandas falsch: {df}")
+    except Exception as e:   # noqa: BLE001
+        problems.append(f"Umwandlung Arrow -> pandas: {e}")
+    if "/*__DATA__*/null" not in TEMPLATE_PATH.read_text(encoding="utf-8"):
+        problems.append(f"Vorlage unvollständig: {TEMPLATE_PATH}")
+    print(f"{APP_NAME} {APP_VERSION} ({'verpackt' if FROZEN else 'Skript'}), Datenordner {DATA_DIR}")
+    for x in problems:
+        print("  ! " + x)
+    print("Selbsttest: " + ("FEHLER" if problems else "in Ordnung"))
+    return 1 if problems else 0
 
 
 def console_title(text: str) -> None:
@@ -5286,7 +5513,14 @@ class Live:
         self.lan_seen: dict[str, str] = {}   # Geräte-ID -> zuletzt gesehen (nur im Speicher)
         self.game = GameState(self.gsi_tips)  # Spielstand aus CS2 (Game State Integration)
         self.gsi_note = ""                    # Meldung von gsi_sync() beim Start
-        self.status = {"app": "cs2-tracker", "busy": "", "msg": "", "checked": "", "cs2": False,
+        self.update: dict = {}                # letztes Ergebnis von update_info() (mit _-Schlüsseln)
+        self.update_state: dict = {}          # Installation: {"state": download|installing|error, "pct", "msg"}
+        self.update_wake = threading.Event()  # „Nach Updates suchen“ im Dashboard
+        self.fetch_release = fetch_release    # austauschbar für Tests
+        self.download_update = download_update
+        self.launch_installer = launch_installer
+        self.quit = lambda: os._exit(0)       # nach dem Start des Installers: Port und Dateien freigeben
+        self.status = {"app": "cs2-tracker", "app_version": APP_VERSION, "busy": "", "msg": "", "checked": "", "cs2": False,
                        "auto_download": bool(cfg.get("auto_download")), "version": 0,
                        "coach_model": str(cfg.get("coach_model") or ""), "coach": "", "clip": ""}
 
@@ -5570,6 +5804,88 @@ class Live:
 
 
     # --- KI-Coach (eigener Thread: ein Bericht dauert 10–60 s, die Demo-Suche läuft währenddessen weiter)
+    # --- Updates
+    def update_public(self) -> dict:
+        with self.lock:
+            out = {k: v for k, v in self.update.items() if not k.startswith("_")}
+            out.update(self.update_state)
+        out.setdefault("current", APP_VERSION)
+        out.setdefault("kind", install_kind())
+        return out
+
+    def update_check(self, manual: bool = False) -> None:
+        try:
+            info = update_info(self.fetch_release())
+        except UpdateError as e:
+            if manual:
+                with self.lock:
+                    self.update_state = {"msg": str(e)}
+                self.publish("update", self.update_public())
+            return
+        with self.lock:
+            was = self.update.get("latest")
+            self.update, self.update_state = info, {}
+        if info["newer"] and was != info["latest"]:
+            self.log(f"Neue Version {info['latest']} verfügbar (installiert: {APP_VERSION}). "
+                     "Im Dashboard oben auf „Update“ klicken.")
+        self.publish("update", self.update_public())
+
+    def update_run(self) -> None:
+        """Hintergrund: kurz nach dem Start und dann alle paar Stunden nach einer neuen Version fragen."""
+        wait = UPDATE_FIRST_S
+        while not self.stop.is_set():
+            manual = self.update_wake.wait(wait)
+            self.update_wake.clear()
+            if self.stop.is_set():
+                break
+            if manual or self.cfg.get("update_check", True):
+                self.update_check(manual)
+            wait = UPDATE_CHECK_S
+
+    def update_install(self) -> tuple[bool, str]:
+        """Vom Dashboard: Sicherung, Installer laden und prüfen, starten, Tracker beenden (läuft im eigenen Thread)."""
+        with self.lock:
+            info, state = dict(self.update), self.update_state.get("state")
+        if not info.get("can_install"):
+            return False, "Diese Installation kann sich nicht selbst aktualisieren."
+        if state in ("download", "installing"):
+            return False, "Das Update läuft schon."
+        if self.status["busy"] or self.clip_active:
+            return False, "Gerade läuft noch etwas (Auswertung oder Clip). Bitte danach noch einmal."
+
+        def step(**st):
+            with self.lock:
+                self.update_state = st
+            self.publish("update", self.update_public())
+
+        def work():
+            try:
+                step(state="download", pct=0, msg="Sichere Datenbank und Replays …")
+                con = db()
+                try:
+                    make_backup(con, "update")
+                finally:
+                    con.close()
+                last = [-1]
+
+                def progress(done, total):
+                    pct = int(done * 100 / total) if total else 0
+                    if pct != last[0]:
+                        last[0] = pct
+                        step(state="download", pct=pct, msg=f"Lade Version {info['latest']} …")
+                path = self.download_update(info, progress)
+                step(state="installing", pct=100, msg="Installiere, der Tracker startet gleich neu …")
+                self.log(f"Update auf {info['latest']}: Installer gestartet, der Tracker beendet sich.")
+                self.launch_installer(path)
+                time.sleep(1.5)     # Antwort und Ereignis noch an den Browser schicken
+                self.quit()
+            except (UpdateError, OSError, sqlite3.Error) as e:
+                step(state="error", msg=f"Update fehlgeschlagen: {e}")
+                self.log(f"Update fehlgeschlagen: {e}")
+
+        threading.Thread(target=work, name="live-update", daemon=True).start()
+        return True, ""
+
     def coach_run(self) -> None:
         con = db()
         try:
@@ -5778,6 +6094,10 @@ class LiveHandler(BaseHTTPRequestHandler):
             return self._send(200, raw, "application/json; charset=utf-8")
         if path == "/api/status":
             return self._json(self.live.snapshot())
+        if path == "/api/update":
+            if who != "local":
+                return self._send(403, b"Nur am PC")
+            return self._json(self.live.update_public())
         if path == "/ingame":
             return self._send(302, b"", extra={"Location": "/#ingame"})
         if path == GSI_PATH:
@@ -5874,6 +6194,14 @@ class LiveHandler(BaseHTTPRequestHandler):
                 return self._json({"ok": False, "msg": msg}, 403)
             body_ok = json.dumps({"ok": True}).encode("utf-8")
             return self._send(200, body_ok, "application/json; charset=utf-8", {"Set-Cookie": lan_cookie(token)})
+        if path == "/api/update":
+            if body.get("check"):
+                self.live.update_wake.set()
+                return self._json({"ok": True})
+            if body.get("install"):
+                ok, msg = self.live.update_install()
+                return self._json({"ok": ok, "msg": msg}, 200 if ok else 409)
+            return self._json({"ok": False}, 400)
         if path == "/api/lan":
             if isinstance(body.get("enabled"), bool):
                 return self._json(self.live.lan_set(body["enabled"]))
@@ -6022,6 +6350,7 @@ def start_live(con, cfg: dict, me: str, port: int | None = None) -> tuple[LiveSe
         threading.Thread(target=live.run, name="live-worker", daemon=True).start()
         threading.Thread(target=live.coach_run, name="live-coach", daemon=True).start()
         threading.Thread(target=live.clip_run, name="live-clip", daemon=True).start()
+        threading.Thread(target=live.update_run, name="live-update-check", daemon=True).start()
         return srv, live, srv.server_address[1]
     raise OSError(f"Kein freier Port zwischen {base} und {base + LIVE_PORTS - 1}")
 
@@ -6127,7 +6456,21 @@ def main() -> None:
                     help="KI-Coach: Gesamtbild über die letzten Matches erzeugen und ausgeben")
     ap.add_argument("--coach", nargs="?", const="", metavar="DEMO",
                     help="KI-Coach: Bericht zum neuesten Match (oder zur angegebenen Demo-Datei) erzeugen und ausgeben")
-    args = ap.parse_args()
+    ap.add_argument("--data-dir", action="store_true", help="Datenordner anzeigen und öffnen")
+    ap.add_argument("--version", action="version", version=f"{APP_NAME} {APP_VERSION}")
+    ap.add_argument("--selftest", action="store_true", help=argparse.SUPPRESS)   # Prüfung des verpackten Programms
+    argv = sys.argv[1:]
+    if FROZEN and not argv:
+        argv = ["--serve"]   # Doppelklick auf das Programm: Live-Ansicht, läuft bis zum Schließen des Fensters
+    args = ap.parse_args(argv)
+    if args.selftest:
+        sys.exit(self_test())
+    migrate_legacy_data()
+    if args.data_dir:
+        print(f"Datenordner: {DATA_DIR}")
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        open_folder(DATA_DIR)
+        return
     if args.serve:
         console_title("CS2-Tracker LIVE-SERVER · startet …")
 
@@ -6223,5 +6566,28 @@ def main() -> None:
         webbrowser.open(out.as_uri())
 
 
+def run() -> None:
+    """Einstieg mit Fehlerausgabe: Bei einem Doppelklick unter Windows bleibt das Fenster offen, bis Enter kommt
+    (wie das pause in start.bat), damit Meldungen lesbar bleiben."""
+    code = 0
+    try:
+        main()
+    except KeyboardInterrupt:
+        code = 130
+    except SystemExit as e:
+        code = e.code if isinstance(e.code, int) else (0 if e.code is None else 1)
+        if e.code is not None and not isinstance(e.code, int):
+            print(e.code, file=sys.stderr)
+    except Exception:   # noqa: BLE001 – unerwarteter Fehler: anzeigen statt Fenster schließen
+        traceback.print_exc()
+        code = 1
+    if FROZEN and own_console() and code != 130:
+        try:
+            input("\nEnter drücken zum Schließen …")
+        except (EOFError, KeyboardInterrupt):
+            pass
+    sys.exit(code)
+
+
 if __name__ == "__main__":
-    main()
+    run()

@@ -3,7 +3,31 @@
 Wertet deine CS2-Demos lokal aus und zeigt deine Entwicklung in einem Dashboard.
 Es braucht keinen Account und keine API. Alles bleibt auf deinem PC. Läuft unter Windows und Linux.
 
-## Einrichtung unter Windows (einmalig)
+## Installation (empfohlen)
+
+Fertige Programme gibt es unter [Releases](https://github.com/DanielSaam/cs2-tracker/releases). Python ist dabei
+schon enthalten, du musst nichts weiter installieren.
+
+- **Windows:** `CS2-Tracker-Setup-<Version>.exe` herunterladen und ausführen. Es braucht keine Adminrechte, das Programm
+  landet in `%LOCALAPPDATA%\Programs\CS2-Tracker`. Danach im Startmenü **CS2-Tracker** starten. Ohne Installation geht es
+  auch: `…-windows-x64-portable.zip` entpacken und `CS2-Tracker.exe` starten.
+  Windows SmartScreen warnt beim ersten Start, weil das Programm nicht signiert ist: **Weitere Informationen** →
+  **Trotzdem ausführen**.
+- **Linux:** `CS2-Tracker-<Version>-linux-x64.tar.gz` entpacken und `./CS2-Tracker/CS2-Tracker` starten.
+
+Das Programm macht beim Start dasselbe wie `live.bat` unten: Matches laden, auswerten und die Live-Ansicht im Browser
+öffnen. Das Konsolenfenster ist der Server, schließen beendet ihn. Alle Optionen gehen auch hier, z. B.
+`CS2-Tracker.exe --rebuild`. Im Startmenü gibt es zusätzlich Einträge für Datenordner, Sicherung und Wiederherstellung.
+Deine Daten liegen im [Datenordner](#datenordner) und bleiben bei Updates und bei der Deinstallation erhalten.
+
+**Updates:** Oben in der Leiste steht die installierte Version. Gibt es eine neue, wird daraus **⬆ Update x.y.z**. Ein
+Klick zeigt, was neu ist. Mit der Windows-Installation genügt **Jetzt aktualisieren**: Der Tracker sichert deine Daten,
+lädt das Setup, prüft es gegen die Prüfsumme im Release, installiert es und startet neu. Die Seite lädt von selbst neu.
+Die ZIP-, Linux- und Quellcode-Variante bekommen einen Link zur Download-Seite.
+
+Wer am Tracker selbst arbeiten will, nimmt den Quellcode (unten).
+
+## Einrichtung aus dem Quellcode unter Windows (einmalig)
 
 1. **Python von python.org** installieren (am besten 3.13). Beim Setup „Add python.exe to PATH“ und den „py launcher“ anhaken.
    Ein Python aus MSYS2, Cygwin oder ähnlichen Umgebungen funktioniert nicht. `start.bat` ignoriert es.
@@ -11,7 +35,7 @@ Es braucht keinen Account und keine API. Alles bleibt auf deinem PC. Läuft unte
 3. `start.bat` doppelklicken. Beim ersten Start wird im Ordner eine eigene Python-Umgebung (`.venv`) angelegt
    und `demoparser2` dort installiert. An deinem System-Python ändert sich nichts.
 
-## Einrichtung unter Linux (einmalig)
+## Einrichtung aus dem Quellcode unter Linux (einmalig)
 
 1. Python ab 3.10 mit venv-Modul. Unter Debian/Ubuntu: `sudo apt update && sudo apt install python3-venv`
    (Fedora, Arch und openSUSE haben es meist schon dabei).
@@ -29,6 +53,18 @@ Liegt der Ordner bei Dual-Boot auf einer gemeinsamen Partition, legt Linux eine 
 2. `start.bat` starten. Der Tracker lädt deine neuen Matches von Steam herunter, liest sie ein und öffnet das Dashboard im Browser.
 
 Die Stats landen in `cs2stats.db`. Du kannst Demos danach löschen, die Werte bleiben gespeichert.
+
+### Datenordner
+
+Alles, was der Tracker speichert, liegt getrennt vom Programm in einem eigenen Datenordner:
+`config.json`, `cs2stats.db`, `dashboard.html` und die Ordner `replays`, `maps`, `backups`, `clips` und `demos`.
+
+- Windows: `%LOCALAPPDATA%\CS2-Tracker` (z. B. `C:\Users\<Name>\AppData\Local\CS2-Tracker`)
+- Linux: `~/.local/share/cs2-tracker` (bzw. `$XDG_DATA_HOME/cs2-tracker`)
+
+`start.bat --data-dir` zeigt den Ordner an und öffnet ihn. Mit der Umgebungsvariable `CS2_DATA_DIR` lässt sich ein
+anderer Ordner nutzen. Ältere Versionen haben alles neben `cs2tracker.py` abgelegt: Beim ersten Start zieht der
+Tracker diese Daten automatisch um und hinterlässt dort `DATEN_UMGEZOGEN.txt` mit dem neuen Ort.
 
 ### Live-Ansicht
 
@@ -95,12 +131,15 @@ Spiel im CS2-Ordner `replays`, inklusive `.dem.info`. CS2 zeigt sie also auch un
 
 ## config.json
 
+Liegt im [Datenordner](#datenordner).
+
 | Feld | Bedeutung |
 |---|---|
 | `steamid64` | Deine SteamID64. Beim ersten Lauf wählst du dich aus einer Liste der Spieler aus deinen Demos aus. Neu wählen mit `start.bat --choose-player`. |
 | `auto_detect_cs2_replays` | Sucht den CS2-Replay-Ordner automatisch in deinen Steam-Bibliotheken. |
 | `demo_folders` | Weitere Ordner mit Demos, z. B. FACEIT-Downloads (`.dem.gz` geht auch). Unter Windows mit doppeltem Backslash schreiben: `"D:\\Demos"` |
 | `open_dashboard` | Dashboard nach dem Lauf automatisch öffnen. |
+| `update_check` | Die Live-Ansicht fragt alle 6 Stunden bei GitHub nach einer neuen Version (Standard: an). Übertragen wird dabei nichts außer der Programmversion. |
 | `auto_download` | Neue Matches beim Start von Steam laden (`true`/`false`). `null` = beim nächsten Start einmal fragen. |
 | `download_folder` | Ziel für Downloads. Leer = CS2-Ordner `replays`. |
 | `live_port` | Port der Live-Ansicht (Standard 8730). Ist er belegt, nimmt der Tracker den nächsten freien. |
@@ -128,7 +167,7 @@ Unter Linux jeweils das `.sh`-Skript statt der `.bat`-Datei verwenden.
   Das Ergebnis steht auch in `diagnose_download.txt`.
 - `reset.bat` (oder `start.bat --reset`) leert die Datenbank komplett und liest alle vorhandenen Demos neu ein.
   Vorher kommt eine Rückfrage, danach wird automatisch eine Sicherung angelegt (siehe unten).
-- `backup.bat` (oder `start.bat --backup`) sichert Datenbank und Replays als ZIP-Datei in den Ordner `backups/`.
+- `backup.bat` (oder `start.bat --backup`) sichert Datenbank und Replays als ZIP-Datei in den Ordner `backups` im Datenordner.
   Automatisch gesichert wird außerdem vor `--reset`, vor `--rebuild` und bevor ein Tracker-Update alte Auswertungen
   überschreibt. Von den automatischen Sicherungen bleiben die letzten 5, deine eigenen werden nie gelöscht.
 - `restore.bat` (oder `start.bat --restore`) zeigt die Sicherungen zur Auswahl und spielt eine davon nach Rückfrage

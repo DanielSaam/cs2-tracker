@@ -1,4 +1,4 @@
-# Persönliche Daten und erzeugte Dateien
+# Persönliche Daten und erzeugte Dateien (liegen inzwischen im Datenordner, hier nur noch bei alten Ständen)
 config.json
 cs2stats.db
 dashboard.html
@@ -17,3 +17,8 @@ clips/
 .venv-linux/
 __pycache__/
 *.pyc
+DATEN_UMGEZOGEN.txt
+
+# Build
+build/
+dist/

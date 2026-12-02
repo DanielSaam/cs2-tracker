@@ -43,9 +43,16 @@ def packet(token: str, map_name: str, r: int, phase: str, ct: int, t: int, money
     }
 
 
+def data_dir() -> Path:
+    """Datenordner wie im Tracker (CS2_DATA_DIR oder Standard)."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    from cs2tracker import default_data_dir
+    return default_data_dir()
+
+
 def main() -> None:
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 8730
-    cfg = Path(sys.argv[2]) if len(sys.argv) > 2 else Path(__file__).resolve().parent.parent / "config.json"
+    cfg = Path(sys.argv[2]) if len(sys.argv) > 2 else data_dir() / "config.json"
     map_name = sys.argv[3] if len(sys.argv) > 3 else "de_mirage"
     step = float(sys.argv[4]) if len(sys.argv) > 4 else 3
     token = json.loads(cfg.read_text(encoding="utf-8")).get("gsi_token") or sys.exit("Kein gsi_token in " + str(cfg))
