@@ -1,6 +1,10 @@
 package de.cs2tracker.app.data
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -21,6 +25,36 @@ const val LIVE_HEADER = "X-CS2-Tracker"
 
 /** Fehler mit deutscher Meldung für die Oberfläche. [unpaired] = Token ungültig, neu koppeln. */
 class ApiException(message: String, val unpaired: Boolean = false, val offline: Boolean = false) : Exception(message)
+
+/** Ein Ereignis aus /api/events (Server-Sent Events): status, data, gsi, coach, clip, … */
+data class SseEvent(val event: String, val data: String)
+
+/** Zeilen eines SSE-Stroms zu Ereignissen. Kommentare („: ping“, LIVE_PING_S am Server) zählen nicht. */
+class SseParser {
+    private var event = ""
+    private val data = StringBuilder()
+
+    fun line(l: String): SseEvent? {
+        if (l.isEmpty()) {
+            if (event.isEmpty() && data.isEmpty()) return null
+            val e = SseEvent(event.ifEmpty { "message" }, data.toString())
+            event = ""
+            data.clear()
+            return e
+        }
+        if (l.startsWith(":")) return null
+        val key = l.substringBefore(':')
+        val value = if (':' in l) l.substringAfter(':').removePrefix(" ") else ""
+        when (key) {
+            "event" -> event = value
+            "data" -> {
+                if (data.isNotEmpty()) data.append('\n')
+                data.append(value)
+            }
+        }
+        return null
+    }
+}
 
 /** Adresse und PIN aus dem QR-Code des PCs (http://<IP>:<Port>/pair?pin=123456). */
 data class PairLink(val base: String, val pin: String?)
@@ -88,6 +122,45 @@ class Api(private val base: String, private val token: String?, client: OkHttpCl
 
     suspend fun match(file: String): MatchDetail =
         ApiJson.decodeFromString(get("/api/v1/match?file=" + URLEncoder.encode(file, "UTF-8")))
+
+    /** Ingame-Stand beim Öffnen (danach kommt er per SSE „gsi“). */
+    suspend fun gsi(): GsiEnvelope = ApiJson.decodeFromString(get("/api/gsi"))
+
+    /**
+     * Live-Verbindung /api/events. Endet, wenn der Server sie schließt (Fehler als [ApiException]). Der Server
+     * schickt alle 15 s ein Lebenszeichen; bleibt es länger aus, bricht das Lese-Timeout die tote Verbindung ab.
+     */
+    fun events(): Flow<SseEvent> = callbackFlow {
+        val call = http.newBuilder().readTimeout(40, TimeUnit.SECONDS).build()
+            .newCall(request("/api/events").header("Accept", "text/event-stream").get().build())
+        val reader = launch(Dispatchers.IO) {
+            try {
+                call.execute().use { r ->
+                    when (r.code) {
+                        200 -> Unit
+                        401 -> throw ApiException("Dieses Handy ist nicht (mehr) gekoppelt. Bitte neu koppeln.", unpaired = true)
+                        403 -> throw ApiException("Der PC lässt das Handy nicht zu. Ist „Handy-Zugriff im WLAN“ am PC eingeschaltet?")
+                        else -> throw ApiException("Fehler vom PC (${r.code}).")
+                    }
+                    val src = r.body.source()
+                    val parser = SseParser()
+                    while (true) {
+                        val line = src.readUtf8Line() ?: break
+                        parser.line(line)?.let { send(it) }
+                    }
+                }
+                close(ApiException("Live-Verbindung vom PC beendet.", offline = true))
+            } catch (e: ApiException) {
+                close(e)
+            } catch (e: IOException) {
+                close(offline(e))
+            }
+        }
+        awaitClose {
+            call.cancel()
+            reader.cancel()
+        }
+    }
 
     /** PIN gegen ein Token tauschen. Liefert das Token. */
     suspend fun pair(pin: String, name: String): String = withContext(Dispatchers.IO) {

@@ -33,8 +33,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.LifecycleStartEffect
 import de.cs2tracker.app.ui.C
 import de.cs2tracker.app.ui.HomeScreen
+import de.cs2tracker.app.ui.IngameScreen
 import de.cs2tracker.app.ui.MatchScreen
 import de.cs2tracker.app.ui.MatchesScreen
 import de.cs2tracker.app.ui.Muted
@@ -63,10 +65,15 @@ class MainActivity : ComponentActivity() {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun App(model: AppModel) {
-    // Beim Öffnen und bei jeder Rückkehr in die App neu laden (Live-Verbindung per SSE folgt in Phase 2)
+    // Beim Öffnen und bei jeder Rückkehr in die App neu laden
     LifecycleResumeEffect(Unit) {
         model.refresh()
         onPauseOrDispose { }
+    }
+    // Live-Verbindung (SSE) nur, solange die App sichtbar ist: neue Auswertungen und Ingame-Daten
+    LifecycleStartEffect(Unit) {
+        model.startLive()
+        onStopOrDispose { model.stopLive() }
     }
     BackHandler(enabled = model.stack.size > 1 && model.screen !is Screen.Web) { model.back() }
 
@@ -89,16 +96,19 @@ fun App(model: AppModel) {
                             is Screen.Match -> model.match?.map?.let { mapName(it) } ?: "Match"
                             is Screen.Web -> "Dashboard"
                             is Screen.Matches -> "Matches"
+                            is Screen.Ingame -> "Ingame"
                             else -> "CS2 Tracker" + (s?.player?.takeIf { it.isNotEmpty() }?.let { " · $it" } ?: "")
                         }
                         Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         val sub = when {
+                            screen is Screen.Ingame -> if (model.live) "Live mit ${model.store.base?.removePrefix("http://")}" else "Keine Live-Verbindung"
                             model.loading -> "Lade …"
                             model.offline -> "Offline · Stand ${relDay(s?.generated)}"
                             s != null -> "${s.total} Matches · Stand ${relDay(s.generated)}"
                             else -> null
                         }
-                        sub?.let { Text(it, fontSize = 12.sp, color = if (model.offline) C.meh else C.muted) }
+                        val warn = if (screen is Screen.Ingame) !model.live else model.offline
+                        sub?.let { Text(it, fontSize = 12.sp, color = if (warn) C.meh else C.muted) }
                     }
                 },
                 actions = {
@@ -113,7 +123,8 @@ fun App(model: AppModel) {
         },
         bottomBar = {
             if (screen !is Screen.Match) NavigationBar(containerColor = C.panel) {
-                listOf(Triple(Screen.Home, "◉", "Übersicht"), Triple(Screen.Matches, "☰", "Matches"), Triple(Screen.Web(), "▦", "Dashboard"))
+                listOf(Triple(Screen.Home, "◉", "Übersicht"), Triple(Screen.Ingame, "⌖", "Ingame"),
+                    Triple(Screen.Matches, "☰", "Matches"), Triple(Screen.Web(), "▦", "Dashboard"))
                     .forEach { (target, icon, label) ->
                         NavigationBarItem(
                             selected = screen::class == target::class,
@@ -127,6 +138,7 @@ fun App(model: AppModel) {
     ) { padding ->
         val onMatch = { file: String -> model.open(Screen.Match(file)) }
         when (screen) {
+            is Screen.Ingame -> IngameScreen(model, s?.metrics?.get("adr")?.ref, padding)
             is Screen.Web -> WebScreen(model.store.base ?: "", model.store.token ?: "", screen.hash, padding) { model.back() }
             is Screen.Match -> MatchScreen(model.match, model.matchError, s?.steamid, padding,
                 onRetry = { model.loadMatch(screen.file) }, onWeb = { model.open(Screen.Web(it)) })

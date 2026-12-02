@@ -32,17 +32,22 @@ Spieler bekommt man nur die eigenen Daten, nichts über Gegner (`allplayers*` nu
   egal wann CS2 den Zähler erhöht. ADR/HS % nur über abgeschlossene, mitbekommene Runden (`adr_n`).
 - Bombentimer: Sobald `round.bomb` = `planted`, merkt sich `GameState` die Empfangszeit (`planted_at`); kommt in
   `phase_countdowns` die Phase `bomb` mit Restzeit, gilt die (aus dem Spiel statt aus dem Empfang). Snapshot
-  `round.planted` = Sekunden seit dem Legen bezogen auf das Paket; die Seite zählt mit eigener Uhr weiter
-  (`igBombLeft()`, alle 100 ms `igBombTick()`), so muss die Uhr des Handys nicht zum PC passen. `BOMB_TIMER_S` = 40,
-  `DEFUSE_S` (Kit 5 s, ohne 10 s) über `page_consts()` als `CONST.BOMB`. Ohne Countdown von CS2 liegt der Timer um
-  die Verzögerung von `buffer`/`throttle` (bis ~0,6 s) zu hoch.
+  `round.planted` = Sekunden seit dem Legen bezogen auf das Paket, daraus `bomb_timer` = `gsi_bomb()`: `{"left",
+  "timer", "kit", "nokit"}` (Restzeit beim Paket, `BOMB_TIMER_S` = 40, `DEFUSE_S` Kit 5 s/ohne 10 s). Seite und
+  Android-App zählen mit eigener Uhr weiter (`igBombLeft()`, alle 100 ms `igBombTick()`), so muss die Uhr des Handys
+  nicht zum PC passen. Ohne Countdown von CS2 liegt der Timer um die Verzögerung von `buffer`/`throttle`
+  (bis ~0,6 s) zu hoch.
+- **Fertig gerechnet im Snapshot** (seit Phase 2 der App, `docs/android.md`): `clock` (`gsi_clock()`), `bomb_timer`
+  (`gsi_bomb()`), `buy` (`buy_tip()`). Dashboard und App lesen nur diese Werte; Zeiten, Preise und Regeln stehen
+  nur noch in Python (`page_consts()` liefert nur noch `BUY.half` für die Halbzeit-Lücke im Rundenverlauf).
 - Rundenuhr: Bei jedem Wechsel der Runden-Phase merkt sich `GameState` den Beginn (`phase_at`), aber nur, wenn der
   Wechsel selbst zu sehen war (beim ersten Paket unbekannt → keine Uhr). Snapshot `round.since` wie `planted`;
   `round.left` = Restzeit aus `phase_countdowns`, falls CS2 sie für dieselbe Phase schickt (hat Vorrang). Die Kaufzeit
   misst der Tracker selbst (`freeze_len`, Wechsel Kaufzeit → Runde, nur 3–60 s), sonst `FREEZE_S`; Rundenzeit
   `ROUND_TIME_S` (beide pro Modus, Standardwerte von Valve, **ungeprüft**), über `page_consts()` als `CONST.ROUND`.
   Modi ohne Eintrag (Deathmatch, Arms Race) haben keine Uhr. Mit gelegter Bombe ist die Uhr aus (wie im Spiel), dann
-  läuft der Bombentimer. Ein gemeinsamer 100-ms-Takt (`igTick100()`) zählt Uhr und Bombe weiter.
+  läuft der Bombentimer. `gsi_clock()` liefert `{"left", "phase"}` (Restzeit beim Paket) oder `null`. Ein gemeinsamer
+  100-ms-Takt (`igTick100()`) zählt Uhr und Bombe weiter.
 - Neues Match: andere Map, Aufwärmen nach gezählten Runden oder Rundenzähler springt zurück (`match` zählt hoch).
 - `GET /api/gsi` = `{"state", "age", "setup"}` (`setup` mit Pfaden nur am PC). Jedes Paket geht als SSE-Ereignis `gsi`
   an alle Browser. Konsole: „CS2 sendet Ingame-Daten.“ und „Ingame: Match auf … erkannt.“
@@ -66,8 +71,8 @@ Spieler bekommt man nur die eigenen Daten, nichts über Gegner (`allplayers*` nu
   holt `igLoad()` den Stand nach.
 - Handy: Beginnt ein Match (`match` neu, Daten frisch), springt `igAutoTab()` einmal in den Reiter; wechselt man
   danach selbst, bleibt es dabei. Nicht bei offenem Match-Fenster.
-- Kauf-Tipp `buyTip()` nur in Kaufzeit und Rundenende (dann für die nächste Runde), nur in `BUY_RULES.modes`. Regeln und
-  Preise nur in Python (`BUY_RULES` über `page_consts()` als `CONST.BUY`): Pistolenrunde, letzte Runde vor dem
+- Kauf-Tipp `buy_tip()` (Snapshot `buy` = `{"k", "h", "t"}`, die Seite zeigt ihn mit `buyTip()` nur an) nur in Kaufzeit
+  und Rundenende (dann für die nächste Runde), nur in `BUY_RULES["modes"]`. Regeln und Preise nur in Python (`BUY_RULES`): Pistolenrunde, letzte Runde vor dem
   Geld-Reset (Halbzeit, Ende der regulären Zeit, Verlängerung alle `ot_half`) → alles ausgeben, Geld ≥ voller Kauf →
   voll, Geld + Verlustbonus (`loss_base` + `loss_step` × `consecutive_round_losses`, höchstens `loss_max`) ≥ voller
   Kauf → sparen, sonst ab `force_min` Force-Buy oder sparen, darunter sparen. Teamgeld kennt man als Spieler nicht.
@@ -138,7 +143,7 @@ Spieler bekommt man nur die eigenen Daten, nichts über Gegner (`allplayers*` nu
 - Karte „Gegner · Schätzung“ (`igEnemy()`) hinter „Kaufen“; Farbe aus eigener Sicht (Eco grün, Force gelb, voll rot).
   Bei Eco/„Eco oder Force“ und Schwäche Anti-Eco (`here.anti_eco` = [Runden, gewonnen] über alle Matches aus
   `econ.anti_eco`, Grenzen `ANTI_ECO_MIN` als `CONST.ANTI_ECO`, dieselbe Prüfung `antiEcoWeak()` wie in `tips()`)
-  zusätzlich „nicht einzeln peeken“.
+  zusätzlich „nicht einzeln peeken“. Für die App liefert `gsi_tips()` dieselbe Prüfung fertig als `here.anti_eco_weak`.
 
 ## Testen
 

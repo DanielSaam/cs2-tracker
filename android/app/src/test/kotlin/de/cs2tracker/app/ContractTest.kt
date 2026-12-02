@@ -1,6 +1,7 @@
 package de.cs2tracker.app
 
 import de.cs2tracker.app.data.ApiJson
+import de.cs2tracker.app.data.GsiEnvelope
 import de.cs2tracker.app.data.MatchDetail
 import de.cs2tracker.app.data.Summary
 import org.junit.Assert.assertEquals
@@ -43,6 +44,24 @@ class ContractTest {
         assertEquals(m.kills, m.rounds_detail.sumOf { it.k })
         assertTrue(m.scoreboard.any { it.mate } && m.scoreboard.any { !it.mate })
         assertNotNull(m.replay)
+    }
+
+    /** GET /api/gsi im Rundenende (gsi_sim.py, Bombe explodiert), ohne die Map-Hinweise „here“. */
+    @Test
+    fun gsiLiest() {
+        val e = ApiJson.decodeFromString<GsiEnvelope>(res("gsi.json"))
+        assertEquals(30.0, e.stale_s)
+        val s = e.state!!
+        assertEquals("de_mirage", s.map!!.name)
+        assertEquals(s.map.ct + s.map.t, s.map.wins.size)
+        assertEquals("over", s.round!!.phase)
+        assertEquals("T", s.me!!.team)
+        assertEquals("eco", s.buy!!.k)                                // Kauf-Tipp für die nächste Runde
+        assertTrue(s.buy.t.startsWith("Nächste Runde: "))
+        assertNull(s.clock)                                          // im Rundenende keine Uhr
+        assertNull(s.bomb_timer)                                     // Bombe explodiert
+        assertTrue(s.enemy!!.level.isNotEmpty() && s.enemy.why.isNotEmpty())
+        assertEquals(s.rounds.size, s.adr_n)
     }
 
     @Test

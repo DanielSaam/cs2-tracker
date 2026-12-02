@@ -185,3 +185,137 @@ data class MatchDetail(
     val replay: String? = null,
     val clips: Map<String, JsonElement>? = null,
 )
+
+// ---- Ingame (GSI): GET /api/gsi und SSE-Ereignis „gsi“, Aufbau wie GameState._snapshot() (docs/gsi.md)
+
+@Serializable
+data class GsiWeapon(
+    val name: String = "",
+    val type: String = "",
+    val clip: Int? = null,
+    val clip_max: Int? = null,
+    val reserve: Int? = null,
+    val active: Boolean = false,
+)
+
+@Serializable
+data class GsiStats(val k: Int = 0, val a: Int = 0, val d: Int = 0, val mvps: Int = 0, val score: Int = 0)
+
+@Serializable
+data class GsiMe(
+    val name: String = "",
+    val team: String = "",
+    val health: Int = 0,
+    val armor: Int = 0,
+    val helmet: Boolean = false,
+    val kit: Boolean = false,
+    val money: Int = 0,
+    val equip: Int = 0,
+    val rk: Int = 0,
+    val rhs: Int = 0,
+    val rdmg: Int = 0,
+    val weapons: List<GsiWeapon> = emptyList(),
+    val stats: GsiStats? = null,
+)
+
+@Serializable
+data class GsiMap(
+    val name: String = "",
+    val mode: String = "",
+    val phase: String = "",      // warmup/live/intermission/gameover
+    val round: Int = 0,
+    val ct: Int = 0,
+    val t: Int = 0,
+    val wins: List<String> = emptyList(),
+)
+
+@Serializable
+data class GsiRound(
+    val n: Int = 0,
+    val phase: String = "",      // freezetime/live/over
+    val bomb: String = "",       // planted/defused/exploded
+    val win: String = "",
+)
+
+/** Restzeit beim Paket; die App zählt mit eigener Uhr weiter (wie das Dashboard). */
+@Serializable
+data class GsiClock(val left: Double? = null, val phase: String = "")
+
+@Serializable
+data class GsiBomb(val left: Double? = null, val timer: Double = 40.0, val kit: Double = 5.0, val nokit: Double = 10.0)
+
+@Serializable
+data class BuyTip(val k: String = "", val h: String = "", val t: String = "")
+
+@Serializable
+data class EnemyEcon(
+    val round: Int? = null,
+    val level: String = "",     // pistol/eco/eco_force/force/full/unknown
+    val money: Int? = null,
+    val why: List<String> = emptyList(),
+    val loss: Int? = null,
+    val loss_gsi: Int? = null,
+)
+
+@Serializable
+data class GsiNades(val rounds: Int = 0, val left: Int = 0, val with: Int = 0, val now: Map<String, Int>? = null)
+
+@Serializable
+data class HereStats(val n: Int = 0, val won: Int? = null, val rating: Double? = null, val adr: Double? = null)
+
+@Serializable
+data class HereTip(val label: String = "", val value: String? = null, val ref: String? = null, val map: Boolean = false, val text: String = "")
+
+@Serializable
+data class HereGoal(
+    val metric: String = "",
+    val label: String = "",
+    val target: Double? = null,
+    val target_fmt: String? = null,
+    val higher: Boolean = true,
+    val done: Int = 0,
+    val matches: Int = 0,
+    val value_fmt: String? = null,
+)
+
+/** Hinweise für die Map aus der Datenbank (gsi_tips()). */
+@Serializable
+data class GsiHere(
+    val map: HereStats? = null,
+    val all: HereStats? = null,
+    val anti_eco: List<Int>? = null,
+    val anti_eco_weak: Boolean = false,
+    val goals: List<HereGoal> = emptyList(),
+    val tips: List<HereTip> = emptyList(),
+    val error: String? = null,
+)
+
+@Serializable
+data class GsiState(
+    val match: Int = 0,
+    val map: GsiMap? = null,
+    val round: GsiRound? = null,
+    val me: GsiMe? = null,
+    val spec: String = "",
+    val rounds: List<List<Int>> = emptyList(),   // [Runde, Schaden, Kills, HS]
+    val adr: Double? = null,
+    val adr_n: Int = 0,
+    val hs: Double? = null,
+    val rating: Double? = null,
+    val rating_n: Int = 0,
+    val rating_full: Boolean = false,
+    val nades: GsiNades? = null,
+    val enemy: EnemyEcon? = null,
+    val clock: GsiClock? = null,
+    val bomb_timer: GsiBomb? = null,
+    val buy: BuyTip? = null,
+    val here: GsiHere? = null,
+)
+
+/** GET /api/gsi bzw. SSE „gsi“: Stand und Alter in Sekunden (null = noch nie ein Paket). */
+@Serializable
+data class GsiEnvelope(val state: GsiState? = null, val age: Double? = null, val stale_s: Double? = null)
+
+/** SSE „data“: neue Auswertung am PC. */
+@Serializable
+data class DataEvent(val version: Int? = null)

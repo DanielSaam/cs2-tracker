@@ -2927,8 +2927,8 @@ def page_consts() -> dict:
         "metrics": {k: {"label": v[0], "fmt": v[1], "higher": v[2], "ref": v[3], "min": v[4]} for k, v in METRICS.items()},
         "ALONE_M": ALONE_M, "OVERPEEK_S": OVERPEEK_S, "SESSION_GAP_H": SESSION_GAP_H, "LATE_FROM": LATE_FROM,
         "RANK_PREMIER": RANK_PREMIER, "OVERVIEW_MIN": OVERVIEW_MIN, "QUAL_MEH": QUAL_MEH,
-        "BUY": BUY_RULES, "GSI_STALE_S": GSI_STALE_S, "BOMB": {"timer": BOMB_TIMER_S, **DEFUSE_S},
-        "ROUND": {"time": ROUND_TIME_S, "freeze": FREEZE_S}, "ANTI_ECO": ANTI_ECO_MIN,
+        # Bombentimer, Rundenuhr und Kauf-Tipp stehen fertig im GSI-Snapshot (gsi_clock(), gsi_bomb(), buy_tip())
+        "BUY": {"half": BUY_RULES["half"]}, "GSI_STALE_S": GSI_STALE_S, "ANTI_ECO": ANTI_ECO_MIN,
     }
 
 
@@ -5201,6 +5201,8 @@ def gsi_tips(con, me: str, map_name: str) -> dict:
                 "rating": st and st["rating"], "adr": st and st["adr"]},
         # Volle Ausrüstung gegen Eco der Gegner über alle Maps: [Runden, gewonnen] (Hinweis bei geschätzter Gegner-Eco)
         "anti_eco": [sum(a[0] for a in econ), sum(a[1] for a in econ)],
+        # Schwäche „Anti-Eco“ wie antiEcoWeak() im Dashboard (Grenzen ANTI_ECO_MIN), fertig für die App
+        "anti_eco_weak": _anti_eco_weak(sum(a[0] for a in econ), sum(a[1] for a in econ)),
         "all": {"n": len(ms), "rating": st_all and st_all["rating"], "adr": st_all and st_all["adr"]},
         "deaths": death_spots(here),
         # Laufende Ziele (Gesamtbild/Coach): Stand über die Matches seit dem Start, live verglichen in der Seite
@@ -5211,6 +5213,10 @@ def gsi_tips(con, me: str, map_name: str) -> dict:
         "tips": [{"key": k, "label": METRICS[k][0], "value": metric_fmt(k, v), "ref": metric_fmt(k, METRICS[k][3]),
                   "map": on_map, "text": GSI_TIP_TEXT[k]} for _, k, v, on_map in weak[:GSI_TIPS]],
     }
+
+
+def _anti_eco_weak(rounds: int, won: int) -> bool:
+    return rounds >= ANTI_ECO_MIN["rounds"] and won / rounds < ANTI_ECO_MIN["rate"]
 
 
 def econ_segment(mode: str, r: int) -> tuple[int, int, bool, int]:
@@ -5325,6 +5331,136 @@ def gsi_nades(pl: dict) -> dict:
             name = str(w.get("name") or "").replace("weapon_", "")
             out[name] = out.get(name, 0) + max(_int(w.get("ammo_reserve"), 1), 1)
     return out
+
+
+def gsi_clock(s: dict) -> dict | None:
+    """Rundenuhr: Restzeit der Kauf- oder Rundenzeit beim Paket ({"left", "phase"}), Seite und App zählen selbst weiter.
+    Restzeit von CS2 (phase_countdowns) hat Vorrang, sonst ab dem gesehenen Phasenbeginn mit gemessener Kaufzeit
+    (sonst FREEZE_S) bzw. ROUND_TIME_S. Mit gelegter Bombe aus, wie im Spiel; Modi ohne Eintrag ohne Uhr."""
+    m, rd = s.get("map") or {}, s.get("round") or {}
+    if m.get("phase") != "live" or rd.get("bomb") == "planted" or rd.get("phase") not in ("freezetime", "live"):
+        return None
+    left = rd.get("left")
+    if left is None:
+        mode = m.get("mode") or ""
+        total = ROUND_TIME_S.get(mode) and (ROUND_TIME_S[mode] if rd["phase"] == "live"
+                                             else rd.get("freeze_len") or FREEZE_S.get(mode))
+        if not total or rd.get("since") is None:
+            return None
+        left = total - rd["since"]
+    return {"left": round(left, 2), "phase": rd["phase"]}
+
+
+def gsi_bomb(s: dict) -> dict | None:
+    """Bombentimer: Sekunden bis zur Explosion beim Paket plus die Grenzen fürs Entschärfen (Kit/ohne)."""
+    rd = s.get("round") or {}
+    if rd.get("bomb") != "planted" or rd.get("planted") is None:
+        return None
+    return {"left": round(BOMB_TIMER_S - rd["planted"], 2), "timer": BOMB_TIMER_S, **DEFUSE_S}
+
+
+def buy_tip(s: dict) -> dict | None:
+    """Kauf-Tipp aus Geld, Seite, Runde und Verlustbonus ({"k", "h", "t"}), nur in Kaufzeit und Rundenende (dann für die
+    nächste Runde) und in BUY_RULES["modes"]. Für Dashboard und App gleich."""
+    B, m, me, rd = BUY_RULES, s.get("map") or {}, s.get("me") or {}, s.get("round") or {}
+    if not me or not m or m.get("mode") not in B["modes"] or m.get("phase") in ("warmup", "gameover"):
+        return None
+    side = me.get("team")
+    if side not in ("T", "CT") or rd.get("phase") not in ("freezetime", "over"):
+        return None
+    over = rd["phase"] == "over"
+    r = (rd.get("n") or m.get("round", 0) + 1) if over else m.get("round", 0)   # gespielte Runden vor der Runde
+    h, full = B["half"].get(m["mode"], B["half"]["default"]), B["full"][side]
+    pistol = last = False
+    if r < 2 * h:
+        pistol, last = r in (0, h), r in (h - 1, 2 * h - 1)
+    else:
+        last = (r - 2 * h) % B["ot_half"] == B["ot_half"] - 1
+    money = _int(me.get("money"))
+    bonus = min(B["loss_base"] + B["loss_step"] * _int(m.get("ct_loss" if side == "CT" else "t_loss")), B["loss_max"])
+    nxt, when = money + bonus, "Nächste Runde: " if over else ""
+    if pistol:
+        return {"k": "pistol", "h": "Pistolenrunde", "t": when + (
+            "Weste oder Defuse-Kit plus eine Granate, oder eine bessere Pistole." if side == "CT"
+            else "Weste oder bessere Pistole plus Flash oder Smoke.")}
+    if last:
+        return {"k": "all", "h": "Alles ausgeben", "t": when + "Danach wird das Geld zurückgesetzt, Sparen bringt nichts mehr."}
+    if money >= full:
+        return {"k": "full", "h": "Voll kaufen", "t": when + (
+            "Gewehr, Weste mit Helm, Defuse-Kit und Granaten." if side == "CT" else "Gewehr, Weste mit Helm und Granaten.")
+            + f" Ab {_usd(full)} reicht es."}
+    if nxt >= full:
+        return {"k": "eco", "h": "Sparen", "t": when + f"Verlierst du die Runde, hast du danach mindestens {_usd(nxt)} "
+                f"(Verlustbonus {_usd(bonus)}): genug für einen vollen Kauf."}
+    if money >= B["force_min"]:
+        return {"k": "force", "h": "Force-Buy oder sparen", "t": when + f"Auch nach einer Eco reicht es nicht sicher für "
+                f"einen vollen Kauf ({_usd(full)}). Mit dem Team absprechen: zusammen forcen oder zusammen sparen."}
+    return {"k": "eco", "h": "Sparen", "t": when + f"Unter {_usd(B['force_min'])} lohnt sich höchstens eine Pistole oder eine Granate."}
+
+
+def gsi_clock(s: dict) -> dict | None:
+    """Rundenuhr: Restzeit der Kauf- oder Rundenzeit beim Paket ({"left", "phase"}), Seite und App zählen selbst weiter.
+    Restzeit von CS2 (phase_countdowns) hat Vorrang, sonst ab dem gesehenen Phasenbeginn mit gemessener Kaufzeit
+    (sonst FREEZE_S) bzw. ROUND_TIME_S. Mit gelegter Bombe aus, wie im Spiel; Modi ohne Eintrag ohne Uhr."""
+    m, rd = s.get("map") or {}, s.get("round") or {}
+    if m.get("phase") != "live" or rd.get("bomb") == "planted" or rd.get("phase") not in ("freezetime", "live"):
+        return None
+    left = rd.get("left")
+    if left is None:
+        mode = m.get("mode") or ""
+        total = ROUND_TIME_S.get(mode) and (ROUND_TIME_S[mode] if rd["phase"] == "live"
+                                             else rd.get("freeze_len") or FREEZE_S.get(mode))
+        if not total or rd.get("since") is None:
+            return None
+        left = total - rd["since"]
+    return {"left": round(left, 2), "phase": rd["phase"]}
+
+
+def gsi_bomb(s: dict) -> dict | None:
+    """Bombentimer: Sekunden bis zur Explosion beim Paket plus die Grenzen fürs Entschärfen (Kit/ohne)."""
+    rd = s.get("round") or {}
+    if rd.get("bomb") != "planted" or rd.get("planted") is None:
+        return None
+    return {"left": round(BOMB_TIMER_S - rd["planted"], 2), "timer": BOMB_TIMER_S, **DEFUSE_S}
+
+
+def buy_tip(s: dict) -> dict | None:
+    """Kauf-Tipp aus Geld, Seite, Runde und Verlustbonus ({"k", "h", "t"}), nur in Kaufzeit und Rundenende (dann für die
+    nächste Runde) und in BUY_RULES["modes"]. Für Dashboard und App gleich."""
+    B, m, me, rd = BUY_RULES, s.get("map") or {}, s.get("me") or {}, s.get("round") or {}
+    if not me or not m or m.get("mode") not in B["modes"] or m.get("phase") in ("warmup", "gameover"):
+        return None
+    side = me.get("team")
+    if side not in ("T", "CT") or rd.get("phase") not in ("freezetime", "over"):
+        return None
+    over = rd["phase"] == "over"
+    r = (rd.get("n") or m.get("round", 0) + 1) if over else m.get("round", 0)   # gespielte Runden vor der Runde
+    h, full = B["half"].get(m["mode"], B["half"]["default"]), B["full"][side]
+    pistol = last = False
+    if r < 2 * h:
+        pistol, last = r in (0, h), r in (h - 1, 2 * h - 1)
+    else:
+        last = (r - 2 * h) % B["ot_half"] == B["ot_half"] - 1
+    money = _int(me.get("money"))
+    bonus = min(B["loss_base"] + B["loss_step"] * _int(m.get("ct_loss" if side == "CT" else "t_loss")), B["loss_max"])
+    nxt, when = money + bonus, "Nächste Runde: " if over else ""
+    if pistol:
+        return {"k": "pistol", "h": "Pistolenrunde", "t": when + (
+            "Weste oder Defuse-Kit plus eine Granate, oder eine bessere Pistole." if side == "CT"
+            else "Weste oder bessere Pistole plus Flash oder Smoke.")}
+    if last:
+        return {"k": "all", "h": "Alles ausgeben", "t": when + "Danach wird das Geld zurückgesetzt, Sparen bringt nichts mehr."}
+    if money >= full:
+        return {"k": "full", "h": "Voll kaufen", "t": when + (
+            "Gewehr, Weste mit Helm, Defuse-Kit und Granaten." if side == "CT" else "Gewehr, Weste mit Helm und Granaten.")
+            + f" Ab {_usd(full)} reicht es."}
+    if nxt >= full:
+        return {"k": "eco", "h": "Sparen", "t": when + f"Verlierst du die Runde, hast du danach mindestens {_usd(nxt)} "
+                f"(Verlustbonus {_usd(bonus)}): genug für einen vollen Kauf."}
+    if money >= B["force_min"]:
+        return {"k": "force", "h": "Force-Buy oder sparen", "t": when + f"Auch nach einer Eco reicht es nicht sicher für "
+                f"einen vollen Kauf ({_usd(full)}). Mit dem Team absprechen: zusammen forcen oder zusammen sparen."}
+    return {"k": "eco", "h": "Sparen", "t": when + f"Unter {_usd(B['force_min'])} lohnt sich höchstens eine Pistole oder eine Granate."}
 
 
 def _float(v) -> float | None:
@@ -5480,7 +5616,7 @@ class GameState:
         dmg, k = sum(self.rounds[r]["dmg"] for r in done), sum(self.rounds[r]["k"] for r in done)
         wins, ct, tt = _obj(mp.get("round_wins")), _obj(mp.get("team_ct")), _obj(mp.get("team_t"))
         nr = [self.rounds[r]["nade"] for r in done if self.rounds[r].get("nade") is not None]
-        return {
+        s = {
             "enemy": self._enemy(mp, rd, wins, ct, tt),
             "match": self.match_id,
             "steamid": str(prov.get("steamid") or ""),
@@ -5511,6 +5647,9 @@ class GameState:
                       "now": self.rounds[self.rn].get("nade") if rd.get("phase") == "over" and self.rn in self.rounds
                       else None},
         }
+        # Fertig gerechnet für Dashboard und App (die App rechnet nichts selbst): Uhr, Bombe, Kauf-Tipp
+        s.update(clock=gsi_clock(s), bomb_timer=gsi_bomb(s), buy=buy_tip(s))
+        return s
 
     def _rating(self, mp: dict, rd: dict, wins: dict) -> dict:
         """Rating-Schätzung (hltv_rating() wie bei den Demos): Kills/Tode aus match_stats von CS2 (ganzes Match),
@@ -6182,7 +6321,7 @@ class LiveHandler(BaseHTTPRequestHandler):
             return self._send(302, b"", extra={"Location": "/#ingame"})
         if path == GSI_PATH:
             snap, age = self.live.game.get()
-            out = {"state": snap, "age": age}
+            out = {"state": snap, "age": age, "stale_s": GSI_STALE_S}   # stale_s: ab wann die App „CS2 zu“ zeigt
             if who == "local":       # Pfade auf dem PC gehen das Handy nichts an
                 out["setup"] = gsi_setup_state(self.live.cfg, self.live.port)
             return self._json(out)
