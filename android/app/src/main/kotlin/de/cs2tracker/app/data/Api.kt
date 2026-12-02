@@ -107,7 +107,7 @@ class Api(private val base: String, private val token: String?, client: OkHttpCl
                     }
                     return@use res.token
                 }
-                if (r.code == 200) throw ApiException("Das PC-Programm ist zu alt für die App. Bitte am PC aktualisieren.")
+                if (r.code == 200) throw ApiException("Das PC-Programm ist zu alt für die App. Bitte am PC auf Version $MIN_PC_VERSION oder neuer aktualisieren (Update-Knopf im Dashboard).")
                 throw ApiException(res?.msg ?: when (r.code) {
                     403 -> "Kopplung abgelehnt. Ist „Handy-Zugriff im WLAN“ am PC eingeschaltet?"
                     400 -> "Kopplung am PC selbst nicht nötig."

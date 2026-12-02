@@ -12,6 +12,7 @@ import de.cs2tracker.app.data.API_VERSION
 import de.cs2tracker.app.data.Api
 import de.cs2tracker.app.data.ApiException
 import de.cs2tracker.app.data.MatchDetail
+import de.cs2tracker.app.data.MIN_PC_VERSION
 import de.cs2tracker.app.data.PairLink
 import de.cs2tracker.app.data.Store
 import de.cs2tracker.app.data.Summary
@@ -81,7 +82,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
                 val api = api()
                 val st = api.status()
                 hint = when {
-                    st.api == null -> "Das PC-Programm ist zu alt für die App. Bitte am PC aktualisieren."
+                    st.api == null -> "Das PC-Programm ist zu alt für die App. Bitte am PC auf Version $MIN_PC_VERSION oder neuer aktualisieren (Update-Knopf im Dashboard)."
                     st.api > API_VERSION -> "Das PC-Programm ist neuer als die App. Bitte die App aktualisieren."
                     else -> null
                 }

@@ -18,6 +18,9 @@ val ApiJson = Json {
 /** Höchste Schnittstellen-Version, die diese App versteht (API_VERSION in cs2tracker.py). */
 const val API_VERSION = 1
 
+/** Erste Version des PC-Programms mit dieser Schnittstelle (für die Meldung „PC-Programm zu alt“). */
+const val MIN_PC_VERSION = "1.1.0"
+
 @Serializable
 data class Status(
     val app: String? = null,
