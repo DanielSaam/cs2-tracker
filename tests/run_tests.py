@@ -31,6 +31,13 @@ DATA_TMP = Path(tempfile.mkdtemp(prefix="cs2-test-data-")).resolve()   # Windows
 os.environ["CS2_DATA_DIR"] = str(DATA_TMP)
 import cs2tracker as t  # noqa: E402
 
+
+def _no_github():
+    raise t.UpdateError("Test: kein Zugriff auf GitHub")
+
+
+t.fetch_release = _no_github   # die Live-Ansicht fragt sonst im Test echt bei GitHub nach
+
 ME = "76561198000000001"
 COUNT = int(sys.argv[1]) if len(sys.argv) > 1 else 8
 failures: list[str] = []
@@ -769,6 +776,130 @@ def live_tests(work: Path) -> None:
         t.save_config(cfg)
     check("Fehler im Hintergrund" not in buf.getvalue(), "Live: Fehler im Hintergrund-Thread\n" + buf.getvalue()[-800:])
 
+
+
+class FakeResponse(io.BytesIO):
+    """Antwort von urlopen für die Update-Tests."""
+    def __init__(self, data: bytes):
+        super().__init__(data)
+        self.headers = {"Content-Length": str(len(data))}
+
+
+def update_tests(work: Path) -> None:
+    """Updates: Versionsvergleich, Download mit Prüfsumme, Live-Ansicht (Abfrage, Installation, Schutz)."""
+    import hashlib
+    import http.client
+    import threading
+
+    notes = t.release_notes("## Neu\r\n- **Update**-Knopf\n* `--version`\nText")
+    check(notes == "Neu\n• Update-Knopf\n• --version\nText", f"release_notes(): {notes!r}")
+    check(t.version_tuple("v1.2.10") == (1, 2, 10) and t.version_tuple("1.2") is None
+          and t.version_tuple("1.10.0") > t.version_tuple("1.9.9"), "version_tuple()")
+    setup = b"MZ-Installer" * 1000
+    name = "CS2-Tracker-Setup-9.0.0.exe"
+    sums = f"{hashlib.sha256(setup).hexdigest()}  {name}\n{'0' * 64}  CS2-Tracker-9.0.0-linux-x64.tar.gz\n".encode()
+    files = {"https://x/setup": setup, "https://x/sums": sums}
+    rel = {"tag_name": "v9.0.0", "body": "Neu: <b>Update-Knopf</b>", "html_url": "https://x/rel",
+           "assets": [{"name": name, "browser_download_url": "https://x/setup"},
+                      {"name": "SHA256SUMS.txt", "browser_download_url": "https://x/sums"},
+                      {"name": "CS2-Tracker-9.0.0-windows-x64-portable.zip", "browser_download_url": "https://x/zip"}]}
+    old = (t._http_get, t.install_kind, t.UPDATE_FIRST_S)
+    t._http_get = lambda url, timeout=10: FakeResponse(files[url])
+    try:
+        info = t.update_info(rel)
+        check(info["newer"] and info["latest"] == "9.0.0" and info["kind"] == "source" and not info["can_install"]
+              and info["_setup"] == name, f"update_info() Quellcode: {info}")
+        same = t.update_info({**rel, "tag_name": f"v{t.APP_VERSION}"})
+        check(not same["newer"] and not same["can_install"], "update_info(): gleiche Version gilt als neu")
+        t.install_kind = lambda: "installer"
+        info = t.update_info(rel)
+        check(info["can_install"], f"update_info() Setup: {info}")
+        check(not t.update_info({**rel, "assets": rel["assets"][:1]})["can_install"], "Installation ohne Prüfsummen erlaubt")
+        seen = []
+        path = t.download_update(info, lambda d, n: seen.append((d, n)))
+        check(path.read_bytes() == setup and path.parent == t.DATA_DIR / "updates" and seen[-1] == (len(setup), len(setup))
+              and not list(path.parent.glob("*.part")), f"download_update(): {path} {seen[-1:]}")
+        files["https://x/setup"] = setup[:-1] + b"X"     # beschädigter Download
+        try:
+            t.download_update(info)
+            check(False, "download_update(): falsche Prüfsumme nicht erkannt")
+        except t.UpdateError as e:
+            check("Prüfsumme" in str(e) and not (t.DATA_DIR / "updates" / name).exists(), f"Prüfsumme: {e}")
+        files["https://x/sums"] = b"abc  anderes.exe\n"
+        try:
+            t.download_update(info)
+            check(False, "download_update(): fehlende Prüfsumme nicht erkannt")
+        except t.UpdateError:
+            pass
+        files["https://x/setup"], files["https://x/sums"] = setup, sums
+
+        # Live-Ansicht
+        t.UPDATE_FIRST_S = 3600     # keine automatische Abfrage im Test
+        cfg = t.load_config()
+        con = t.db()
+        buf = io.StringIO()
+        srv = None
+        launched, quit_ = [], []
+
+        def req(method, path, headers=None, body=None):
+            c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+            c.request(method, path, body=body, headers={"Host": f"127.0.0.1:{port}", **(headers or {})})
+            r = c.getresponse()
+            data = r.read()
+            c.close()
+            return r.status, json.loads(data) if data[:1] in (b"{", b"[") else data
+
+        def wait(cond, timeout=10.0) -> bool:
+            end = time.time() + timeout
+            while time.time() < end:
+                if cond():
+                    return True
+                time.sleep(0.05)
+            return False
+
+        post = {"X-CS2-Tracker": "1", "Content-Type": "application/json"}
+        try:
+            with redirect_stdout(buf):
+                srv, live, port = t.start_live(con, cfg, ME, port=0)
+                threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True).start()
+                live.fetch_release = lambda: rel
+                live.launch_installer = launched.append
+                live.quit = lambda: quit_.append(1)
+                code, u = req("GET", "/api/update")
+                check(code == 200 and u["current"] == t.APP_VERSION and "newer" not in u, f"Update: Anfangszustand {u}")
+                check(live.snapshot().get("app_version") == t.APP_VERSION, "Update: app_version fehlt im Status")
+                check(req("POST", "/api/update", {"Content-Type": "application/json"}, b'{"check": true}')[0] == 403,
+                      "Update: POST ohne Kopfzeile erlaubt")
+                check(req("POST", "/api/update", post, b'{"install": true}')[0] == 409, "Update: Installation ohne Release")
+                q = live.subscribe()
+                check(req("POST", "/api/update", post, b'{"check": true}')[0] == 200, "Update: Suche abgelehnt")
+                check(wait(lambda: live.update.get("newer")), "Update: Suche läuft nicht")
+                code, u = req("GET", "/api/update")
+                check(u.get("latest") == "9.0.0" and u.get("can_install") and not any(k.startswith("_") for k in u),
+                      f"Update: Antwort {u}")
+                ev = []
+                while not q.empty():
+                    ev.append(q.get())
+                check(any(e == "update" and d.get("newer") for e, d in ev), f"Update: kein Ereignis {ev}")
+                check("Neue Version 9.0.0" in buf.getvalue(), "Update: Hinweis in der Konsole fehlt")
+                live.download_update = lambda info, progress: (progress(5, 10), t.download_update(info, progress))[1]
+                code, d = req("POST", "/api/update", post, b'{"install": true}')
+                check(code == 200 and d.get("ok"), f"Update: Installation abgelehnt {d}")
+                check(wait(lambda: quit_), "Update: Tracker beendet sich nicht")
+                check(launched and Path(launched[0]).read_bytes() == setup, f"Update: Installer nicht gestartet {launched}")
+                check(any("_update" in f.name for f in t.BACKUP_DIR.glob("*.zip")), "Update: keine Sicherung vorher")
+                check(live.update_public().get("state") == "installing", f"Update: Zustand {live.update_public()}")
+                check(req("POST", "/api/update", post, b'{"install": true}')[0] == 409, "Update: doppelt gestartet")
+        finally:
+            if srv:
+                live.stop.set()
+                live.update_wake.set()
+                srv.shutdown()
+                srv.server_close()
+            con.close()
+        check("Fehler" not in buf.getvalue(), "Update: Fehler\n" + buf.getvalue()[-800:])
+    finally:
+        t._http_get, t.install_kind, t.UPDATE_FIRST_S = old
 
 
 def lan_tests(work: Path) -> None:
@@ -2372,6 +2503,7 @@ def main() -> int:
         radar_checks(work, html, bgra)
         download_tests(work)
         live_tests(work)
+        update_tests(work)
         lan_tests(work)
         gsi_tests(work)
         clip_tests(work)

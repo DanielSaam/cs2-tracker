@@ -20,6 +20,11 @@ Das Programm macht beim Start dasselbe wie `live.bat` unten: Matches laden, ausw
 `CS2-Tracker.exe --rebuild`. Im Startmenü gibt es zusätzlich Einträge für Datenordner, Sicherung und Wiederherstellung.
 Deine Daten liegen im [Datenordner](#datenordner) und bleiben bei Updates und bei der Deinstallation erhalten.
 
+**Updates:** Oben in der Leiste steht die installierte Version. Gibt es eine neue, wird daraus **⬆ Update x.y.z**. Ein
+Klick zeigt, was neu ist. Mit der Windows-Installation genügt **Jetzt aktualisieren**: Der Tracker sichert deine Daten,
+lädt das Setup, prüft es gegen die Prüfsumme im Release, installiert es und startet neu. Die Seite lädt von selbst neu.
+Die ZIP-, Linux- und Quellcode-Variante bekommen einen Link zur Download-Seite.
+
 Wer am Tracker selbst arbeiten will, nimmt den Quellcode (unten).
 
 ## Einrichtung aus dem Quellcode unter Windows (einmalig)
@@ -134,6 +139,7 @@ Liegt im [Datenordner](#datenordner).
 | `auto_detect_cs2_replays` | Sucht den CS2-Replay-Ordner automatisch in deinen Steam-Bibliotheken. |
 | `demo_folders` | Weitere Ordner mit Demos, z. B. FACEIT-Downloads (`.dem.gz` geht auch). Unter Windows mit doppeltem Backslash schreiben: `"D:\\Demos"` |
 | `open_dashboard` | Dashboard nach dem Lauf automatisch öffnen. |
+| `update_check` | Die Live-Ansicht fragt alle 6 Stunden bei GitHub nach einer neuen Version (Standard: an). Übertragen wird dabei nichts außer der Programmversion. |
 | `auto_download` | Neue Matches beim Start von Steam laden (`true`/`false`). `null` = beim nächsten Start einmal fragen. |
 | `download_folder` | Ziel für Downloads. Leer = CS2-Ordner `replays`. |
 | `live_port` | Port der Live-Ansicht (Standard 8730). Ist er belegt, nimmt der Tracker den nächsten freien. |

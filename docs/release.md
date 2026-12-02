@@ -28,15 +28,34 @@
 ## Release veröffentlichen
 
 1. `APP_VERSION` in `cs2tracker.py` erhöhen (`MAJOR.MINOR.PATCH`), committen, nach `main`.
-2. Tag setzen und pushen: `git tag v1.2.0` und `git push origin v1.2.0`.
+2. Tag mit Nachricht setzen und pushen: `git tag -a v1.2.0 -m "Neu: …"` und `git push origin v1.2.0`.
+   Die Nachricht wird zum Release-Text und steht im Update-Dialog der Nutzer.
 3. `.github/workflows/release.yml` prüft Tag = `APP_VERSION`, testet und baut auf `windows-2022` und `ubuntu-22.04`
    (ältere glibc), legt das Release mit Installer, portabler ZIP, `tar.gz` und `SHA256SUMS.txt` an.
 
 Von Hand gestartet (Actions → Release → Run workflow) baut der Workflow nur und hängt die Dateien als Artefakte an.
 Lokal: `build.bat` / `./build.sh` (nutzen die `.venv` von `start`; Installer nur, wenn Inno Setup 6 installiert ist).
 
+## Updates (`--serve`)
+
+- `Live.update_run()` fragt `UPDATE_FIRST_S` nach dem Start und dann alle `UPDATE_CHECK_S` (6 h)
+  `api.github.com/repos/DanielSaam/cs2-tracker/releases/latest` ab (ohne Token, ohne Vorabversionen; User-Agent nur
+  `CS2-Tracker/<Version>`). Abschaltbar mit `update_check: false`; „Nach Updates suchen“ im Dialog fragt trotzdem.
+- `install_kind()`: `installer` (Windows, `unins*.exe` neben der Exe), `portable`, `linux`, `source`. Nur `installer`
+  aktualisiert sich selbst (`can_install`, braucht `CS2-Tracker-Setup-<v>.exe` und `SHA256SUMS.txt` im Release),
+  die anderen bekommen den Link zum Release.
+- Ablauf „Jetzt aktualisieren“ (`update_install()`, eigener Thread, abgelehnt während Auswertung/Clip):
+  Sicherung `_update` → Download nach `updates/` im Datenordner (`.part`, SHA-256 gegen `SHA256SUMS.txt`) →
+  Setup mit `/SILENT /SUPPRESSMSGBOXES /CLOSEAPPLICATIONS /relaunch=1` losgelöst starten → nach 1,5 s `os._exit`.
+  `installer.iss` startet bei `/relaunch=1` im stillen Modus `--serve --no-open` neu; der offene Tab sieht im Status
+  eine andere `app_version` und lädt neu.
+- API: `GET /api/update` (nur am PC), `POST /api/update` `{"check": true}` / `{"install": true}` (409 mit `msg`).
+  Ereignis `update` an alle Tabs. Schlüssel mit `_` (Download-Adressen) gehen nie an den Browser.
+- Release-Text = Nachricht des Tags (`--notes-from-tag`), im Dialog als schlichter Text (`release_notes()`).
+
 ## Ungeprüft
 
-- Windows-Build (Größe, SmartScreen/Defender, Installer, Update über eine laufende Version) – erst nach dem ersten
-  CI-Lauf. Auswertung echter Demos mit dem verpackten Programm (hier nur `--selftest` und Live-Server auf
+- Installer-Build und Installation unter Windows: geprüft vom Nutzer (02.12.2026, Daten gefunden, Steam-Download lief).
+- Update aus dem Dashboard mit echtem Release (stilles Setup, Neustart, Neuladen der Seite) – erst ab dem zweiten Release
+  testbar. Auswertung echter Demos mit dem verpackten Programm (hier nur `--selftest` und Live-Server auf
   vorhandenen Daten unter Linux geprüft).

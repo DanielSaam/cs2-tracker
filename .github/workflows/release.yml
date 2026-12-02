@@ -1,5 +1,6 @@
 # Baut den CS2-Tracker für Windows und Linux und veröffentlicht ihn als GitHub-Release.
-#  - Tag pushen (git tag v1.0.0 && git push origin v1.0.0): Tests, Builds, Release mit allen Dateien
+#  - Tag pushen (git tag -a v1.0.0 -m "Was neu ist" && git push origin v1.0.0): Tests, Builds, Release mit allen
+#    Dateien; die Tag-Nachricht wird zum Release-Text (zeigt auch der Update-Dialog im Dashboard)
 #  - Von Hand starten (Actions → Release → Run workflow) oder Push mit Änderungen an der Verpackung:
 #    nur Tests und Builds, Dateien als Artefakte zum Testen
 # Der Tag muss zu APP_VERSION in cs2tracker.py passen.
@@ -119,4 +120,4 @@ jobs:
           gh release create "$GITHUB_REF_NAME" out/* \
             --repo "$GITHUB_REPOSITORY" \
             --title "CS2-Tracker ${GITHUB_REF_NAME#v}" \
-            --generate-notes
+            --notes-from-tag

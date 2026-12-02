@@ -87,6 +87,7 @@ DEFAULT_CONFIG = {
     "auto_detect_cs2_replays": True,
     "demo_folders": [],
     "open_dashboard": True,
+    "update_check": True,      # Live-Ansicht fragt bei GitHub nach einer neuen Version (nur die Versionsnummer)
     "auto_download": None,     # None = beim nächsten Start einmal fragen
     "download_folder": "",     # leer = CS2-replays-Ordner (sonst demos/ im Tracker)
     "live_port": 8730,         # Port der Live-Ansicht (--serve), bei Belegung der nächste freie
@@ -4464,6 +4465,119 @@ class ClipSession:
         self.focus = None
 
 
+# --------------------------------------------------------------------------- Updates (GitHub-Releases)
+UPDATE_REPO = "DanielSaam/cs2-tracker"
+UPDATE_API = f"https://api.github.com/repos/{UPDATE_REPO}/releases/latest"
+UPDATE_CHECK_S = 6 * 3600       # so oft fragt die Live-Ansicht nach einer neuen Version
+UPDATE_FIRST_S = 5              # erste Abfrage kurz nach dem Start (nicht mitten in den Start hinein)
+UPDATE_SUMS = "SHA256SUMS.txt"  # Prüfsummen im Release (vom Workflow erzeugt)
+UPDATE_SETUP = re.compile(r"CS2-Tracker-Setup-\d+\.\d+\.\d+\.exe")
+
+
+class UpdateError(RuntimeError):
+    pass
+
+
+def version_tuple(v: str) -> tuple[int, int, int] | None:
+    m = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)", str(v or "").strip())
+    return (int(m[1]), int(m[2]), int(m[3])) if m else None
+
+
+def install_kind() -> str:
+    """Wie läuft der Tracker? installer (Windows-Setup), portable (Windows-ZIP), linux (Archiv), source (Skripte).
+    Nur die Setup-Variante kann sich selbst aktualisieren, die anderen bekommen den Link zum Release."""
+    if not FROZEN:
+        return "source"
+    if sys.platform == "win32":
+        return "installer" if any(BASE.glob("unins*.exe")) else "portable"
+    return "linux"
+
+
+def _http_get(url: str, timeout: float = 10):
+    import urllib.request
+    req = urllib.request.Request(url, headers={"User-Agent": f"CS2-Tracker/{APP_VERSION}",
+                                               "Accept": "application/vnd.github+json"})
+    return urllib.request.urlopen(req, timeout=timeout)   # noqa: S310 – feste https-Adressen von GitHub
+
+
+def fetch_release() -> dict:
+    """Neuestes Release von GitHub (ohne Vorabversionen und Entwürfe)."""
+    try:
+        with _http_get(UPDATE_API) as r:
+            rel = json.loads(r.read())
+    except (OSError, ValueError) as e:
+        raise UpdateError(f"GitHub nicht erreichbar ({e})") from None
+    if not isinstance(rel, dict) or not version_tuple(rel.get("tag_name", "")):
+        raise UpdateError("Unerwartete Antwort von GitHub")
+    return rel
+
+
+def release_notes(body) -> str:
+    """Release-Text als schlichter Text: Markdown-Zeichen weg (Überschriften, Fett, Listenpunkte als •)."""
+    txt = str(body or "").replace("\r\n", "\n")
+    txt = re.sub(r"^#{1,6}\s*", "", txt, flags=re.M)
+    txt = re.sub(r"^\s*[-*]\s+", "• ", txt, flags=re.M)
+    txt = re.sub(r"\*\*(.+?)\*\*|__(.+?)__|`([^`]+)`", lambda m: next(g for g in m.groups() if g), txt)
+    return txt.strip()[:4000]
+
+
+def update_info(rel: dict) -> dict:
+    """Was das Dashboard zum Release zeigt. Schlüssel mit _ bleiben im Server (Download-Adressen)."""
+    latest = str(rel["tag_name"]).lstrip("v")
+    assets = {a.get("name"): a.get("browser_download_url") for a in rel.get("assets") or [] if isinstance(a, dict)}
+    setup = next((n for n in assets if n and UPDATE_SETUP.fullmatch(n)), None)
+    newer = (version_tuple(latest) or (0, 0, 0)) > (version_tuple(APP_VERSION) or (0, 0, 0))
+    kind = install_kind()
+    return {"current": APP_VERSION, "latest": latest, "newer": newer, "kind": kind,
+            "notes": release_notes(rel.get("body")), "url": str(rel.get("html_url") or ""),
+            "can_install": bool(newer and kind == "installer" and setup and assets.get(UPDATE_SUMS)),
+            "_setup": setup, "_setup_url": assets.get(setup), "_sums_url": assets.get(UPDATE_SUMS)}
+
+
+def download_update(info: dict, progress=lambda done, total: None) -> Path:
+    """Lädt den Installer nach updates/ im Datenordner und prüft ihn gegen SHA256SUMS.txt aus demselben Release."""
+    name = info["_setup"]
+    try:
+        with _http_get(info["_sums_url"]) as r:
+            sums = r.read().decode("utf-8", "replace")
+    except OSError as e:
+        raise UpdateError(f"Prüfsummen nicht ladbar ({e})") from None
+    want = next((ln.split()[0].lower() for ln in sums.splitlines()
+                 if len(ln.split()) == 2 and ln.split()[1].lstrip("*") == name), "")
+    if not re.fullmatch(r"[0-9a-f]{64}", want):
+        raise UpdateError(f"Keine Prüfsumme für {name} im Release")
+    folder = DATA_DIR / "updates"
+    folder.mkdir(parents=True, exist_ok=True)
+    for old in folder.glob("CS2-Tracker-Setup-*"):   # ältere Installer weg, die braucht keiner mehr
+        old.unlink(missing_ok=True)
+    dest, part = folder / name, folder / (name + ".part")
+    h = hashlib.sha256()
+    try:
+        with _http_get(info["_setup_url"], timeout=30) as r, part.open("wb") as f:
+            total, done = int(r.headers.get("Content-Length") or 0), 0
+            while chunk := r.read(1 << 20):
+                f.write(chunk)
+                h.update(chunk)
+                done += len(chunk)
+                progress(done, total)
+    except OSError as e:
+        part.unlink(missing_ok=True)
+        raise UpdateError(f"Download abgebrochen ({e})") from None
+    if h.hexdigest() != want:
+        part.unlink(missing_ok=True)
+        raise UpdateError("Prüfsumme stimmt nicht, der Download war fehlerhaft. Bitte noch einmal versuchen.")
+    part.replace(dest)
+    return dest
+
+
+def launch_installer(path: Path) -> None:
+    """Installer ohne Rückfragen starten, unabhängig von diesem Prozess. /relaunch=1 startet den Tracker danach neu
+    (siehe installer.iss), /CLOSEAPPLICATIONS schließt ihn, falls er bis dahin noch läuft."""
+    flags = 0x00000008 | 0x00000200 if sys.platform == "win32" else 0   # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+    subprocess.Popen([str(path), "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS", "/relaunch=1"],
+                     creationflags=flags, close_fds=True)
+
+
 # --------------------------------------------------------------------------- Live-Ansicht (--serve)
 LIVE_PORT = 8730           # Standard, falls in config.json kein live_port steht
 LIVE_PORTS = 10              # ist der Port belegt, werden so viele weitere probiert
@@ -5399,7 +5513,14 @@ class Live:
         self.lan_seen: dict[str, str] = {}   # Geräte-ID -> zuletzt gesehen (nur im Speicher)
         self.game = GameState(self.gsi_tips)  # Spielstand aus CS2 (Game State Integration)
         self.gsi_note = ""                    # Meldung von gsi_sync() beim Start
-        self.status = {"app": "cs2-tracker", "busy": "", "msg": "", "checked": "", "cs2": False,
+        self.update: dict = {}                # letztes Ergebnis von update_info() (mit _-Schlüsseln)
+        self.update_state: dict = {}          # Installation: {"state": download|installing|error, "pct", "msg"}
+        self.update_wake = threading.Event()  # „Nach Updates suchen“ im Dashboard
+        self.fetch_release = fetch_release    # austauschbar für Tests
+        self.download_update = download_update
+        self.launch_installer = launch_installer
+        self.quit = lambda: os._exit(0)       # nach dem Start des Installers: Port und Dateien freigeben
+        self.status = {"app": "cs2-tracker", "app_version": APP_VERSION, "busy": "", "msg": "", "checked": "", "cs2": False,
                        "auto_download": bool(cfg.get("auto_download")), "version": 0,
                        "coach_model": str(cfg.get("coach_model") or ""), "coach": "", "clip": ""}
 
@@ -5683,6 +5804,88 @@ class Live:
 
 
     # --- KI-Coach (eigener Thread: ein Bericht dauert 10–60 s, die Demo-Suche läuft währenddessen weiter)
+    # --- Updates
+    def update_public(self) -> dict:
+        with self.lock:
+            out = {k: v for k, v in self.update.items() if not k.startswith("_")}
+            out.update(self.update_state)
+        out.setdefault("current", APP_VERSION)
+        out.setdefault("kind", install_kind())
+        return out
+
+    def update_check(self, manual: bool = False) -> None:
+        try:
+            info = update_info(self.fetch_release())
+        except UpdateError as e:
+            if manual:
+                with self.lock:
+                    self.update_state = {"msg": str(e)}
+                self.publish("update", self.update_public())
+            return
+        with self.lock:
+            was = self.update.get("latest")
+            self.update, self.update_state = info, {}
+        if info["newer"] and was != info["latest"]:
+            self.log(f"Neue Version {info['latest']} verfügbar (installiert: {APP_VERSION}). "
+                     "Im Dashboard oben auf „Update“ klicken.")
+        self.publish("update", self.update_public())
+
+    def update_run(self) -> None:
+        """Hintergrund: kurz nach dem Start und dann alle paar Stunden nach einer neuen Version fragen."""
+        wait = UPDATE_FIRST_S
+        while not self.stop.is_set():
+            manual = self.update_wake.wait(wait)
+            self.update_wake.clear()
+            if self.stop.is_set():
+                break
+            if manual or self.cfg.get("update_check", True):
+                self.update_check(manual)
+            wait = UPDATE_CHECK_S
+
+    def update_install(self) -> tuple[bool, str]:
+        """Vom Dashboard: Sicherung, Installer laden und prüfen, starten, Tracker beenden (läuft im eigenen Thread)."""
+        with self.lock:
+            info, state = dict(self.update), self.update_state.get("state")
+        if not info.get("can_install"):
+            return False, "Diese Installation kann sich nicht selbst aktualisieren."
+        if state in ("download", "installing"):
+            return False, "Das Update läuft schon."
+        if self.status["busy"] or self.clip_active:
+            return False, "Gerade läuft noch etwas (Auswertung oder Clip). Bitte danach noch einmal."
+
+        def step(**st):
+            with self.lock:
+                self.update_state = st
+            self.publish("update", self.update_public())
+
+        def work():
+            try:
+                step(state="download", pct=0, msg="Sichere Datenbank und Replays …")
+                con = db()
+                try:
+                    make_backup(con, "update")
+                finally:
+                    con.close()
+                last = [-1]
+
+                def progress(done, total):
+                    pct = int(done * 100 / total) if total else 0
+                    if pct != last[0]:
+                        last[0] = pct
+                        step(state="download", pct=pct, msg=f"Lade Version {info['latest']} …")
+                path = self.download_update(info, progress)
+                step(state="installing", pct=100, msg="Installiere, der Tracker startet gleich neu …")
+                self.log(f"Update auf {info['latest']}: Installer gestartet, der Tracker beendet sich.")
+                self.launch_installer(path)
+                time.sleep(1.5)     # Antwort und Ereignis noch an den Browser schicken
+                self.quit()
+            except (UpdateError, OSError, sqlite3.Error) as e:
+                step(state="error", msg=f"Update fehlgeschlagen: {e}")
+                self.log(f"Update fehlgeschlagen: {e}")
+
+        threading.Thread(target=work, name="live-update", daemon=True).start()
+        return True, ""
+
     def coach_run(self) -> None:
         con = db()
         try:
@@ -5891,6 +6094,10 @@ class LiveHandler(BaseHTTPRequestHandler):
             return self._send(200, raw, "application/json; charset=utf-8")
         if path == "/api/status":
             return self._json(self.live.snapshot())
+        if path == "/api/update":
+            if who != "local":
+                return self._send(403, b"Nur am PC")
+            return self._json(self.live.update_public())
         if path == "/ingame":
             return self._send(302, b"", extra={"Location": "/#ingame"})
         if path == GSI_PATH:
@@ -5987,6 +6194,14 @@ class LiveHandler(BaseHTTPRequestHandler):
                 return self._json({"ok": False, "msg": msg}, 403)
             body_ok = json.dumps({"ok": True}).encode("utf-8")
             return self._send(200, body_ok, "application/json; charset=utf-8", {"Set-Cookie": lan_cookie(token)})
+        if path == "/api/update":
+            if body.get("check"):
+                self.live.update_wake.set()
+                return self._json({"ok": True})
+            if body.get("install"):
+                ok, msg = self.live.update_install()
+                return self._json({"ok": ok, "msg": msg}, 200 if ok else 409)
+            return self._json({"ok": False}, 400)
         if path == "/api/lan":
             if isinstance(body.get("enabled"), bool):
                 return self._json(self.live.lan_set(body["enabled"]))
@@ -6135,6 +6350,7 @@ def start_live(con, cfg: dict, me: str, port: int | None = None) -> tuple[LiveSe
         threading.Thread(target=live.run, name="live-worker", daemon=True).start()
         threading.Thread(target=live.coach_run, name="live-coach", daemon=True).start()
         threading.Thread(target=live.clip_run, name="live-clip", daemon=True).start()
+        threading.Thread(target=live.update_run, name="live-update-check", daemon=True).start()
         return srv, live, srv.server_address[1]
     raise OSError(f"Kein freier Port zwischen {base} und {base + LIVE_PORTS - 1}")
 

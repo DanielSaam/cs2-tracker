@@ -57,6 +57,14 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopico
 
 [Run]
 Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
+; Update aus dem Dashboard (stilles Setup mit /relaunch=1): Tracker wieder starten, der offene Browser-Tab lädt neu
+Filename: "{app}\{#AppExe}"; Parameters: "--serve --no-open"; Flags: nowait; Check: ShouldRelaunch
+
+[Code]
+function ShouldRelaunch: Boolean;
+begin
+  Result := WizardSilent and (ExpandConstant('{param:relaunch|0}') = '1');
+end;
 
 [Messages]
 german.FinishedLabel=Der CS2-Tracker ist installiert. Deine Daten liegen unter %LOCALAPPDATA%\CS2-Tracker und bleiben auch bei einer Deinstallation erhalten.
