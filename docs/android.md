@@ -13,13 +13,13 @@ nativ; Replay, Spray und Radar bleiben als eingebettetes Dashboard (WebView).
 | Phase | Inhalt | Stand |
 |---|---|---|
 | 0 | Server: Token für die App, `/api/v1/*`, API-Version, Tests | erledigt (02.12.2026) |
-| 1 | App-Gerüst, Kopplung per QR, Start, Match-Liste/-Detail, WebView, Offline-Cache (Room) | offen |
+| 1 | App-Gerüst, Kopplung per QR, Start, Match-Liste/-Detail, WebView, Offline-Stand | gebaut, Tests grün; am echten Handy ungeprüft |
 | 2 | Live per SSE, natives Ingame-HUD (Bombentimer mit Vibration, Bildschirm bleibt an) | offen |
 | 3 | Benachrichtigungen (WorkManager), Widgets (Glance), Teilen als Bild, Clip-Player (Media3) | offen |
 | 4 | Build in GitHub Actions, signierte APK in den Releases (eigener Tag, getrennt von `APP_VERSION`) | offen |
 | 5 | optional: Fernsteuerung mit Freigabe pro Gerät, HTTPS mit Pinning, Wear OS, Play Store | offen |
 
-Code der App später im Ordner `android/` (Gradle). UI-Texte Deutsch, Farben wie `:root` im Dashboard.
+Code im Ordner `android/` (Gradle, eigenes Projekt neben dem Python-Teil). UI-Texte Deutsch, Farben wie `:root` im Dashboard.
 
 ## Entscheidungen (Nutzer, 02.12.2026)
 
@@ -89,9 +89,44 @@ Unbekannt = 404 mit JSON.
 Wie das Dashboard über `GET /api/events` (SSE). Ereignis `data` mit `version` → Zusammenfassung neu laden. Für das
 Ingame-HUD `GET /api/gsi` (Stand beim Öffnen) und danach SSE-Ereignis `gsi` (`docs/gsi.md`).
 
+## App (`android/`)
+
+- Kotlin mit Jetpack Compose (Material 3), Android Gradle Plugin 9 (Kotlin eingebaut), OkHttp, kotlinx.serialization,
+  zxing-android-embedded für den QR-Scanner (ohne Google-Dienste). `compileSdk` 37.2 (Compose 1.13 verlangt
+  mindestens 37.1), `targetSdk` 37, `minSdk` 26. App-Version `versionName` in `app/build.gradle.kts`, unabhängig von
+  `APP_VERSION`.
+- Aufbau: `data/` (`Models.kt` = Felder von `/api/v1`, alle optional; `Api.kt` = HTTP mit deutschen Fehlermeldungen,
+  `parsePairLink()`; `Store.kt` = Adresse, Token, letzte Zusammenfassung als Datei), `AppModel.kt` (Zustand,
+  eigener Rückwärts-Stapel `Screen`), `ui/` (ein Bildschirm pro Datei, `Format.kt` = Anzeige wie `fmt()`/`pct()`/
+  `mapName()`/`relDay()` im Dashboard, `Theme.kt` = Farben aus `:root`).
+- Bildschirme: Kopplung (QR oder Adresse + PIN; fragt ab Android 17 `ACCESS_LOCAL_NETWORK` an), Übersicht (letztes
+  Match, Formkurve, Coach-Gesamtbild, Ziele, Kennzahlen), Matches (Filter nach Map), Match (Kopf, Runden-Zeitstrahl
+  mit Fakten wie `facts()` im Dashboard, Highlights, Scoreboard, Coach), Dashboard (WebView).
+- Neu laden beim Öffnen und bei jeder Rückkehr in die App, dazu Wischen nach unten. Ohne Verbindung bleibt der letzte
+  Stand sichtbar („Offline · Stand …“). 401 → Kopplung vergessen, zurück zur Kopplung.
+- **Direkt-Link ins Dashboard:** `/#m=<Datei>&r=<Runde>&t=<Tick>` (`openDeepLink()` im Dashboard, nach dem ersten
+  Laden der Daten): öffnet das Match, mit `r` das Replay ab der Runde (0-basiert), mit `t` ab dem Tick (Highlight).
+  Danach wird der Hash entfernt, damit Neuladen nicht erneut öffnet.
+- Bauen: Android-SDK (Plattform 37.2, Build-Tools), `local.properties` mit `sdk.dir=…` (nicht committen) oder
+  `ANDROID_HOME`, dann `./gradlew assembleDebug` → `app/build/outputs/apk/debug/app-debug.apk`. Tests:
+  `./gradlew testDebugUnitTest` (Vertrag gegen echte Server-Antworten, HTTP gegen MockWebServer, Formatierung).
+- In der Cloud-Sitzung (02.12.2026): Maven Central antwortet bei vielen parallelen Downloads mit 429 →
+  `--max-workers=1` und wiederholen. Kein KVM → kein Emulator. Bildschirm-Tests mit Robolectric/Roborazzi
+  (Screenshots auf der JVM) gingen dort nicht: `nativeruntime-dist-compat` (Robolectric, groß) liefert Maven Central
+  pro IP nur begrenzt („per-IP download limit“, dauerhaft 429). Lokal oder in GitHub Actions nachholen.
+
+- GitHub Actions (`.github/workflows/android.yml`): bei jeder Änderung unter `android/` Tests und Debug-APK als
+  Artefakt `cs2-tracker-android-debug` (Actions → Android → Lauf → Artifacts). Debug-signiert, zum Selbstinstallieren.
+
+### Testdaten
+
+`app/src/test/resources/summary.json` und `match.json` stammen aus dem Live-Server mit den 8 simulierten Demos aus
+`tests/gen_demos.py` (dazu ein Ziel „HS-Quote 45 %“ über `POST /api/goal`). Neu erzeugen, wenn sich `/api/v1` ändert:
+Demos erzeugen, Tracker darauf laufen lassen, `start_live()`, beide Endpunkte abrufen.
+
 ## Geprüft
 
 - `lan_tests()`/`app_summary_checks()` in `tests/run_tests.py` (siehe `tests/README.md`).
 - Testserver mit 8 simulierten Demos: Größe der Antworten, Dashboard ohne JS-Fehler (`QUAL_MEH` jetzt aus
   `page_consts()`).
-- Ungeprüft: echte Demos, echtes Handy (kommt mit Phase 1).
+- Ungeprüft: echte Demos, echtes Handy (Kopplung, Berechtigung fürs lokale Netz unter Android 17, WebView-Login).

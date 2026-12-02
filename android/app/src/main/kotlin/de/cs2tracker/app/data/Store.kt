@@ -1,0 +1,39 @@
+package de.cs2tracker.app.data
+
+import android.content.Context
+import java.io.File
+
+/**
+ * Gespeicherte Kopplung und Offline-Stand. Alles im privaten App-Speicher (andere Apps kommen nicht heran,
+ * allowBackup ist aus, damit das Token nicht in Cloud-Backups landet).
+ */
+class Store(context: Context) {
+    private val prefs = context.getSharedPreferences("kopplung", Context.MODE_PRIVATE)
+    private val cacheFile = File(context.filesDir, "summary.json")
+
+    var base: String?
+        get() = prefs.getString("base", null)
+        set(v) = prefs.edit().putString("base", v).apply()
+
+    var token: String?
+        get() = prefs.getString("token", null)
+        set(v) = prefs.edit().putString("token", v).apply()
+
+    val paired: Boolean get() = base != null && token != null
+
+    fun unpair() {
+        prefs.edit().remove("token").apply()
+        cacheFile.delete()
+    }
+
+    /** Letzte Zusammenfassung vom PC (roh), damit die App auch ohne Verbindung etwas zeigt. */
+    fun saveSummary(raw: String) {
+        val tmp = File(cacheFile.parentFile, "summary.json.tmp")
+        tmp.writeText(raw)
+        tmp.renameTo(cacheFile)
+    }
+
+    fun loadSummary(): Summary? = runCatching {
+        if (cacheFile.exists()) ApiJson.decodeFromString<Summary>(cacheFile.readText()) else null
+    }.getOrNull()
+}

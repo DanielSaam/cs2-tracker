@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Der Live-Server am PC spricht nur HTTP (im WLAN bzw. über Tailscale). Android erlaubt unverschlüsseltes HTTP
+     nicht pro IP-Bereich, darum für die ganze App; sie verbindet sich ausschließlich mit dem gekoppelten PC. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

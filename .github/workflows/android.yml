@@ -1,0 +1,47 @@
+# Baut die Android-App (android/) und legt die APK als Artefakt ab (Actions → Android → Lauf → Artifacts).
+# Debug-signiert: zum Selbstinstallieren gedacht. Signierte Releases mit eigenem Tag folgen in Phase 4
+# (docs/android.md).
+name: Android
+
+on:
+  push:
+    branches: ["**"]
+    paths:
+      - "android/**"
+      - ".github/workflows/android.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: gradle
+      - name: Android-SDK (Plattform 37.2)
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.2" "build-tools;37.0.0" > /dev/null
+      - name: Tests
+        run: ./gradlew --no-daemon testDebugUnitTest
+      - name: APK bauen
+        run: ./gradlew --no-daemon assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cs2-tracker-android-debug
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: testberichte
+          path: android/app/build/reports/tests/

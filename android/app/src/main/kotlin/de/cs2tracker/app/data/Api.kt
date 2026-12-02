@@ -1,0 +1,134 @@
+package de.cs2tracker.app.data
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.IOException
+import java.net.SocketTimeoutException
+import java.net.ConnectException
+import java.net.URLEncoder
+import java.util.concurrent.TimeUnit
+
+/** Kopfzeile, ohne die der Server jedes POST ablehnt (LIVE_HEADER in cs2tracker.py). */
+const val LIVE_HEADER = "X-CS2-Tracker"
+
+/** Fehler mit deutscher Meldung für die Oberfläche. [unpaired] = Token ungültig, neu koppeln. */
+class ApiException(message: String, val unpaired: Boolean = false, val offline: Boolean = false) : Exception(message)
+
+/** Adresse und PIN aus dem QR-Code des PCs (http://<IP>:<Port>/pair?pin=123456). */
+data class PairLink(val base: String, val pin: String?)
+
+/**
+ * QR-Inhalt oder eingetippte Adresse lesen. Akzeptiert den vollen Kopplungs-Link, eine Adresse mit oder ohne
+ * http:// und mit oder ohne Port (Standard 8730 wie LIVE_PORT). Null = keine brauchbare Adresse.
+ */
+fun parsePairLink(text: String): PairLink? {
+    var t = text.trim()
+    if (t.isEmpty()) return null
+    if (!t.contains("://")) t = "http://$t"
+    val url = t.toHttpUrlOrNull() ?: return null
+    if (url.scheme != "http" && url.scheme != "https") return null
+    val port = if (t.substringAfter("://").substringBefore('/').substringBefore('?').contains(Regex(":\\d+$"))) url.port else 8730
+    val base = HttpUrl.Builder().scheme(url.scheme).host(url.host).port(port).build().toString().trimEnd('/')
+    val pin = url.queryParameter("pin")?.takeIf { it.matches(Regex("\\d{6}")) }
+    return PairLink(base, pin)
+}
+
+class Api(private val base: String, private val token: String?, client: OkHttpClient = defaultClient) {
+    private val http = client
+
+    companion object {
+        val defaultClient: OkHttpClient = OkHttpClient.Builder()
+            .connectTimeout(6, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .build()
+        private val JSON_TYPE = "application/json; charset=utf-8".toMediaType()
+    }
+
+    fun url(path: String): String = base.trimEnd('/') + path
+
+    private fun request(path: String): Request.Builder {
+        val b = Request.Builder().url(url(path))
+        if (token != null) b.header("Authorization", "Bearer $token")
+        return b
+    }
+
+    private suspend fun get(path: String): String = withContext(Dispatchers.IO) {
+        try {
+            http.newCall(request(path).get().build()).execute().use { r ->
+                val body = r.body.string()
+                when (r.code) {
+                    200 -> body
+                    401 -> throw ApiException("Dieses Handy ist nicht (mehr) gekoppelt. Bitte neu koppeln.", unpaired = true)
+                    403 -> throw ApiException("Der PC lässt das Handy nicht zu. Ist „Handy-Zugriff im WLAN“ am PC eingeschaltet?")
+                    404 -> throw ApiException("Nicht gefunden (PC-Programm zu alt? Bitte aktualisieren).")
+                    else -> throw ApiException("Fehler vom PC (${r.code}).")
+                }
+            }
+        } catch (e: ApiException) {
+            throw e
+        } catch (e: IOException) {
+            throw offline(e)
+        }
+    }
+
+    suspend fun status(): Status = ApiJson.decodeFromString(get("/api/status"))
+
+    suspend fun summary(): Pair<Summary, String> {
+        val raw = get("/api/v1/summary")
+        return ApiJson.decodeFromString<Summary>(raw) to raw
+    }
+
+    suspend fun match(file: String): MatchDetail =
+        ApiJson.decodeFromString(get("/api/v1/match?file=" + URLEncoder.encode(file, "UTF-8")))
+
+    /** PIN gegen ein Token tauschen. Liefert das Token. */
+    suspend fun pair(pin: String, name: String): String = withContext(Dispatchers.IO) {
+        val body = buildJsonObject {
+            put("pin", pin)
+            put("name", name)
+            put("client", "app")
+        }.toString().toRequestBody(JSON_TYPE)
+        val req = Request.Builder().url(url("/api/pair")).header(LIVE_HEADER, "1").post(body).build()
+        try {
+            http.newCall(req).execute().use { r ->
+                val raw = r.body.string()
+                val res = runCatching { ApiJson.decodeFromString<PairResult>(raw) }.getOrNull()
+                if (r.code == 200 && res?.token != null) {
+                    if ((res.api ?: 0) > API_VERSION) {
+                        throw ApiException("Das PC-Programm ist neuer als die App. Bitte die App aktualisieren.")
+                    }
+                    return@use res.token
+                }
+                if (r.code == 200) throw ApiException("Das PC-Programm ist zu alt für die App. Bitte am PC aktualisieren.")
+                throw ApiException(res?.msg ?: when (r.code) {
+                    403 -> "Kopplung abgelehnt. Ist „Handy-Zugriff im WLAN“ am PC eingeschaltet?"
+                    400 -> "Kopplung am PC selbst nicht nötig."
+                    else -> "Fehler vom PC (${r.code})."
+                })
+            }
+        } catch (e: ApiException) {
+            throw e
+        } catch (e: IOException) {
+            throw offline(e)
+        }
+    }
+
+    private fun offline(e: IOException): ApiException {
+        val hint = when (e) {
+            // Ab Android 17 laufen Verbindungen ins WLAN ohne Berechtigung in einen Timeout statt in einen Fehler
+            is SocketTimeoutException -> " Keine Antwort: gleiches WLAN? Berechtigung „Geräte in der Nähe“ erteilt? " +
+                "Firewall am PC?"
+            is ConnectException -> " Läuft die Live-Ansicht (live.bat / ./live.sh) am PC?"
+            else -> ""
+        }
+        return ApiException("PC nicht erreichbar.$hint", offline = true)
+    }
+}

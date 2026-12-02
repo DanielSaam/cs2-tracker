@@ -4268,6 +4268,20 @@ function show() {
   render();
 }
 
+// Direkt-Link (Android-App): #m=<Datei> öffnet das Match, &r=<Runde, 0-basiert> gleich das Replay ab dieser Runde,
+// &t=<Tick> ab dieser Stelle (Highlight)
+function openDeepLink() {
+  const h = location.hash.slice(1);
+  if (!h.startsWith("m=")) return;
+  const q = new URLSearchParams(h), m = DATA && DATA.matches.find(x => x.file === q.get("m"));
+  history.replaceState(null, "", location.pathname + location.search);   // Neu laden öffnet nicht noch einmal
+  if (!m) return;
+  openMatch(m.file);
+  const r = parseInt(q.get("r"), 10);
+  const t = parseInt(q.get("t"), 10);
+  if (m.replay && r >= 0 && r < (m.rounds_detail || []).length) openReplay(m, r, t >= 0 ? t : undefined);
+}
+
 function init() {
   $("h1").insertAdjacentHTML("afterbegin", ico("aim"));
   const refilter = () => { animNext = "data"; render(); };
@@ -4297,6 +4311,7 @@ async function liveLoad(news) {
       for (const k in sprayRefCache) delete sprayRefCache[k];   // hängt an allen Matches
       window.__replays = {};                                      // Replays können neu ausgewertet sein
       show();
+      if (first) openDeepLink();
       refreshClipButtons();   // neue Clips im offenen Match-Fenster anzeigen
       if (!first && news && news.length) {
         const n = news[news.length - 1];

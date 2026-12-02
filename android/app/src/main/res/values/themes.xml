@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Nur für den Start bis Compose zeichnet: dunkler Hintergrund wie das Dashboard -->
+    <style name="Theme.CS2Tracker" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/bg</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
+    <color name="bg">#0E1013</color>
+    <color name="accent">#E8B23A</color>
+</resources>

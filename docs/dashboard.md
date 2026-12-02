@@ -18,6 +18,7 @@
 - Match-Fenster: Kopf `.mhead`, Runden-Zeitstrahl (Ausgang `o`, Bombe `pl`), Highlight-Runden Klasse `rhl` (nicht
   `hl` – die gehört der Highlight-Liste). `profileHtml()` (über alle Matches), Spielstil aus `STYLE_RULES` ab 100 Runden.
 - Bewegung: `animNext` ("data"/"tab"/keine), `playAnim()`, `countUp()`; aus bei `prefers-reduced-motion`.
+- Direkt-Link `#m=<Datei>&r=<Runde>&t=<Tick>` (`openDeepLink()`, für die Android-App): `docs/android.md`.
 - „Form am Abend“ nur im Dashboard (`sessionAgg`, < 3 h = gleicher Abend).
 - Wochen-Rückblick (`weekReview`/`weekBlock`, `WEEK_METRICS`): ISO-Woche gegen 4 Wochen davor (sonst bis 20
   Matches), hervorgehoben ab `WEEK_MIN` = 3. Funktionstest in `run_tests.py` fehlt (nur Syntaxprüfung mit node).
