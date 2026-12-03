@@ -1,6 +1,8 @@
 # Clips: echte Spielszenen (CS2 spielt die Demo ab, OBS nimmt auf)
 
-Code: `clip_*`, `Obs`, `Netcon`, `ClipSession`, Ordner `clips/` (nicht committen). Ungeprüft: Linux.
+Code: `clip_*`, `Obs`, `Netcon`, `ClipSession`, `csdm_*`, Ordner `clips/` (nicht committen). Ungeprüft: Linux (siehe unten).
+
+Zwei Wege (`clip_backend()`, steht beim Öffnen der `ClipSession` fest): **`vconsole`** = CS2 im Tools-Modus + OBS (Windows, alles unten bis „Linux“), **`csdm`** = CS Demo Manager (Linux, dort gibt es die Workshop Tools nicht).
 
 ## CS2-Steuerung über die VConsole
 
@@ -59,3 +61,44 @@ Code: `clip_*`, `Obs`, `Netcon`, `ClipSession`, Ordner `clips/` (nicht committen
   `CLIP_TODO_N` Highlights ohne Clip.
 - Geprüft 01.12.2026 mit OBS 33.0.3 und CS2: Highlights aus eigener Sicht, Längen = t1 − t0, CS2/OBS danach zu,
   Runden-Clips über die Live-Ansicht ohne ausgelösten Abruf. Attrappen in `run_tests.py` bilden die Eigenheiten nach.
+
+## Linux (Issue #6, ungeprüft mit echtem CS2)
+
+Befund eines Nutzers (CachyOS, KDE Wayland, CS2 1.42.0.1, OBS 33.0.3, 03.12.2026):
+- Die „Counter-Strike 2 Workshop Tools“ (Steam-App 2279721) haben **kein Linux-Depot** → kein `libhammer.so`, kein
+  `-tools`, keine VConsole auf Port 29000 → der `vconsole`-Weg ist unter Linux tot (außer evtl. CS2 über Proton).
+- OBS unter Wayland bringt kein `xcomposite_input` mit, nur `pipewire-screen-capture-source` und
+  `pipewire-window-capture-source`. `cs2_window()` liefert außerhalb von Windows `None` (Fokus, Fenstergröße fehlen).
+- CS2 kennt `playdemo`, `demo_gototick`, `demo_timescale` auch ohne `-tools`: von Hand abspielen und mit OBS
+  (PipeWire-Quelle) aufnehmen geht, nur steuern kann der Tracker es nicht.
+
+Umsetzung:
+- **`clip_backend()`**: `"vconsole"` unter Windows oder wenn die Tools doch da sind, sonst `"csdm"`.
+- **CS Demo Manager** (https://cs-demo-manager.com, getestet vom Nutzer: 3.21.1 AppImage, `csdm --version`,
+  `video list`, `analyze` ok; die AppImage ist zugleich die CLI). `csdm_cmd()`: Umgebungsvariable `CS2_CSDM`, sonst
+  `csdm`/`cs-demo-manager` im PATH, sonst neueste ausführbare `*.AppImage` mit „cs…demo…manager“/„csdm“ im Namen in
+  `~/Applications`, `~/.local/bin`, `~/Downloads`, `~/AppImages`, `~`.
+- `clip_record_csdm()`: Auftrag als JSON (`csdm_config()`, Format `VideoCommandConfig` aus
+  `src/cli/commands/video-command.ts`), Aufruf `csdm video --config-file <auftrag.json>`. Mit Config-Datei ignoriert
+  die CLI alle anderen Optionen, `ffmpegSettings` ersetzt die App-Einstellungen komplett → alle Felder angeben.
+  Abschnitte = `clip_segments()`, Kamera je Abschnitt `playerCameras: [{tick: Start, playerSteamId, playerName}]`,
+  `recordingSystem "CS"` (startmovie), `encoderSoftware "FFmpeg"`, MP4, 1080p60, `trueView`, nur Killfeed, Spielton,
+  `concatenateSequences`, `closeGameAfterRecording`. Tick-Bereich braucht kein `csdm analyze` (nur `--mode player`).
+- Ausgabe: CS Demo Manager legt einen Unterordner mit der Video-ID an; Einzelteile `sequence-N-tick-A-to-B.mp4`,
+  zusammengefügt `<outputFileName>.mp4` (nur bei mehr als einem Abschnitt). Der Tracker arbeitet in
+  `clips/.csdm-*` (Temp), nimmt das richtige MP4 und löscht den Rest. Fortschritt (`Recording …`, `Converting …`) geht
+  in den Status, Fehler (letzte Zeilen, ANSI entfernt) zum Nutzer. Abbruch nach `CSDM_TIMEOUT_S` + 3 × Cliplänge.
+- Vorabprüfung `csdm_requirements()`: CS Demo Manager, CS2, Steam (OBS und Tools nicht). `/api/clip-check` und
+  `/api/clip` melden `backend`; das Dashboard passt Texte an (`clipBackend`, `clipRecorder()`, fehlende Namen in
+  `.clipwarn`).
+- Nebenwirkungen von CS Demo Manager (nicht vom Tracker): startet CS2 mit `-insecure -novid -allow_third_party_software`,
+  legt `game/csgo/csdm/libserver.so` an und ändert `gameinfo.gi` vorübergehend. Das Plugin ist an CS2-Versionen
+  gebunden (`CS2PluginVersion`, 3.21.1 bis 1.41.9.6) → nach einem CS2-Update evtl. erst ein CS-Demo-Manager-Update.
+  Steam muss laufen (prüft CS Demo Manager selbst).
+- OBS unter Linux (für den `vconsole`-Weg, falls er dort je geht): `obs_capture_input()` fragt `GetInputKindList`;
+  X11 → `xcomposite_input`, Wayland oder ohne X11-Modul → PipeWire-**Bildschirm** (das Fenster ist bei jeder Aufnahme
+  neu; die Auswahl im Desktop-Dialog merkt sich OBS als `RestoreToken` in der Szenensammlung, `SetInputSettings` mit
+  `overlay` lässt es stehen). Desktop-Audio bleibt unter Linux an (keine Quelle nur für den Ton eines Programms).
+
+Offen: echter Lauf mit CS Demo Manager (Plugin mit CS2 1.42.0.1? Liegt das Video wirklich im Unterordner? Exit-Code
+bei Fehlern?), Name der zusammengefügten Datei, PipeWire-Dialog beim ersten Mal über die Fernsteuerung.

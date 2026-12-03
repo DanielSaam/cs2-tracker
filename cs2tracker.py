@@ -3679,6 +3679,11 @@ CLIP_WINDOW = "Counter-Strike 2:SDL_app:cs2.exe"   # Fenster für die Spielaufna
 OBS_ENCODER = "obs_nvenc_h264_tex" if sys.platform == "win32" else "obs_x264"
 OBS_VIDEO = {"baseWidth": 1920, "baseHeight": 1080, "outputWidth": 1920, "outputHeight": 1080,
              "fpsNumerator": 60, "fpsDenominator": 1}
+# Linux: Die Workshop Tools (und damit die VConsole) gibt es nur für Windows (Steam-DLC 2279721 ohne Linux-Depot,
+# Issue #6). Dort übernimmt CS Demo Manager (https://cs-demo-manager.com, CLI „csdm video“) Steuerung und Aufnahme:
+# startet CS2 selbst mit eigenem Server-Plugin, nimmt mit startmovie + FFmpeg auf und schließt CS2 wieder.
+CSDM_ENV = "CS2_CSDM"         # Pfad zur CS-Demo-Manager-Datei (AppImage), falls nicht im PATH
+CSDM_TIMEOUT_S = 900          # Start von CS2 + Laden der Demo + Umwandeln; dazu kommt die Länge des Clips
 
 
 class ClipError(RuntimeError):
@@ -3995,20 +4000,48 @@ def obs_prepare(obs: Obs) -> dict:
     cur = obs.call("GetCurrentProgramScene")
     scene = cur.get("sceneName") or cur.get("currentProgramSceneName")
     names = {i.get("inputName") for i in obs.call("GetInputList").get("inputs", [])}
-    if sys.platform == "win32":    # Mauszeiger nicht mit aufnehmen (sonst steht er mitten im Spielbild)
-        kind, settings = "game_capture", {"capture_mode": "window", "window": CLIP_WINDOW, "capture_audio": True,
-                                          "capture_cursor": False}
-    else:
-        kind, settings = "xcomposite_input", {"capture_window": "cs2", "show_cursor": False}
+    kind, settings = obs_capture_input(obs)
     if "CS2" not in names:
         obs.call("CreateInput", sceneName=scene, inputName="CS2", inputKind=kind, inputSettings=settings)
     else:
+        # overlay: übrige Einstellungen bleiben (bei PipeWire das RestoreToken der einmal getroffenen Auswahl)
         obs.call("SetInputSettings", inputName="CS2", inputSettings=settings, overlay=True)
-    # nur der Spielton: Desktop-Audio und Mikrofon der Szenensammlung stumm
+    # nur der Spielton: Desktop-Audio und Mikrofon der Szenensammlung stumm. Unter Linux nimmt keine OBS-Quelle den
+    # Ton eines einzelnen Programms auf -> dort bleibt das Desktop-Audio an (sonst wären die Clips stumm).
     for k, v in obs.call("GetSpecialInputs").items():
-        if v:
+        if v and (sys.platform == "win32" or k.startswith("mic")):
             obs.call("SetInputMute", inputName=v, inputMuted=True)
     return prev
+
+
+def wayland_session() -> bool:
+    return sys.platform != "win32" and bool(os.environ.get("WAYLAND_DISPLAY")
+                                            or os.environ.get("XDG_SESSION_TYPE", "").lower() == "wayland")
+
+
+def obs_capture_input(obs: Obs) -> tuple[str, dict]:
+    """OBS-Quelle für das Bild von CS2. Windows: Spielaufnahme. Linux: X11-Fensteraufnahme, unter Wayland (oder wenn
+    OBS das X11-Modul nicht mitbringt) PipeWire. PipeWire fragt beim ersten Mal über den Desktop-Dialog, was
+    aufgenommen wird; OBS merkt sich die Auswahl in der Szenensammlung „CS2-Tracker“. Bildschirm statt Fenster: das
+    CS2-Fenster ist bei jeder Aufnahme neu, der Bildschirm bleibt (OBS 33.0.3 bringt unter KDE Wayland nur
+    pipewire-screen-capture-source und pipewire-window-capture-source mit, Issue #6)."""
+    if sys.platform == "win32":    # Mauszeiger nicht mit aufnehmen (sonst steht er mitten im Spielbild)
+        return "game_capture", {"capture_mode": "window", "window": CLIP_WINDOW, "capture_audio": True,
+                                "capture_cursor": False}
+    try:
+        kinds = set(obs.call("GetInputKindList", unversioned=True).get("inputKinds") or [])
+    except ClipError:
+        kinds = set()
+    if "xcomposite_input" in kinds and not wayland_session():
+        return "xcomposite_input", {"capture_window": "cs2", "show_cursor": False}
+    for k in ("pipewire-screen-capture-source", "pipewire-desktop-capture-source", "pipewire-window-capture-source"):
+        if k in kinds:
+            return k, {"ShowCursor": False}
+    if kinds:
+        raise ClipError("OBS hat keine passende Quelle für die Bildschirmaufnahme (unter Wayland: PipeWire).")
+    if wayland_session():          # Liste nicht abfragbar: nach Sitzungsart raten
+        return "pipewire-screen-capture-source", {"ShowCursor": False}
+    return "xcomposite_input", {"capture_window": "cs2", "show_cursor": False}
 
 
 def obs_switch(obs: Obs, what: str, name: str, exists: bool = True) -> None:
@@ -4234,9 +4267,39 @@ def cs2_tools_installed() -> bool:
     return False
 
 
+def clip_backend() -> str:
+    """Weg für Clips: "vconsole" (CS2 im Tools-Modus, gesteuert über die VConsole, OBS nimmt auf) oder "csdm"
+    (CS Demo Manager steuert und nimmt auf). Unter Linux lassen sich die Workshop Tools nicht installieren."""
+    return "vconsole" if sys.platform == "win32" or cs2_tools_installed() else "csdm"
+
+
+def csdm_cmd() -> list[str] | None:
+    """Aufruf der CLI von CS Demo Manager: Umgebungsvariable CS2_CSDM, Befehl im PATH oder AppImage an üblichen Orten.
+    (Die AppImage ist zugleich die CLI: „./CS-Demo-Manager.AppImage video …“, geprüft mit 3.21.1, Issue #6.)"""
+    env = os.environ.get(CSDM_ENV)
+    if env:
+        return [env] if Path(env).is_file() else None
+    for name in ("csdm", "cs-demo-manager"):
+        w = shutil.which(name)
+        if w:
+            return [w]
+    home = Path.home()
+    for d in (home / "Applications", home / ".local" / "bin", home / "Downloads", home / "AppImages", home):
+        try:
+            hits = sorted((f for f in d.glob("*.AppImage") if re.search(r"cs.?demo.?manager|^csdm", f.name, re.I)
+                           and os.access(f, os.X_OK)), key=lambda f: f.stat().st_mtime, reverse=True)
+        except OSError:
+            continue
+        if hits:
+            return [str(hits[0])]
+    return None
+
+
 def clip_requirements() -> list[dict]:
     """Vorabprüfung vor einer Clip-Aufnahme: was muss installiert sein? Liste für das Einrichtungsfenster im
     Dashboard, je Punkt {id, name, ok, hint, links}. Steam nur, wenn es fehlt (sonst immer da)."""
+    if clip_backend() == "csdm":
+        return csdm_requirements()
     win = sys.platform == "win32"
     obs_ok = bool(obs_exe()) or process_running("obs64.exe", "obs")   # läuft = da (z. B. portable Version)
     cs2_found = bool(find_cs2_replay_folders())
@@ -4258,6 +4321,30 @@ def clip_requirements() -> list[dict]:
     if not steam_exe():
         items.append({"id": "steam", "name": "Steam", "ok": False,
                       "hint": "Steam wurde nicht gefunden; der Tracker startet CS2 über Steam im Tools-Modus.",
+                      "links": [["store.steampowered.com", "https://store.steampowered.com/about/"]]})
+    return items
+
+
+def csdm_requirements() -> list[dict]:
+    """Vorabprüfung für den Linux-Weg über CS Demo Manager (OBS und Workshop Tools braucht er nicht)."""
+    cs2_found = bool(find_cs2_replay_folders())
+    items = [{"id": "csdm", "name": "CS Demo Manager", "ok": bool(csdm_cmd()),
+              "hint": "Unter Linux gibt es die „Counter-Strike 2 Workshop Tools“ nicht, ohne sie lässt sich CS2 nicht "
+                      "von außen steuern. CS Demo Manager (kostenlos) übernimmt das: es startet CS2, spielt die Demo "
+                      "ab und nimmt mit FFmpeg auf. Die AppImage herunterladen, ausführbar machen (chmod +x) und "
+                      "einmal öffnen (richtet die Datenbank ein). Der Tracker sucht sie im PATH (csdm), in "
+                      f"~/Applications und ~/Downloads, sonst den Pfad in der Umgebungsvariable {CSDM_ENV} angeben. "
+                      "Hinweis: CS Demo Manager lädt für die Aufnahme ein eigenes Plugin in CS2 (startet CS2 mit "
+                      "-insecure, ändert gameinfo.gi vorübergehend); nach einem CS2-Update braucht es eventuell erst "
+                      "eine neue Version von CS Demo Manager.",
+              "links": [["cs-demo-manager.com", "https://cs-demo-manager.com/download"]]}]
+    if not cs2_found:
+        items.append({"id": "cs2", "name": "Counter-Strike 2", "ok": False,
+                      "hint": "Counter-Strike 2 wurde in keiner Steam-Bibliothek gefunden.",
+                      "links": [["CS2 in Steam öffnen", "steam://nav/games/details/730"]]})
+    if not steam_exe():
+        items.append({"id": "steam", "name": "Steam", "ok": False,
+                      "hint": "Steam wurde nicht gefunden; CS Demo Manager startet CS2 über Steam (Steam muss laufen).",
                       "links": [["store.steampowered.com", "https://store.steampowered.com/about/"]]})
     return items
 
@@ -4483,8 +4570,110 @@ def clip_record(nc: Netcon, obs: Obs, m: dict, kind, me: str, say=print) -> Path
     return target
 
 
+def clip_demo_path(m: dict) -> Path | None:
+    """Pfad der Demo aus dem playdemo-Befehl des Matches (CS2-Ordner replays/ oder absoluter Pfad)."""
+    cmd = str(m.get("playdemo") or "")
+    q = re.fullmatch(r'playdemo "(.+)"', cmd)
+    if q:
+        p = Path(q.group(1))
+        return p if p.is_file() else None
+    r = re.fullmatch(r"playdemo replays/(.+)", cmd)
+    if r:
+        for folder in find_cs2_replay_folders():
+            p = folder / f"{r.group(1)}.dem"
+            if p.is_file():
+                return p
+    return None
+
+
+def csdm_config(demo: Path, segs: list[tuple[int, int]], me: str, name: str, out: Path) -> dict:
+    """Auftrag für „csdm video --config-file“ (Format VideoCommandConfig von CS Demo Manager 3.21.1): Abschnitte
+    aus eigener Sicht (Kamera auf die eigene SteamID ab dem Start-Tick), nur Killfeed, mit Spielton, ein MP4."""
+    seqs = [{"number": i + 1, "startTick": int(a), "endTick": int(b),
+             "showXRay": False, "showAssists": True, "showOnlyDeathNotices": True, "deathNoticesDuration": 5,
+             "playersOptions": [], "cameras": [], "recordAudio": True, "playerVoicesEnabled": False,
+             "playerCameras": [{"tick": int(a), "playerSteamId": str(me), "playerName": name}]}
+            for i, (a, b) in enumerate(segs)]
+    return {"demoPath": str(demo), "recordingSystem": "CS", "recordingOutput": "video", "encoderSoftware": "FFmpeg",
+            "framerate": OBS_VIDEO["fpsNumerator"], "width": OBS_VIDEO["outputWidth"],
+            "height": OBS_VIDEO["outputHeight"], "closeGameAfterRecording": True, "keepRawFilesOnGameError": False,
+            "trueView": True, "concatenateSequences": True, "outputFileName": "clip", "outputFolderPath": str(out),
+            "ffmpegSettings": {"customLocationEnabled": False, "customExecutableLocation": "", "audioBitrate": 256,
+                               "constantRateFactor": 20, "videoCodec": "libx264", "audioCodec": "aac",
+                               "videoContainer": "mp4", "inputParameters": "", "outputParameters": ""},
+            "sequences": seqs}
+
+
+CSDM_ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+
+
+def clip_record_csdm(m: dict, kind, me: str, say=print) -> Path:
+    """Linux ohne Workshop Tools: CS Demo Manager spielt die Abschnitte in CS2 ab und erzeugt daraus ein Video."""
+    segs = clip_segments(m, kind)
+    if not segs:
+        raise ClipError("Keine Highlights in diesem Match." if kind == "reel" else "Kein Highlight in dieser Runde."
+                        if isinstance(kind, str) else "Runde nicht im Replay.")
+    if not m.get("playdemo"):
+        raise ClipError("Die Demo ist gepackt (.gz/.bz2) oder fehlt, CS2 kann sie nicht abspielen.")
+    rid = Path(m.get("replay") or "").stem
+    if not rid:
+        raise ClipError("Für dieses Match gibt es kein Replay.")
+    demo = clip_demo_path(m)
+    if not demo:
+        raise ClipError("Die Demo-Datei wurde nicht gefunden.")
+    cmd = csdm_cmd()
+    if not cmd:
+        raise ClipError("CS Demo Manager wurde nicht gefunden (für Clips unter Linux nötig).")
+    if cs2_running():
+        raise ClipError("CS2 läuft gerade: bitte schließen, CS Demo Manager startet es für die Aufnahme selbst.")
+    CLIP_DIR.mkdir(parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix=".csdm-", dir=CLIP_DIR))
+    try:
+        name = str(m.get("player_name") or "")
+        cfg = work / "auftrag.json"
+        cfg.write_text(json.dumps(csdm_config(demo, segs, me, name, work), ensure_ascii=False, indent=1),
+                       encoding="utf-8")
+        say("CS Demo Manager startet CS2 …")
+        limit = CSDM_TIMEOUT_S + sum(b - a for a, b in segs) / TICKRATE * 3
+        proc = subprocess.Popen(cmd + ["video", "--config-file", str(cfg)], stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, text=True, encoding="utf-8",
+                                errors="replace")
+        killed = []
+        timer = threading.Timer(limit, lambda: (killed.append(1), proc.kill()))
+        timer.start()
+        tail: list[str] = []
+        try:
+            for raw in proc.stdout:
+                for ln in CSDM_ANSI.sub("", raw).replace("\r", "\n").splitlines():
+                    ln = ln.strip()
+                    if ln:
+                        tail = (tail + [ln])[-8:]
+                        if re.match(r"(Recording|Converting|Concatenating|Moving|Installing|Waiting)", ln):
+                            say(re.sub(r"\s+\d+(:\d+)+$|\s+\d+(\.\d+)?\s*m?s$", "", ln))
+            code = proc.wait()
+        finally:
+            timer.cancel()
+            proc.stdout.close()
+        if killed:
+            raise ClipError(f"CS Demo Manager hat nach {limit / 60:.0f} min nicht fertig aufgenommen (abgebrochen).")
+        if code:
+            raise ClipError("CS Demo Manager: " + (" | ".join(tail[-3:]) or f"Fehler {code}"))
+        vids = sorted(work.rglob("*.mp4"), key=lambda f: f.stat().st_mtime)
+        # mehrere Abschnitte: CS Demo Manager hängt sie zu clip.mp4 zusammen, die Einzelteile heißen sequence-N-…
+        out = next((f for f in reversed(vids) if not f.name.startswith("sequence-")), None) if len(segs) > 1 else None
+        out = out or (vids[-1] if vids else None)
+        if not out or out.stat().st_size <= 0:
+            raise ClipError("CS Demo Manager hat kein Video erzeugt.")
+        target = clip_path(rid, kind)
+        os.replace(out, target)
+        return target
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
 class ClipSession:
-    """Hält OBS und CS2 über mehrere Clips offen; was der Tracker selbst gestartet hat, schließt er am Ende wieder."""
+    """Hält OBS und CS2 über mehrere Clips offen; was der Tracker selbst gestartet hat, schließt er am Ende wieder.
+    Unter Linux ohne Workshop Tools (backend "csdm") hält sie nichts offen: CS Demo Manager startet CS2 je Clip."""
 
     def __init__(self, log: Path | None = None):
         self.obs = self.nc = self.prev = None
@@ -4492,6 +4681,13 @@ class ClipSession:
         self.cs2_started = False
         self.log = log
         self.focus = None           # Fenster, das vorher den Fokus hatte (bekommt ihn am Ende zurück)
+        self.backend = clip_backend()
+
+    def record(self, m: dict, kind, me: str, say=print) -> Path:
+        if self.backend == "csdm":
+            return clip_record_csdm(m, kind, me, say)
+        self.open(say)
+        return clip_record(self.nc, self.obs, m, kind, me, say)
 
     def open(self, say=print) -> None:
         if self.focus is None:
@@ -6197,8 +6393,7 @@ class Live:
             if not row:
                 raise ClipError("Match nicht gefunden.")
             m = json.loads(row[0])
-            session.open(say)
-            out = clip_record(session.nc, session.obs, m, kind, self.me, say)
+            out = session.record(m, kind, self.me, say)
             self.refresh(con)
         except Exception as e:
             msg = str(e) if isinstance(e, ClipError) else f"Fehler: {e}"
@@ -6327,7 +6522,7 @@ class LiveHandler(BaseHTTPRequestHandler):
             return self._json(out)
         if path == "/api/clip-check":
             items = clip_requirements()
-            return self._json({"ok": all(i["ok"] for i in items), "items": items})
+            return self._json({"ok": all(i["ok"] for i in items), "items": items, "backend": clip_backend()})
         if path == "/api/events":
             return self._events()
         m = LIVE_FILE.fullmatch(path)
@@ -6483,8 +6678,8 @@ class LiveHandler(BaseHTTPRequestHandler):
                 return self._json({"ok": False}, 400)
             items = clip_requirements()     # fehlt etwas: nichts starten, Dashboard zeigt das Einrichtungsfenster
             if not all(i["ok"] for i in items):
-                return self._json({"ok": False, "setup": items}, 409)
-            return self._json({"ok": True, "queued": self.live.clip_request(file, kind)})
+                return self._json({"ok": False, "setup": items, "backend": clip_backend()}, 409)
+            return self._json({"ok": True, "queued": self.live.clip_request(file, kind), "backend": clip_backend()})
         if path == "/api/gsi-setup":
             st, msg = gsi_install(self.live.cfg, self.live.port)
             self.live.log(msg)

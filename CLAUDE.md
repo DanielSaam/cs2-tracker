@@ -60,7 +60,7 @@ Neue gesicherte Erkenntnisse dort eintragen, nicht hier (hier nur Regeln, die im
 ## Offen / Ideen
 
 - Ungeprüft mit echten Demos: untere Radar-Ebenen (Nuke/Vertigo/Train), Datum aus `.dem.info` (Nutzer muss
-  bestätigen), FACEIT-Erkennung, Clips unter Linux, Handy-Zugriff unter Linux, GSI mit echtem CS2 (siehe `docs/gsi.md`).
+  bestätigen), FACEIT-Erkennung, Clips unter Linux (Weg über CS Demo Manager, `docs/clips.md`), Handy-Zugriff unter Linux, GSI mit echtem CS2 (siehe `docs/gsi.md`).
 - Ideen: Map-Pool für den Veto, Crosshair seitlich/vertikal, Todeszeitpunkt in der Runde, Spray nach Kugel-Nummer,
   Gegenstrafen, ungenutzte Granaten, Coach Stufe B (Fragen, Abendbericht), Handy Stufe 3 (Tippen statt Hover,
   schlankere Daten, Web-App-Manifest).

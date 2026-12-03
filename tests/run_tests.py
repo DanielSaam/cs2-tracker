@@ -2308,6 +2308,98 @@ class FakeVConsole:
         self.srv.close()
 
 
+CSDM_FAKE = r"""# Attrappe von „csdm video --config-file“ (CS Demo Manager 3.21.1): schreibt je Abschnitt eine Datei in einen
+# Unterordner mit der Video-ID, bei mehreren Abschnitten zusätzlich das zusammengefügte Video; Fortschritt mit ANSI/\r.
+import json, os, sys, uuid
+from pathlib import Path
+assert sys.argv[1:3] == ["video", "--config-file"], sys.argv
+cfg = json.loads(Path(sys.argv[3]).read_text(encoding="utf-8"))
+with open(os.environ["CSDM_FAKE_LOG"], "a", encoding="utf-8") as f:
+    f.write(json.dumps(cfg) + "\n")
+if os.environ.get("CSDM_FAKE_FAIL"):
+    print("\x1b[31mError while generating the video\nThe game crashed (CS2PluginVersion 14196)\x1b[0m")
+    sys.exit(1)
+out = Path(cfg["outputFolderPath"]) / str(uuid.uuid4())
+out.mkdir()
+seqs = cfg["sequences"]
+sys.stdout.write("\x1b[36mRecording %d sequences... 00:01\r" % len(seqs))
+for s in seqs:
+    (out / f"sequence-{s['number']}-tick-{s['startTick']}-to-{s['endTick']}.mp4").write_bytes(b"fake-csdm seq")
+if cfg["concatenateSequences"] and len(seqs) > 1:
+    print("Concatenating sequences...")
+    (out / (cfg["outputFileName"] + ".mp4")).write_bytes(b"fake-csdm clip")
+print("\x1b[32mVideo generated in " + str(out) + "\x1b[0m")
+"""
+
+
+def clip_linux_tests(work: Path) -> None:
+    """Linux: OBS-Quelle je nach Sitzung (X11/Wayland), Suche nach CS Demo Manager, Demo-Pfad aus playdemo."""
+    class O:
+        def __init__(self, kinds):
+            self.kinds = kinds
+
+        def call(self, typ, **kw):
+            if self.kinds is None:
+                raise t.ClipError("unbekannt")
+            assert typ == "GetInputKindList" and kw == {"unversioned": True}
+            return {"inputKinds": self.kinds}
+
+    old_env = {k: os.environ.get(k) for k in ("WAYLAND_DISPLAY", "XDG_SESSION_TYPE", t.CSDM_ENV)}
+    old_plat = sys.platform
+    try:
+        sys.platform = "linux"
+        pw = ["pipewire-screen-capture-source", "pipewire-window-capture-source"]
+        for env, kinds, want in (({}, ["xcomposite_input"] + pw, "xcomposite_input"),
+                                 ({"WAYLAND_DISPLAY": "wayland-0"}, ["xcomposite_input"] + pw, pw[0]),
+                                 ({"XDG_SESSION_TYPE": "wayland"}, pw, pw[0]),
+                                 ({}, pw, pw[0]),          # OBS ohne X11-Modul (wie im Issue) auch unter X11
+                                 ({}, None, "xcomposite_input"),
+                                 ({"WAYLAND_DISPLAY": "w"}, None, pw[0])):
+            for k in ("WAYLAND_DISPLAY", "XDG_SESSION_TYPE"):
+                os.environ.pop(k, None)
+            os.environ.update(env)
+            kind, st = t.obs_capture_input(O(kinds))
+            check(kind == want and (st.get("ShowCursor") is False or st.get("show_cursor") is False),
+                  f"OBS-Quelle unter Linux {env} {kinds}: {kind} {st}")
+        try:
+            t.obs_capture_input(O(["v4l2_input"]))
+            check(False, "OBS ohne Bildschirmquelle nicht gemeldet")
+        except t.ClipError:
+            pass
+        os.environ.pop("WAYLAND_DISPLAY", None)
+        os.environ.pop("XDG_SESSION_TYPE", None)
+        sys.platform = "win32"
+        check(t.obs_capture_input(O(None))[0] == "game_capture", "OBS-Quelle unter Windows")
+        sys.platform = old_plat
+        # CS Demo Manager: Pfad aus der Umgebungsvariable (nur wenn die Datei existiert)
+        app = work / "CS-Demo-Manager-3.21.1.AppImage"
+        app.write_bytes(b"")
+        os.environ[t.CSDM_ENV] = str(app)
+        check(t.csdm_cmd() == [str(app)], f"CS Demo Manager aus {t.CSDM_ENV}: {t.csdm_cmd()}")
+        os.environ[t.CSDM_ENV] = str(work / "fehlt.AppImage")
+        check(t.csdm_cmd() is None, "CS Demo Manager: fehlende Datei angenommen")
+        # Demo-Pfad: replays/<Name> aus dem CS2-Ordner, absoluter Pfad, gepackt/fehlend
+        rep = work / "cs2" / "game" / "csgo" / "replays"
+        rep.mkdir(parents=True)
+        (rep / "match730_1.dem").write_bytes(b"x")
+        old_find = t.find_cs2_replay_folders
+        t.find_cs2_replay_folders = lambda: [rep]
+        try:
+            check(t.clip_demo_path({"playdemo": t.playdemo_cmd(rep / "match730_1.dem")}) == rep / "match730_1.dem"
+                  and t.clip_demo_path({"playdemo": f'playdemo "{app}"'}) == app
+                  and t.clip_demo_path({"playdemo": "playdemo replays/fehlt"}) is None
+                  and t.clip_demo_path({}) is None, "Clips: Demo-Pfad aus playdemo")
+        finally:
+            t.find_cs2_replay_folders = old_find
+    finally:
+        sys.platform = old_plat
+        for k, v in old_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
 def clip_tests(work: Path) -> None:
     """Clips: OBS- und CS2-Attrappe, Live-Auftrag über /api/clip, Runde und alle Highlights, Video mit Range."""
     import http.client
@@ -2328,8 +2420,10 @@ def clip_tests(work: Path) -> None:
     cfg_file.write_text(json.dumps({"server_port": obs.port}), encoding="utf-8")
     waits: list[float] = []
     old = (t.CLIP_DIR, t.obs_config_dir, t.process_running, t.NETCON_PORT, t.clip_wait, t.clip_window, t.foreground_get)
-    old_req = (t.obs_exe, t.cs2_tools_installed, t.find_cs2_replay_folders, t.steam_exe)
+    old_req = (t.obs_exe, t.cs2_tools_installed, t.find_cs2_replay_folders, t.steam_exe, t.clip_backend, t.csdm_cmd,
+               t.cs2_running)
     have = {"obs": True, "tools": True, "steam": True}    # Vorabprüfung: was ist „installiert“?
+    t.clip_backend = lambda: "vconsole"   # Windows-Weg (Tools-Modus + OBS), auf jedem System gleich geprüft
     t.obs_exe = lambda: Path("obs64.exe") if have["obs"] else None
     t.cs2_tools_installed = lambda: have["tools"]
     t.find_cs2_replay_folders = lambda: [work / "replays"]
@@ -2438,7 +2532,8 @@ def clip_tests(work: Path) -> None:
                   and s["params"].get(("CS2-Tracker", "RecEncoder")) == t.OBS_ENCODER
                   and s.get("reloads", 0) >= 1, f"Clips: Ausgabemodus {s['params']} (Profil neu geladen: {s.get('reloads')})")
             check(s["params"].get(("CS2-Tracker", "RecFormat2")) == "mp4" and s["dir"] == str(t.CLIP_DIR)
-                  and s["inputs"] == ["CS2"] and s["muted"] == {"Desktop-Audio", "Mikrofon"},
+                  and s["inputs"] == ["CS2"]
+                  and s["muted"] == ({"Desktop-Audio", "Mikrofon"} if sys.platform == "win32" else {"Mikrofon"}),
                   f"Clips: OBS nicht vorbereitet ({s['params']}, {s['dir']}, {s['inputs']}, {s['muted']})")
             check(any(c[0] == "pong" and c[1] == b"hallo?" for c in obs.calls), "Clips: Ping von OBS nicht beantwortet")
             end = time.time() + 5    # Zurückschalten nach dem Auftrag (verzögert wie in OBS)
@@ -2552,6 +2647,69 @@ def clip_tests(work: Path) -> None:
                 req("POST", "/api/clip", H, json.dumps({"file": gz, "kind": 0}).encode())
                 d = until("error", 0)
                 check(d and d["state"] == "error" and "gepackt" in d["msg"], f"Clips: gepackte Demo {d}")
+
+            # Linux ohne Workshop Tools: CS Demo Manager (Attrappe der CLI) spielt ab und nimmt auf, ohne OBS/VConsole
+            fake = work / "csdm_fake.py"
+            fake.write_text(CSDM_FAKE, encoding="utf-8")
+            jobs_log = work / "csdm_auftraege.jsonl"
+            os.environ["CSDM_FAKE_LOG"] = str(jobs_log)
+            end = time.time() + 10      # vorige Sitzung (Weg steht beim Öffnen fest) erst schließen lassen
+            while live.clip_active and time.time() < end:
+                time.sleep(0.1)
+            t.clip_backend = lambda: "csdm"
+            t.csdm_cmd = lambda: None
+            t.cs2_running = lambda: False
+            st, body, _ = req("GET", "/api/clip-check")
+            d = json.loads(body)
+            check(d.get("backend") == "csdm" and not d["ok"] and [i["id"] for i in d["items"]] == ["csdm"]
+                  and "Workshop Tools" in d["items"][0]["hint"] and d["items"][0]["links"],
+                  f"Clips (Linux): Vorabprüfung ohne CS Demo Manager {d}")
+            st, body, _ = req("POST", "/api/clip", H, json.dumps({"file": m["file"], "kind": 0}).encode())
+            check(st == 409 and json.loads(body).get("backend") == "csdm", f"Clips (Linux): Auftrag ohne CS Demo Manager ({st})")
+            t.csdm_cmd = lambda: [sys.executable, str(fake)]
+            check(json.loads(req("GET", "/api/clip-check")[1])["ok"], "Clips (Linux): Vorabprüfung mit CS Demo Manager")
+            n_obs, n_vcon = len(obs.calls), len(vcon.cmds)
+            req("POST", "/api/clip", H, json.dumps({"file": m["file"], "kind": 0}).encode())
+            d = until("done", 0)
+            check(d and d["state"] == "done", f"Clips (Linux): Runde 1 nicht aufgenommen ({d})")
+            f0 = t.CLIP_DIR / f"{rid}_r01.mp4"
+            jobs = [json.loads(x) for x in jobs_log.read_text(encoding="utf-8").splitlines()]
+            R0 = t.load_replay(m["replay"])["rounds"][0]
+            j = jobs[-1] if jobs else {}
+            seq = (j.get("sequences") or [{}])[0]
+            check(f0.is_file() and f0.read_bytes().startswith(b"fake-csdm")
+                  and not [x for x in t.CLIP_DIR.iterdir() if x.name.startswith(".csdm-")],
+                  "Clips (Linux): Datei fehlt oder Arbeitsordner bleibt liegen")
+            check(Path(j.get("demoPath", "")).name == m["file"].split("|")[0] and j.get("recordingSystem") == "CS"
+                  and j.get("concatenateSequences") is True and j["ffmpegSettings"]["videoContainer"] == "mp4"
+                  and (seq.get("startTick"), seq.get("endTick")) == (R0["s"], R0["e"] + t.CLIP_TAIL_S * t.TICKRATE)
+                  and seq["playerCameras"] == [{"tick": R0["s"], "playerSteamId": ME, "playerName": m["player_name"]}]
+                  and seq["showOnlyDeathNotices"] and seq["recordAudio"],
+                  f"Clips (Linux): Auftrag an CS Demo Manager {j}")
+            check(len(obs.calls) == n_obs and len(vcon.cmds) == n_vcon, "Clips (Linux): OBS oder VConsole benutzt")
+            # Alle Highlights: mehrere Abschnitte, zusammengefügtes Video (nicht die Einzelteile)
+            t.CLIP_DIR.joinpath(f"{rid}_reel.mp4").unlink(missing_ok=True)
+            req("POST", "/api/clip", H, json.dumps({"file": m["file"], "kind": "reel"}).encode())
+            d = until("done", "reel")
+            jr = json.loads(jobs_log.read_text(encoding="utf-8").splitlines()[-1])
+            fr = t.CLIP_DIR / f"{rid}_reel.mp4"
+            check(d and d["state"] == "done" and fr.is_file() and fr.read_bytes() == b"fake-csdm clip"
+                  and len(jr["sequences"]) == len([h for h in m["highlights"] if h.get("t0") and h.get("t1")]) >= 2,
+                  f"Clips (Linux): alle Highlights ({d}, {len(jr.get('sequences', []))} Abschnitte)")
+            # Fehler von CS Demo Manager kommt beim Nutzer an, keine Datei
+            os.environ["CSDM_FAKE_FAIL"] = "1"
+            req("POST", "/api/clip", H, json.dumps({"file": m["file"], "kind": 3}).encode())
+            d = until("error", 3)
+            check(d and d["state"] == "error" and "CS2PluginVersion" in d["msg"]
+                  and not (t.CLIP_DIR / f"{rid}_r04.mp4").exists(), f"Clips (Linux): Fehler von CS Demo Manager {d}")
+            os.environ.pop("CSDM_FAKE_FAIL")
+            t.cs2_running = lambda: True
+            req("POST", "/api/clip", H, json.dumps({"file": m["file"], "kind": 3}).encode())
+            d = until("error", 3)
+            check(d and "CS2 läuft" in d["msg"], f"Clips (Linux): laufendes CS2 nicht gemeldet {d}")
+            t.cs2_running = old_req[6]
+            t.clip_backend = lambda: "vconsole"
+            f0.unlink()
         # Live-Server holt Matches beim Start nur im Unterprozess (Steam-Sitzung als CS2 blockiert sonst den Start)
         calls = []
         old_dl = (t.download_subprocess, t.download_new_matches)
@@ -2573,7 +2731,10 @@ def clip_tests(work: Path) -> None:
             srv.shutdown()
             srv.server_close()
         t.CLIP_DIR, t.obs_config_dir, t.process_running, t.NETCON_PORT, t.clip_wait, t.clip_window, t.foreground_get = old
-        t.obs_exe, t.cs2_tools_installed, t.find_cs2_replay_folders, t.steam_exe = old_req
+        (t.obs_exe, t.cs2_tools_installed, t.find_cs2_replay_folders, t.steam_exe, t.clip_backend, t.csdm_cmd,
+         t.cs2_running) = old_req
+        os.environ.pop("CSDM_FAKE_LOG", None)
+        os.environ.pop("CSDM_FAKE_FAIL", None)
         if "orig" in locals():     # Spielername für die folgenden Tests zurücksetzen
             con.execute("UPDATE matches SET data=? WHERE file=?", (json.dumps(orig), m["file"]))
             con.commit()
@@ -2620,6 +2781,7 @@ def main() -> int:
         update_tests(work)
         lan_tests(work)
         gsi_tests(work)
+        clip_linux_tests(work)
         clip_tests(work)
         coach_tests(work)
         overview_tests(work)

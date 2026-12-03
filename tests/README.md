@@ -37,6 +37,7 @@ darüber laufen und prüft u. a.:
   beobachtetem Spieler, neues Match), GSI-Datei, Einrichtung, Token, kaputte/zu große Pakete, LAN abgewiesen,
   SSE-Ereignis, Map-Hinweise gegen `metric_values()`. Der CS2-Ordner ist im ganzen Test eine künstliche Installation.
   Simulierte Pakete für den Browser: `tests/gsi_sim.py` (siehe `docs/gsi.md`)
+- Clips unter Linux (`clip_linux_tests()`, Ende von `clip_tests()`): OBS-Quelle je nach X11/Wayland, Suche nach CS Demo Manager, Demo-Pfad aus `playdemo`; Aufnahme über eine Attrappe der CLI `csdm video --config-file` (Auftrag, Kamera, zusammengefügtes Video, Fehlermeldung, laufendes CS2), ohne OBS und VConsole zu berühren
 - den KI-Coach mit einem Attrappen-KI-Server (OpenAI-Format): Fakten-Paket aus den Testdaten, Zahlenprüfung
   (Dezimalkomma, Tausenderpunkt, Rundung), Nachfrage bei erfundener Zahl, Speicherung und `dashboard_payload()`,
   Fehlertexte (Modell fehlt, kein Server, kein Modell), im Live-Server von Hand, nicht bei laufendem CS2 und
