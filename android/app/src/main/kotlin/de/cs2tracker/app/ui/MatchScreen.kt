@@ -80,9 +80,9 @@ fun MatchScreen(
     ) {
         val clips = clipList(m)
         item {
-            MatchHead(m)
-            OutlinedButton(onClick = { onShare(m) }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
-                Text("Als Bild teilen")
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                MatchHead(m)
+                OutlinedButton(onClick = { onShare(m) }, modifier = Modifier.fillMaxWidth()) { Text("Als Bild teilen") }
             }
         }
         if (m.rounds_detail.isNotEmpty()) item { RoundsCard(m, onReplay = { r -> onWeb(hash(r, null)) }) }

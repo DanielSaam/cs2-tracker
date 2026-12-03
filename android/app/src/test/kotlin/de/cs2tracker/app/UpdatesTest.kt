@@ -38,7 +38,7 @@ class UpdatesTest {
         assertNull(notifyText(emptyList()))
         // Die Zeile „last“ trägt die Highlights; in matches stehen sie nicht
         val t = notifyText(listOf(summary.last!!))!!
-        val m = summary.last!!
+        val m = summary.last
         assertEquals(m.file, t.file)
         assertTrue(t.title, t.title.contains("${m.rounds_won}:${m.rounds_lost}"))
         assertTrue(t.title.endsWith(if (m.result == "W") "Sieg" else if (m.result == "L") "Niederlage" else "Unentschieden"))
