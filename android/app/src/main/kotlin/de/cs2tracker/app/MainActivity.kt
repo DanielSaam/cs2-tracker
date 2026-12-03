@@ -1,6 +1,15 @@
 package de.cs2tracker.app
 
+import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -24,17 +33,23 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.LifecycleStartEffect
+import de.cs2tracker.app.data.clipUrl
 import de.cs2tracker.app.ui.C
+import de.cs2tracker.app.ui.ClipScreen
+import de.cs2tracker.app.ui.ShareImage
 import de.cs2tracker.app.ui.HomeScreen
 import de.cs2tracker.app.ui.IngameScreen
 import de.cs2tracker.app.ui.MatchScreen
@@ -52,6 +67,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        if (savedInstanceState == null) handle(intent)
         setContent {
             TrackerTheme {
                 Box(Modifier.fillMaxSize()) {
@@ -60,7 +76,24 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    // Benachrichtigung oder Widget, während die App schon läuft (launchMode singleTop)
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handle(intent)
+    }
+
+    private fun handle(i: Intent?) {
+        i ?: return
+        model.openFromIntent(i.getStringExtra(EXTRA_FILE), i.getBooleanExtra(EXTRA_MATCHES, false))
+        i.removeExtra(EXTRA_FILE)
+        i.removeExtra(EXTRA_MATCHES)
+    }
 }
+
+/** Darf die App Benachrichtigungen zeigen (ab Android 13 Laufzeit-Berechtigung)? */
+private fun notifyGranted(ctx: Context) = Build.VERSION.SDK_INT < 33 ||
+    ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -79,8 +112,43 @@ fun App(model: AppModel) {
 
     val s = model.summary
     val screen = model.screen
+    val ctx = LocalContext.current
     var menu by remember { mutableStateOf(false) }
     var confirmUnpair by remember { mutableStateOf(false) }
+    var notifyOn by remember { mutableStateOf(model.store.notify && notifyGranted(ctx)) }
+    val askNotify = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        model.store.notify = ok
+        notifyOn = ok
+    }
+    // Einmal nach dem Koppeln fragen; abgelehnt bleibt es aus (einschalten über das Menü)
+    LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT >= 33 && !model.store.notifyAsked && !notifyGranted(ctx)) {
+            model.store.notifyAsked = true
+            askNotify.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+    fun toggleNotify() {
+        when {
+            notifyOn -> { model.store.notify = false; notifyOn = false }
+            notifyGranted(ctx) -> { model.store.notify = true; notifyOn = true }
+            // Zweimal abgelehnt fragt Android nicht mehr → Einstellungen der App öffnen
+            ctx is Activity && Build.VERSION.SDK_INT >= 33 &&
+                (!model.store.notifyAsked || ctx.shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS)) -> {
+                model.store.notifyAsked = true
+                askNotify.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+            else -> {
+                model.store.notify = true
+                ctx.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(Settings.EXTRA_APP_PACKAGE, ctx.packageName))
+            }
+        }
+    }
+    // Zurück aus den Einstellungen: Stand neu lesen
+    LifecycleResumeEffect(Unit) {
+        notifyOn = model.store.notify && notifyGranted(ctx)
+        onPauseOrDispose { }
+    }
 
     Scaffold(
         containerColor = C.bg,
@@ -95,6 +163,7 @@ fun App(model: AppModel) {
                         val title = when (screen) {
                             is Screen.Match -> model.match?.map?.let { mapName(it) } ?: "Match"
                             is Screen.Web -> "Dashboard"
+                            is Screen.Clip -> screen.label
                             is Screen.Matches -> "Matches"
                             is Screen.Ingame -> "Ingame"
                             else -> "CS2 Tracker" + (s?.player?.takeIf { it.isNotEmpty() }?.let { " · $it" } ?: "")
@@ -116,13 +185,18 @@ fun App(model: AppModel) {
                     IconButton(onClick = { menu = true }) { Text("⋮", fontSize = 22.sp) }
                     DropdownMenu(menu, { menu = false }) {
                         DropdownMenuItem(text = { Text("Verbunden mit ${model.store.base?.removePrefix("http://")}") }, onClick = {}, enabled = false)
+                        DropdownMenuItem(
+                            text = { Text("Benachrichtigung bei neuen Matches") },
+                            trailingIcon = { Text(if (notifyOn) "✓" else "", color = C.accent) },
+                            onClick = { menu = false; toggleNotify() },
+                        )
                         DropdownMenuItem(text = { Text("Entkoppeln") }, onClick = { menu = false; confirmUnpair = true })
                     }
                 },
             )
         },
         bottomBar = {
-            if (screen !is Screen.Match) NavigationBar(containerColor = C.panel) {
+            if (screen !is Screen.Match && screen !is Screen.Clip) NavigationBar(containerColor = C.panel) {
                 listOf(Triple(Screen.Home, "◉", "Übersicht"), Triple(Screen.Ingame, "⌖", "Ingame"),
                     Triple(Screen.Matches, "☰", "Matches"), Triple(Screen.Web(), "▦", "Dashboard"))
                     .forEach { (target, icon, label) ->
@@ -140,8 +214,11 @@ fun App(model: AppModel) {
         when (screen) {
             is Screen.Ingame -> IngameScreen(model, s?.metrics?.get("adr")?.ref, padding)
             is Screen.Web -> WebScreen(model.store.base ?: "", model.store.token ?: "", screen.hash, padding) { model.back() }
+            is Screen.Clip -> ClipScreen(screen.url, model.store.token ?: "", padding)
             is Screen.Match -> MatchScreen(model.match, model.matchError, s?.steamid, padding,
-                onRetry = { model.loadMatch(screen.file) }, onWeb = { model.open(Screen.Web(it)) })
+                onRetry = { model.loadMatch(screen.file) }, onWeb = { model.open(Screen.Web(it)) },
+                onShare = { m -> ShareImage.share(ctx, m, s?.player) },
+                onClip = { c -> model.open(Screen.Clip(clipUrl(model.store.base ?: "", c), c.label)) })
             else -> PullToRefreshBox(isRefreshing = model.loading, onRefresh = { model.refresh() }, modifier = Modifier.fillMaxSize()) {
                 when {
                     s == null && model.error != null -> Box(Modifier.padding(padding).padding(20.dp)) { Muted(model.error ?: "") }

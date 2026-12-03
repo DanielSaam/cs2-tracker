@@ -26,12 +26,23 @@ class Store(context: Context) {
         get() = prefs.getBoolean("vibrate", true)
         set(v) = prefs.edit().putBoolean("vibrate", v).apply()
 
+    /** Benachrichtigung, wenn am PC ein neues Match ausgewertet ist (UpdateWorker). */
+    var notify: Boolean
+        get() = prefs.getBoolean("notify", true)
+        set(v) = prefs.edit().putBoolean("notify", v).apply()
+
+    /** Nach der Berechtigung für Benachrichtigungen wurde schon einmal gefragt (nicht bei jedem Start erneut). */
+    var notifyAsked: Boolean
+        get() = prefs.getBoolean("notify_asked", false)
+        set(v) = prefs.edit().putBoolean("notify_asked", v).apply()
+
     fun unpair() {
         prefs.edit().remove("token").apply()
         cacheFile.delete()
     }
 
     /** Letzte Zusammenfassung vom PC (roh), damit die App auch ohne Verbindung etwas zeigt. */
+    @Synchronized    // App und UpdateWorker schreiben beide
     fun saveSummary(raw: String) {
         val tmp = File(cacheFile.parentFile, "summary.json.tmp")
         tmp.writeText(raw)

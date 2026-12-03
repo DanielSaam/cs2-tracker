@@ -23,6 +23,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -36,9 +37,13 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import de.cs2tracker.app.data.Clip
 import de.cs2tracker.app.data.Highlight
 import de.cs2tracker.app.data.MatchDetail
 import de.cs2tracker.app.data.ScoreLine
+import de.cs2tracker.app.data.clipList
+import de.cs2tracker.app.data.headStats
+import de.cs2tracker.app.data.sideScore
 
 @Composable
 fun MatchScreen(
@@ -48,6 +53,8 @@ fun MatchScreen(
     padding: PaddingValues,
     onRetry: () -> Unit,
     onWeb: (String) -> Unit,   // Hash für das Dashboard (m=…&r=…&t=…)
+    onShare: (MatchDetail) -> Unit,
+    onClip: (Clip) -> Unit,
 ) {
     if (m == null) {
         Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
@@ -71,11 +78,20 @@ fun MatchScreen(
             bottom = padding.calculateBottomPadding() + 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        item { MatchHead(m) }
+        val clips = clipList(m)
+        item {
+            MatchHead(m)
+            OutlinedButton(onClick = { onShare(m) }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                Text("Als Bild teilen")
+            }
+        }
         if (m.rounds_detail.isNotEmpty()) item { RoundsCard(m, onReplay = { r -> onWeb(hash(r, null)) }) }
         if (m.highlights.isNotEmpty()) item {
-            HighlightsCard(m.highlights.sortedByDescending { it.score }, canReplay = m.replay != null) { h -> onWeb(hash(h.r, h.t0)) }
+            val hlClips = clips.associateBy { it.key }
+            HighlightsCard(m.highlights.sortedByDescending { it.score }, canReplay = m.replay != null,
+                clipOf = { h -> hlClips["h${h.r}"] }, onClip = onClip) { h -> onWeb(hash(h.r, h.t0)) }
         }
+        if (clips.isNotEmpty()) item { ClipsCard(clips, onClip) }
         if (m.scoreboard.isNotEmpty()) item { ScoreboardCard(m.scoreboard, me) }
         m.coach?.text?.let { item { CoachCard(it, m.coach.model) } }
         item {
@@ -89,11 +105,6 @@ fun MatchScreen(
 @Composable
 fun MatchHead(m: MatchDetail) {
     val res = resultColor(m.result)
-    val rd = m.rounds_detail
-    fun side(s: String): String? {
-        val x = rd.filter { it.s == s }
-        return if (x.isEmpty()) null else "${x.count { it.w }}:${x.count { !it.w }}"
-    }
     Card(edge = res) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Muted(relDay(m.date))
@@ -106,24 +117,18 @@ fun MatchHead(m: MatchDetail) {
             Text("${m.rounds_lost ?: "–"}", fontSize = 30.sp, fontWeight = FontWeight.Bold)
         }
         Row {
-            side("T")?.let { Text("T $it", color = C.t, fontSize = 13.sp, modifier = Modifier.padding(end = 12.dp)) }
-            side("CT")?.let { Text("CT $it", color = C.ct, fontSize = 13.sp) }
+            sideScore(m, "T")?.let { Text("T $it", color = C.t, fontSize = 13.sp, modifier = Modifier.padding(end = 12.dp)) }
+            sideScore(m, "CT")?.let { Text("CT $it", color = C.ct, fontSize = 13.sp) }
             Spacer(Modifier.weight(1f))
             Text(resultText(m.result), color = res, fontSize = 13.sp)
         }
-        val r = m.rounds ?: 0
-        val k = m.kills ?: 0
-        // Reine Anzeige der Rohwerte pro Match (gleiche Brüche wie die Kopfzeile im Dashboard)
+        // Reine Anzeige der Rohwerte pro Match (gleiche Brüche wie die Kopfzeile im Dashboard, headStats())
+        val st = headStats(m)
         Row(Modifier.fillMaxWidth()) {
-            Stat("K / D / A", "${m.kills ?: "–"}/${m.deaths ?: "–"}/${m.assists ?: "–"}", Modifier.weight(1.3f))
-            Stat("ADR", fmt(if (r > 0 && m.damage != null) m.damage.toDouble() / r else null, 0), Modifier.weight(1f))
-            Stat("HS %", pct(if (k > 0 && m.hs != null) m.hs.toDouble() / k else null), Modifier.weight(1f))
-            Stat("Rating", fmt(m.rating), Modifier.weight(1f))
+            st.take(4).forEachIndexed { i, (l, v) -> Stat(l, v, Modifier.weight(if (i == 0) 1.3f else 1f)) }
         }
         Row(Modifier.fillMaxWidth()) {
-            Stat("KAST", pct(if (r > 0 && m.kast_rounds != null) m.kast_rounds.toDouble() / r else null), Modifier.weight(1.3f))
-            Stat("Opening", "${m.entry_kills ?: "–"}:${m.entry_deaths ?: "–"}", Modifier.weight(1f))
-            Stat("Runden", "$r", Modifier.weight(2f))
+            st.drop(4).forEachIndexed { i, (l, v) -> Stat(l, v, Modifier.weight(if (i == 0) 1.3f else if (i == 2) 2f else 1f)) }
         }
         m.cs?.let { cs -> if (cs.new != null) CsLine(cs.old, cs.new, cs.change) }
     }
@@ -175,7 +180,8 @@ fun RoundsCard(m: MatchDetail, onReplay: (Int) -> Unit) {
 }
 
 @Composable
-fun HighlightsCard(hls: List<Highlight>, canReplay: Boolean, onPlay: (Highlight) -> Unit) {
+fun HighlightsCard(hls: List<Highlight>, canReplay: Boolean, clipOf: (Highlight) -> Clip?, onClip: (Clip) -> Unit,
+                   onPlay: (Highlight) -> Unit) {
     Card(title = "Highlights", edge = Color(0xFFFF5FA2)) {
         hls.forEach { h ->
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -184,7 +190,22 @@ fun HighlightsCard(hls: List<Highlight>, canReplay: Boolean, onPlay: (Highlight)
                     Text(h.title, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     Muted("Runde ${h.r + 1}")
                 }
+                clipOf(h)?.let { c -> TextButton(onClick = { onClip(c) }) { Text("Clip") } }
                 if (canReplay) OutlinedButton(onClick = { onPlay(h) }) { Text("▶") }
+            }
+        }
+    }
+}
+
+/** Aufgenommene Clips (CS2 + OBS am PC), abgespielt in der App. */
+@Composable
+fun ClipsCard(clips: List<Clip>, onClip: (Clip) -> Unit) {
+    Card(title = "Clips", edge = Color(0xFFFF5FA2)) {
+        clips.forEach { c ->
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { onClip(c) }) {
+                Text("▶", color = C.accent, fontWeight = FontWeight.Bold, modifier = Modifier.width(28.dp))
+                Text(c.label, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                Muted("abspielen")
             }
         }
     }

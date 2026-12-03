@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Nur der Ordner mit dem Bild zum Teilen (ShareImage) wird freigegeben -->
+<paths>
+    <cache-path name="share" path="share/" />
+</paths>

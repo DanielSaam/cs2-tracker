@@ -38,6 +38,8 @@ sealed interface Screen {
     data class Match(val file: String) : Screen
     /** Eingebettetes Dashboard; [hash] z. B. "m=<Datei>&r=3" (openDeepLink() im Dashboard). */
     data class Web(val hash: String = "") : Screen
+    /** Clip vom PC abspielen. */
+    data class Clip(val url: String, val label: String) : Screen
 }
 
 class AppModel(app: Application) : AndroidViewModel(app) {
@@ -87,6 +89,11 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     private var liveJob: Job? = null
     private var autoMatch = -1      // Match, für das schon einmal automatisch in den Reiter gewechselt wurde
 
+    init {
+        // Abruf im Hintergrund (Benachrichtigung, Widget); ein schon geplanter läuft unverändert weiter
+        if (paired) Background.start(app)
+    }
+
     fun api() = Api(store.base ?: "", store.token)
 
     /** Alter des Ingame-Stands in Sekunden. */
@@ -131,6 +138,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
                     val (s, raw) = api.summary()
                     summary = s
                     store.saveSummary(raw)
+                    Background.summaryChanged(getApplication())
                 }
                 offline = false
                 error = null
@@ -170,6 +178,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
             store.base = link.base
             store.token = token
             paired = true
+            Background.start(getApplication())
             error = null
             stack.clear()
             stack.add(Screen.Home)
@@ -209,7 +218,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** App im Hintergrund: Verbindung schließen (kein Akku im Hintergrund, Benachrichtigungen kommen in Phase 3). */
+    /** App im Hintergrund: Verbindung schließen (kein Akku; neue Matches meldet der UpdateWorker alle 15 min). */
     fun stopLive() {
         liveJob?.cancel()
         liveJob = null
@@ -246,10 +255,24 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         stopLive()
         gsi = null
         store.unpair()
+        Background.stop(getApplication())
+        viewModelScope.launch { Background.summaryChanged(getApplication()) }
         paired = false
         summary = null
         stack.clear()
         stack.add(Screen.Home)
+    }
+
+    /** Aus Benachrichtigung oder Widget: Match bzw. Liste öffnen. */
+    fun openFromIntent(file: String?, matches: Boolean) {
+        if (!paired) return
+        when {
+            file != null -> {
+                open(Screen.Home)
+                open(Screen.Match(file))
+            }
+            matches -> open(Screen.Matches)
+        }
     }
 
     fun dismissError() {
