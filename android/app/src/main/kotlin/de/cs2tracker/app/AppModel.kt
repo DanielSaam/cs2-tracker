@@ -128,9 +128,15 @@ class AppModel(app: Application) : AndroidViewModel(app) {
                 }
                 hint = h?.takeIf { it != dismissedHint }
                 if (st.api != null && st.api <= API_VERSION) {
-                    val (s, raw) = api.summary()
-                    summary = s
-                    store.saveSummary(raw)
+                    // Mit ETag: unverändert (304) → gespeicherten Stand nehmen, den evtl. die Hintergrundabfrage
+                    // inzwischen aktualisiert hat. Was die App so lädt, meldet die Hintergrundabfrage nicht mehr.
+                    val f = api.summaryIfChanged(if (summary != null) store.etag else null)
+                    if (f == null) {
+                        summary = store.loadSummary() ?: summary
+                    } else {
+                        summary = f.summary
+                        store.saveSummary(f.raw, f.etag)
+                    }
                 }
                 offline = false
                 error = null
@@ -169,7 +175,9 @@ class AppModel(app: Application) : AndroidViewModel(app) {
             val token = Api(link.base, null).pair(pin, name)
             store.base = link.base
             store.token = token
+            store.unpairNotified = false
             paired = true
+            SyncWorker.schedule(getApplication())
             error = null
             stack.clear()
             stack.add(Screen.Home)
@@ -209,7 +217,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** App im Hintergrund: Verbindung schließen (kein Akku im Hintergrund, Benachrichtigungen kommen in Phase 3). */
+    /** App im Hintergrund: Verbindung schließen (kein Akku; im Hintergrund fragt SyncWorker selten nach). */
     fun stopLive() {
         liveJob?.cancel()
         liveJob = null
@@ -247,9 +255,28 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         gsi = null
         store.unpair()
         paired = false
+        SyncWorker.schedule(getApplication())     // Hintergrundabfrage abstellen
         summary = null
         stack.clear()
         stack.add(Screen.Home)
+    }
+
+    // ---- Benachrichtigungen (Hintergrundabfrage, SyncWorker)
+    var notify by mutableStateOf(store.notify)
+        private set
+    var wlanOnly by mutableStateOf(store.wlanOnly)
+        private set
+
+    fun changeNotify(on: Boolean) {
+        store.notify = on
+        notify = on
+        SyncWorker.schedule(getApplication(), restart = on)
+    }
+
+    fun changeWlanOnly(on: Boolean) {
+        store.wlanOnly = on
+        wlanOnly = on
+        SyncWorker.schedule(getApplication())
     }
 
     fun dismissError() {

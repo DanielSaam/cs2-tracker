@@ -1,5 +1,6 @@
 package de.cs2tracker.app
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -39,6 +40,7 @@ import de.cs2tracker.app.ui.HomeScreen
 import de.cs2tracker.app.ui.IngameScreen
 import de.cs2tracker.app.ui.MatchScreen
 import de.cs2tracker.app.ui.MatchesScreen
+import de.cs2tracker.app.ui.NotifyDialog
 import de.cs2tracker.app.ui.Muted
 import de.cs2tracker.app.ui.PairScreen
 import de.cs2tracker.app.ui.TrackerTheme
@@ -52,12 +54,33 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        Notify.channels(this)
+        SyncWorker.schedule(this)     // Einstellung und Plan abgleichen (z. B. nach einem App-Update)
+        if (savedInstanceState == null) openFrom(intent)
         setContent {
             TrackerTheme {
                 Box(Modifier.fillMaxSize()) {
                     if (!model.paired) PairScreen(model) else App(model)
                 }
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        openFrom(intent)
+    }
+
+    /** Tippen auf eine Benachrichtigung: Match oder Übersicht öffnen. */
+    private fun openFrom(intent: Intent?) {
+        val open = intent?.getStringExtra(Notify.EXTRA_OPEN) ?: return
+        intent.removeExtra(Notify.EXTRA_OPEN)
+        if (!model.paired) return
+        if (open.startsWith("match:")) {
+            model.open(Screen.Home)
+            model.open(Screen.Match(open.removePrefix("match:")))
+        } else {
+            model.open(Screen.Home)
         }
     }
 }
@@ -81,6 +104,7 @@ fun App(model: AppModel) {
     val screen = model.screen
     var menu by remember { mutableStateOf(false) }
     var confirmUnpair by remember { mutableStateOf(false) }
+    var notifyDialog by remember { mutableStateOf(false) }
 
     Scaffold(
         containerColor = C.bg,
@@ -116,6 +140,7 @@ fun App(model: AppModel) {
                     IconButton(onClick = { menu = true }) { Text("⋮", fontSize = 22.sp) }
                     DropdownMenu(menu, { menu = false }) {
                         DropdownMenuItem(text = { Text("Verbunden mit ${model.store.base?.removePrefix("http://")}") }, onClick = {}, enabled = false)
+                        DropdownMenuItem(text = { Text("Benachrichtigungen …") }, onClick = { menu = false; notifyDialog = true })
                         DropdownMenuItem(text = { Text("Entkoppeln") }, onClick = { menu = false; confirmUnpair = true })
                     }
                 },
@@ -168,6 +193,7 @@ fun App(model: AppModel) {
             text = { Text(model.error ?: "") },
         )
     }
+    if (notifyDialog) NotifyDialog(model) { notifyDialog = false }
     if (confirmUnpair) {
         AlertDialog(
             onDismissRequest = { confirmUnpair = false },
