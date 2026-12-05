@@ -4283,8 +4283,9 @@ def clip_backend() -> str:
 
 
 def csdm_cmd() -> list[str] | None:
-    """Aufruf der CLI von CS Demo Manager: Umgebungsvariable CS2_CSDM, Befehl im PATH oder AppImage an üblichen Orten.
-    (Die AppImage ist zugleich die CLI: „./CS-Demo-Manager.AppImage video …“, geprüft mit 3.21.1, Issue #6.)"""
+    """Aufruf der CLI von CS Demo Manager: Umgebungsvariable CS2_CSDM, Befehl im PATH, entpacktes AppImage
+    (``csdm-<version>/csdm``) oder AppImage an üblichen Orten. Nur die entpackte Variante bzw. der Launcher im PATH
+    ist die CLI: Die AppImage direkt gestartet ignoriert die Argumente und öffnet die GUI."""
     env = os.environ.get(CSDM_ENV)
     if env:
         return [env] if Path(env).is_file() else None
@@ -4293,6 +4294,15 @@ def csdm_cmd() -> list[str] | None:
         if w:
             return [w]
     home = Path.home()
+    # Entpacktes AppImage: csdm-3.21.1/csdm ist ein Shell-Launcher auf resources/app.asar/cli.js.
+    for d in (home / "Applications", home / ".local" / "bin", home / ".local" / "share", home / "Downloads", home):
+        try:
+            hits = sorted((f for f in d.glob("csdm*/csdm") if f.is_file() and os.access(f, os.X_OK)),
+                          key=lambda f: f.stat().st_mtime, reverse=True)
+        except OSError:
+            continue
+        if hits:
+            return [str(hits[0])]
     for d in (home / "Applications", home / ".local" / "bin", home / "Downloads", home / "AppImages", home):
         try:
             hits = sorted((f for f in d.glob("*.AppImage") if re.search(r"cs.?demo.?manager|^csdm", f.name, re.I)
@@ -4754,6 +4764,7 @@ def clip_record_csdm(m: dict, kind, me: str, say=print, steam_start: bool = True
     cmd = csdm_cmd()
     if not cmd:
         raise ClipError("CS Demo Manager wurde nicht gefunden (für Clips unter Linux nötig).")
+    csdm_analyze(cmd, demo, say)
     if cs2_running():
         raise ClipError("CS2 läuft gerade: bitte schließen, CS Demo Manager startet es für die Aufnahme selbst.")
     CLIP_DIR.mkdir(parents=True, exist_ok=True)
@@ -4763,6 +4774,24 @@ def clip_record_csdm(m: dict, kind, me: str, say=print, steam_start: bool = True
             return _csdm_run(cmd, demo, segs, rid, kind, m, me, work, say, bool(script))
     finally:
         shutil.rmtree(work, ignore_errors=True)
+
+
+def csdm_analyze(cmd: list[str], demo: Path, say=print) -> None:
+    """Die Demo vor der Aufnahme in die Datenbank von CS Demo Manager aufnehmen.
+
+    „csdm video“ setzt die Spieler-POV über die Spielerliste (CS2: spec_player, CS:GO: spec_player_by_accountid); die
+    Liste (Steam-ID, Slot, Seite) holt es aus seiner Datenbank. Fehlt die Demo dort, rendert CS:DM ohne feste
+    Perspektive. „analyze“ ist idempotent und dauert bei einer bereits eingelesenen Demo nur Sekunden."""
+    say("CS Demo Manager liest die Demo ein …")
+    try:
+        proc = subprocess.run(cmd + ["analyze", str(demo), "--json"], capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", timeout=600)
+    except subprocess.TimeoutExpired:
+        raise ClipError("CS Demo Manager: Demo-Analyse hat nach 10 min nicht geantwortet.") from None
+    if proc.returncode:
+        tail = [ln.strip() for ln in (proc.stdout + "\n" + proc.stderr).splitlines() if ln.strip()][-3:]
+        raise ClipError("CS Demo Manager konnte die Demo nicht einlesen (analyze): "
+                        + (" | ".join(tail) or f"Fehler {proc.returncode}"))
 
 
 def _csdm_run(cmd: list[str], demo: Path, segs: list, rid: str, kind, m: dict, me: str, work: Path, say,

@@ -2312,6 +2312,11 @@ CSDM_FAKE = r"""# Attrappe von „csdm video --config-file“ (CS Demo Manager 3
 # Unterordner mit der Video-ID, bei mehreren Abschnitten zusätzlich das zusammengefügte Video; Fortschritt mit ANSI/\r.
 import json, os, sys, uuid
 from pathlib import Path
+if sys.argv[1:2] == ["analyze"]:   # neue Vorstufe: Demo in die CS:DM-Datenbank aufnehmen
+    with open(os.environ["CSDM_FAKE_LOG"] + ".analyze", "a", encoding="utf-8") as f:
+        f.write(sys.argv[2] + "\n")
+    print(json.dumps({"checksum": "fake"}))
+    sys.exit(0)
 assert sys.argv[1:3] == ["video", "--config-file"], sys.argv
 cfg = json.loads(Path(sys.argv[3]).read_text(encoding="utf-8"))
 st = Path(os.environ.get("XDG_CONFIG_HOME") or "-") / "csdm" / "settings.json"
@@ -2611,7 +2616,9 @@ def clip_tests(work: Path) -> None:
                   and (tr.get("boundsType"), tr.get("boundsWidth"), tr.get("boundsHeight")) == ("OBS_BOUNDS_SCALE_INNER", 1280, 720),
                   f"Clips: Aufnahme-Fläche nicht an das CS2-Fenster angepasst ({v}, {tr})")
             check((s.get("input_settings") or {}).get("capture_cursor") is False
-                  or (s.get("input_settings") or {}).get("show_cursor") is False, "Clips: Mauszeiger wird mit aufgenommen")
+                  or (s.get("input_settings") or {}).get("show_cursor") is False
+                  or (s.get("input_settings") or {}).get("ShowCursor") is False,
+                  "Clips: Mauszeiger wird mit aufgenommen")
             check(s["params"].get(("CS2-Tracker", "Mode")) == "Advanced"
                   and s["params"].get(("CS2-Tracker", "RecEncoder")) == t.OBS_ENCODER
                   and s.get("reloads", 0) >= 1, f"Clips: Ausgabemodus {s['params']} (Profil neu geladen: {s.get('reloads')})")
@@ -2771,6 +2778,10 @@ def clip_tests(work: Path) -> None:
             R0 = t.load_replay(m["replay"])["rounds"][0]
             j = jobs[-1] if jobs else {}
             seq = (j.get("sequences") or [{}])[0]
+            an = Path(str(jobs_log) + ".analyze")
+            check(an.is_file() and Path(an.read_text(encoding="utf-8").strip().splitlines()[-1]).name
+                  == m["file"].split("|")[0],
+                  "Clips (Linux): Demo vor der Aufnahme nicht in CS:DM eingelesen (analyze fehlt)")
             linux = sys.platform.startswith("linux")
             pb = j.get("_playback") or {}
             script = t.DATA_DIR / "csdm" / "cs2-ueber-steam.sh"

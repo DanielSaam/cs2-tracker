@@ -78,12 +78,15 @@ Umsetzung:
   `video list`, `analyze` ok; die AppImage ist zugleich die CLI). `csdm_cmd()`: Umgebungsvariable `CS2_CSDM`, sonst
   `csdm`/`cs-demo-manager` im PATH, sonst neueste ausführbare `*.AppImage` mit „cs…demo…manager“/„csdm“ im Namen in
   `~/Applications`, `~/.local/bin`, `~/Downloads`, `~/AppImages`, `~`.
-- `clip_record_csdm()`: Auftrag als JSON (`csdm_config()`, Format `VideoCommandConfig` aus
-  `src/cli/commands/video-command.ts`), Aufruf `csdm video --config-file <auftrag.json>`. Mit Config-Datei ignoriert
-  die CLI alle anderen Optionen, `ffmpegSettings` ersetzt die App-Einstellungen komplett → alle Felder angeben.
+- `clip_record_csdm()`: liest die Demo zuerst mit `csdm analyze` in die Datenbank von CS Demo Manager ein
+  (`csdm_analyze()`, idempotent, ~1 s bei bereits eingelesenen Demos). Ohne diesen Schritt kennt CS:DM die Spieler
+  nicht und rendert die Abschnitte ohne feste Spielerperspektive (Übersicht/Free-Cam). Danach Auftrag als JSON
+  (`csdm_config()`, Format `VideoCommandConfig` aus `src/cli/commands/video-command.ts`), Aufruf
+  `csdm video --config-file <auftrag.json>`. Mit Config-Datei ignoriert die CLI alle anderen Optionen,
+  `ffmpegSettings` ersetzt die App-Einstellungen komplett → alle Felder angeben.
   Abschnitte = `clip_segments()`, Kamera je Abschnitt `playerCameras: [{tick: Start, playerSteamId, playerName}]`,
   `recordingSystem "CS"` (startmovie), `encoderSoftware "FFmpeg"`, MP4, 1080p60, `trueView`, nur Killfeed, Spielton,
-  `concatenateSequences`, `closeGameAfterRecording`. Tick-Bereich braucht kein `csdm analyze` (nur `--mode player`).
+  `concatenateSequences`, `closeGameAfterRecording`.
 - Ausgabe: CS Demo Manager legt einen Unterordner mit der Video-ID an; Einzelteile `sequence-N-tick-A-to-B.mp4`,
   zusammengefügt `<outputFileName>.mp4` (nur bei mehr als einem Abschnitt). Der Tracker arbeitet in
   `clips/.csdm-*` (Temp), nimmt das richtige MP4 und löscht den Rest. Fortschritt (`Recording …`, `Converting …`) geht
