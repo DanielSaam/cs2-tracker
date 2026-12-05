@@ -15,7 +15,7 @@ nativ; Replay, Spray und Radar bleiben als eingebettetes Dashboard (WebView).
 | 0 | Server: Token für die App, `/api/v1/*`, API-Version, Tests | erledigt (02.12.2026) |
 | 1 | App-Gerüst, Kopplung per QR, Start, Match-Liste/-Detail, WebView, Offline-Stand | erledigt; Kopplung von Hand am echten Handy geprüft (02.12.2026), QR-Scan noch nicht |
 | 2 | Live per SSE, natives Ingame-HUD (Bombentimer mit Vibration, Bildschirm bleibt an) | erledigt (02.12.2026), am echten Handy mit `gsi_sim.py` geprüft; mit echtem CS2 offen |
-| 3 | Benachrichtigungen (WorkManager), Widgets (Glance), Teilen als Bild, Clip-Player (Media3) | offen |
+| 3 | Benachrichtigungen (WorkManager), Widgets (Glance), Teilen als Bild, Clip-Player (Media3) | gebaut (03.12.2026, App 0.3.0; zwei parallele Stände am 05.12.2026 zusammengeführt), Unit-Tests; am echten Handy offen |
 | 4 | Build in GitHub Actions, signierte APK in den Releases (eigener Tag, getrennt von `APP_VERSION`) | offen |
 | 5 | optional: Fernsteuerung mit Freigabe pro Gerät, HTTPS mit Pinning, Wear OS, Play Store | offen |
 
@@ -36,6 +36,18 @@ Code im Ordner `android/` (Gradle, eigenes Projekt neben dem Python-Teil). UI-Te
     Über Tailscale (100.64.0.0/10) ist es vermutlich kein „lokales Netz“, ebenfalls prüfen.
   - Unverschlüsseltes HTTP an private Adressen über `network_security_config` erlauben.
 - `minSdk` 26 (Android 8), damit die App auch auf älteren Zweithandys läuft.
+
+## Entscheidungen Phase 3 (Nutzer, 03.12.2026)
+
+- Benachrichtigungen: neues Match ausgewertet, Coach-Bericht fertig (Match und Gesamtbild), Ziel erreicht/verfehlt;
+  jede Art einzeln abschaltbar (eigene Kanäle). Ab 4 neuen Matches auf einmal eine Sammelmeldung. Trophäen nicht:
+  die rechnet nur das Dashboard in JS (`TROPHIES`).
+- Hintergrundabfrage alle 30 min, Schalter „Nur im WLAN“ (aus = auch mobil, z. B. Tailscale).
+- Widget: klein = letztes Match (Map, Stand, Rating, Ø davor), breit zusätzlich Formleiste der letzten 10 und erstes
+  laufendes Ziel, immer mit „Stand …“.
+- Teilen-Bild: Map, Datum, Ergebnis, K/D/A, ADR, HS, Rating, beste 3 Highlights, Spielername ja, Steam-ID nie.
+- Clips nur in der Match-Ansicht (Daten aus `/api/v1/match`, kein neues Server-Feld). Aufnehmen bleibt Phase 5 (POST).
+- ETag/304 für `/api/v1/summary` am Server.
 
 ## Kopplung
 
@@ -66,6 +78,9 @@ Alle Felder können fehlen oder `null` sein (alte Matches ohne Demo behalten alt
 
 Wird in `Live.refresh()` einmal gebaut (wie `/api/data`) und mit gzip ausgeliefert, wenn `Accept-Encoding` es erlaubt.
 Mit 8 Test-Matches 8,6 KB statt 950 KB für `/api/data`.
+Ab PC 1.3.0 mit `ETag` = `"<Start-Kennung>-<live_version>"` (`Live.boot`, zufällig pro Start, weil `version` nach
+jedem Start wieder bei 1 beginnt). Gleiches `If-None-Match` → 304 ohne Inhalt. Ältere PC-Programme liefern immer
+200; die App kommt mit beidem zurecht, deshalb bleibt `MIN_PC_VERSION` bei 1.2.0.
 
 | Feld | Inhalt |
 |---|---|
@@ -110,8 +125,27 @@ Ingame-HUD `GET /api/gsi` (Stand beim Öffnen, dazu `stale_s` = `GSI_STALE_S`) u
   Match, Formkurve, Coach-Gesamtbild, Ziele, Kennzahlen), Ingame, Matches (Filter nach Map), Match (Kopf,
   Runden-Zeitstrahl mit Fakten wie `facts()` im Dashboard, Highlights, Scoreboard, Coach), Dashboard (WebView).
 - **Live (`AppModel.startLive()`):** SSE-Verbindung nur, solange die App sichtbar ist (`LifecycleStartEffect`), im
-  Hintergrund geschlossen (kein Akku, Benachrichtigungen erst Phase 3). Abbruch → neu verbinden nach 1, 2, 4 … 15 s;
+  Hintergrund geschlossen (kein Akku; dort fragt nur `SyncWorker` selten nach). Abbruch → neu verbinden nach 1, 2, 4 … 15 s;
   401 → entkoppeln. Lese-Timeout 40 s (Server pingt alle 15 s). SSE selbst geparst (`SseParser`, kein okhttp-sse).
+- **Benachrichtigungen (`SyncWorker.kt`, `Notify.kt`, `data/Changes.kt`, `ui/NotifyDialog.kt`):** Menü ⋮ →
+  „Benachrichtigungen …“ (Standard aus). Erst beim Einschalten fragt die App ab Android 13 `POST_NOTIFICATIONS` an
+  (zweimal abgelehnt: Hinweis und Knopf zu den Systemeinstellungen). Die periodische Abfrage mit WorkManager läuft,
+  solange das Handy gekoppelt ist, auch mit Benachrichtigungen aus, weil das Widget den Stand braucht
+  (`SYNC_MINUTES` = 30, Netz `UNMETERED` bei „Nur im WLAN“, sonst `CONNECTED`; `schedule()` beim Start des
+  `AppModel`, Koppeln, Entkoppeln und Umschalten; entfernt dabei auch `neue-matches` des früheren Zwischenstands
+  `UpdateWorker`). Gemeldet wird nur mit eingeschalteten Benachrichtigungen. Der Worker holt die
+  Zusammenfassung mit `If-None-Match` (ETag in `Store`), speichert sie und vergleicht sie mit dem alten Stand
+  (`changes()`: neue `file`, `coach` false → true, anderes `overview.created`, Ziel `läuft` → `erreicht`/`verfehlt`;
+  ohne alten Stand oder bei anderer `steamid` nichts), speichert und frischt das Widget auf
+  (`Background.summaryChanged()`). Die Texte kommen aus `noteTexts()` (testbar ohne Android): neues Match → „Neues
+  Match: Mirage · Sieg 13:9“, K/D/A, ADR, HS, Rating, aufgeklappt das beste Highlight (`bestHighlight()`, nur für
+  `summary.last`, die Zeilen in `matches` haben keine Highlights); ab 4 neuen Matches eine Sammelmeldung.
+  Da App und Worker dieselbe Datei schreiben (`Store.LOCK`), meldet der Worker nichts, was die App schon geladen hat;
+  bei 304 lädt die App die Datei neu, die der Worker inzwischen geschrieben haben kann. PC aus/nicht erreichbar →
+  still beenden. 401 → einmal „Neu koppeln“ (`Store.unpairNotified`, beim Koppeln zurückgesetzt). Kanäle `match`,
+  `coach`, `goal`, `pair`. Tippen öffnet das Match (`Notify.EXTRA_OPEN` = `match:<Datei>`), bei der Sammelmeldung die
+  Liste (`matches`), sonst die Übersicht (`home`); dasselbe Extra nutzt das Widget (`singleTop`, `onNewIntent`,
+  `AppModel.openFromIntent()`). „Test senden“ im Dialog prüft Berechtigung und Darstellung.
 - **Ingame (`ui/IngameScreen.kt`)** wie der Dashboard-Reiter: Kopf mit Stand, Rundenuhr (Kaufzeit grün, ab 10 s rot),
   Bombentimer mit Balken und Stufe (ohne Kit / nur mit Kit / zu spät), Rundenverlauf; in der Kaufzeit zuerst Kaufen
   und Gegner, sonst zuerst „Du“; „Dieses Match“ mit Zielen und Schaden pro Runde (Richtwert ADR aus `metrics.adr.ref`
@@ -120,6 +154,20 @@ Ingame-HUD `GET /api/gsi` (Stand beim Öffnen, dazu `stale_s` = `GSI_STALE_S`) u
   - Bildschirm bleibt an, solange der Reiter offen ist und frische Daten da sind (`View.keepScreenOn`).
   - Vibration pro gelegter Bombe (Match + Runde) je Stufe einmal: gelegt (2 kurz), nur mit Kit (lang), zu spät (3).
     Abschaltbar im Reiter („Vibrieren beim Bombentimer“, `Store.vibrate`).
+- **Widget „Letztes Match“ (`widget/TrackerWidget.kt`, Glance):** Map, Stand, Ergebnis, K/D/A, ADR, HS, Rating, Form
+  der letzten 10 als Kästchen. Drei Größen (`SizeMode.Responsive`: 2×1 nur Map und Stand). Liest nur die gespeicherte
+  Zusammenfassung, kein eigener Abruf (`updatePeriodMillis` 0); aufgefrischt von App und `SyncWorker`
+  (`Background.summaryChanged()`). Tippen öffnet das Match. Abweichend von den Entscheidungen oben fehlen noch
+  „Ø davor“ (klein) und das erste laufende Ziel (breit).
+- **Teilen als Bild (`ui/ShareImage.kt`):** 1080 × 1350 mit `android.graphics` gezeichnet (kein Bildschirmfoto): Kopf wie
+  in der App (`headStats()`, gemeinsam mit `MatchHead`), CS Rating, Runden-Zeitstrahl, beste 3 Highlights,
+  Spielername. Datei `cache/share/match.png`, freigegeben über `FileProvider` (`${applicationId}.share`, nur dieser
+  Ordner), dazu Text (`shareText()`) für Apps ohne Bilder. Knopf „Als Bild teilen“ unter dem Kopf des Matches.
+- **Clips (`ui/ClipScreen.kt`, Media3):** Karte „Clips“ im Match (`clipList()`: Zusammenschnitt, dann Highlights und
+  Runden nach Runde; Beschriftung wie `clip_label()`), Knopf „Clip“ bei Highlights mit Aufnahme. ExoPlayer mit
+  `Authorization: Bearer` auf `/clips/<Dateiname>` (Pfad im Match relativ oder `file://`, darum nur der Dateiname;
+  der Server spult per Range). Hintergrund hält an. `MainActivity` hat `configChanges` für Drehen: Clip, Replay in
+  der WebView und Bildschirme laufen beim Querhalten weiter statt neu zu laden.
 - Neu laden beim Öffnen und bei jeder Rückkehr in die App, dazu Wischen nach unten. Ohne Verbindung bleibt der letzte
   Stand sichtbar („Offline · Stand …“). 401 → Kopplung vergessen, zurück zur Kopplung.
 - **Direkt-Link ins Dashboard:** `/#m=<Datei>&r=<Runde>&t=<Tick>` (`openDeepLink()` im Dashboard, nach dem ersten
@@ -127,7 +175,8 @@ Ingame-HUD `GET /api/gsi` (Stand beim Öffnen, dazu `stale_s` = `GSI_STALE_S`) u
   Danach wird der Hash entfernt, damit Neuladen nicht erneut öffnet.
 - Bauen: Android-SDK (Plattform 37.2, Build-Tools), `local.properties` mit `sdk.dir=…` (nicht committen) oder
   `ANDROID_HOME`, dann `./gradlew assembleDebug` → `app/build/outputs/apk/debug/app-debug.apk`. Tests:
-  `./gradlew testDebugUnitTest` (Vertrag gegen echte Server-Antworten, HTTP gegen MockWebServer, Formatierung).
+  `./gradlew testDebugUnitTest` (Vertrag gegen echte Server-Antworten, HTTP gegen MockWebServer, Formatierung,
+  `ChangesTest` = Benachrichtigungen aus `summary.json` mit verändertem alten Stand, `UpdatesTest` = Clips und Kopfwerte).
 - In der Cloud-Sitzung (02.12.2026): Maven Central antwortet bei vielen parallelen Downloads mit 429 →
   `--max-workers=1` und wiederholen. Kein KVM → kein Emulator. Bildschirm-Tests mit Robolectric/Roborazzi
   (Screenshots auf der JVM) gingen dort nicht: `nativeruntime-dist-compat` (Robolectric, groß) liefert Maven Central
@@ -164,3 +213,6 @@ Demos erzeugen, Tracker darauf laufen lassen, `start_live()`, beide Endpunkte ab
     Logcat.
 - Ungeprüft: QR-Scan, Tailscale, Ingame mit echtem CS2, Vibration bei stummgeschaltetem Handy
   auf anderen Geräten (Samsung vibrierte trotz Stumm).
+- Phase 3 ungeprüft am Gerät: ob der Worker im Hintergrund ins LAN darf (Berechtigung „Geräte in der Nähe“ gilt laut
+  Doku für die App, nicht nur im Vordergrund) und wie pünktlich er im Energiesparmodus läuft (Doze verschiebt
+  WorkManager); Aussehen von Widget und Bild; Clip-Wiedergabe über WLAN.

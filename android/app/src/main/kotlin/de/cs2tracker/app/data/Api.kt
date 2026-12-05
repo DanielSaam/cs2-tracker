@@ -56,6 +56,9 @@ class SseParser {
     }
 }
 
+/** Neue Zusammenfassung mit Rohtext (zum Speichern) und ETag des Servers. */
+class SummaryFetch(val summary: Summary, val raw: String, val etag: String?)
+
 /** Adresse und PIN aus dem QR-Code des PCs (http://<IP>:<Port>/pair?pin=123456). */
 data class PairLink(val base: String, val pin: String?)
 
@@ -94,12 +97,20 @@ class Api(private val base: String, private val token: String?, client: OkHttpCl
         return b
     }
 
-    private suspend fun get(path: String): String = withContext(Dispatchers.IO) {
+    private suspend fun get(path: String): String = fetch(path).body!!
+
+    /** Antwort: [body] null = 304 (unverändert seit [etag]). */
+    private class Fetched(val body: String?, val etag: String?)
+
+    private suspend fun fetch(path: String, ifNoneMatch: String? = null): Fetched = withContext(Dispatchers.IO) {
         try {
-            http.newCall(request(path).get().build()).execute().use { r ->
+            val b = request(path)
+            if (ifNoneMatch != null) b.header("If-None-Match", ifNoneMatch)
+            http.newCall(b.get().build()).execute().use { r ->
                 val body = r.body.string()
                 when (r.code) {
-                    200 -> body
+                    200 -> Fetched(body, r.header("ETag"))
+                    304 -> Fetched(null, r.header("ETag") ?: ifNoneMatch)
                     401 -> throw ApiException("Dieses Handy ist nicht (mehr) gekoppelt. Bitte neu koppeln.", unpaired = true)
                     403 -> throw ApiException("Der PC lässt das Handy nicht zu. Ist „Handy-Zugriff im WLAN“ am PC eingeschaltet?")
                     404 -> throw ApiException("Nicht gefunden (PC-Programm zu alt? Bitte aktualisieren).")
@@ -118,6 +129,16 @@ class Api(private val base: String, private val token: String?, client: OkHttpCl
     suspend fun summary(): Pair<Summary, String> {
         val raw = get("/api/v1/summary")
         return ApiJson.decodeFromString<Summary>(raw) to raw
+    }
+
+    /**
+     * Zusammenfassung nur, wenn sie sich seit [etag] geändert hat (PC ab 1.3.0 antwortet sonst mit 304, ältere
+     * liefern immer alles). Null = unverändert.
+     */
+    suspend fun summaryIfChanged(etag: String?): SummaryFetch? {
+        val f = fetch("/api/v1/summary", etag)
+        val raw = f.body ?: return null
+        return SummaryFetch(ApiJson.decodeFromString<Summary>(raw), raw, f.etag)
     }
 
     suspend fun match(file: String): MatchDetail =

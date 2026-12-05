@@ -35,6 +35,22 @@ class ApiTest {
         .addHeader("Content-Type", "application/json").build()
 
     @Test
+    fun zusammenfassungMitEtag() = runBlocking {
+        val body = javaClass.classLoader!!.getResource("summary.json")!!.readText()
+        srv.enqueue(MockResponse.Builder().code(200).body(body).addHeader("ETag", "\"ab12cd34-7\"").build())
+        srv.enqueue(MockResponse.Builder().code(304).addHeader("ETag", "\"ab12cd34-7\"").build())
+        val api = Api(base(), "tok", client)
+        val f = api.summaryIfChanged(null)!!
+        assertEquals("\"ab12cd34-7\"", f.etag)
+        assertEquals(body, f.raw)
+        assertNull(srv.takeRequest().headers["If-None-Match"])
+        assertNull(api.summaryIfChanged(f.etag))                       // 304 = unverändert
+        val req = srv.takeRequest()
+        assertEquals("\"ab12cd34-7\"", req.headers["If-None-Match"])
+        assertEquals("Bearer tok", req.headers["Authorization"])
+    }
+
+    @Test
     fun koppelnSchicktPinUndKopfzeile() = runBlocking {
         srv.enqueue(json("""{"ok":true,"token":"abc","api":1}"""))
         val token = Api(base(), null, client).pair("123456", "Pixel 8")

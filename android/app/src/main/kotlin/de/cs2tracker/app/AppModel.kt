@@ -38,6 +38,8 @@ sealed interface Screen {
     data class Match(val file: String) : Screen
     /** Eingebettetes Dashboard; [hash] z. B. "m=<Datei>&r=3" (openDeepLink() im Dashboard). */
     data class Web(val hash: String = "") : Screen
+    /** Clip vom PC abspielen. */
+    data class Clip(val url: String, val label: String) : Screen
 }
 
 class AppModel(app: Application) : AndroidViewModel(app) {
@@ -87,6 +89,11 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     private var liveJob: Job? = null
     private var autoMatch = -1      // Match, für das schon einmal automatisch in den Reiter gewechselt wurde
 
+    init {
+        // Hintergrundabfrage (Widget, Benachrichtigungen) mit Kopplung und Einstellungen abgleichen
+        SyncWorker.schedule(app)
+    }
+
     fun api() = Api(store.base ?: "", store.token)
 
     /** Alter des Ingame-Stands in Sekunden. */
@@ -128,9 +135,16 @@ class AppModel(app: Application) : AndroidViewModel(app) {
                 }
                 hint = h?.takeIf { it != dismissedHint }
                 if (st.api != null && st.api <= API_VERSION) {
-                    val (s, raw) = api.summary()
-                    summary = s
-                    store.saveSummary(raw)
+                    // Mit ETag: unverändert (304) → gespeicherten Stand nehmen, den evtl. die Hintergrundabfrage
+                    // inzwischen aktualisiert hat. Was die App so lädt, meldet die Hintergrundabfrage nicht mehr.
+                    val f = api.summaryIfChanged(if (summary != null) store.etag else null)
+                    if (f == null) {
+                        summary = store.loadSummary() ?: summary
+                    } else {
+                        summary = f.summary
+                        store.saveSummary(f.raw, f.etag)
+                        Background.summaryChanged(getApplication())
+                    }
                 }
                 offline = false
                 error = null
@@ -169,7 +183,9 @@ class AppModel(app: Application) : AndroidViewModel(app) {
             val token = Api(link.base, null).pair(pin, name)
             store.base = link.base
             store.token = token
+            store.unpairNotified = false
             paired = true
+            SyncWorker.schedule(getApplication())
             error = null
             stack.clear()
             stack.add(Screen.Home)
@@ -209,7 +225,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** App im Hintergrund: Verbindung schließen (kein Akku im Hintergrund, Benachrichtigungen kommen in Phase 3). */
+    /** App im Hintergrund: Verbindung schließen (kein Akku; im Hintergrund fragt SyncWorker selten nach). */
     fun stopLive() {
         liveJob?.cancel()
         liveJob = null
@@ -247,9 +263,39 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         gsi = null
         store.unpair()
         paired = false
+        SyncWorker.schedule(getApplication())     // Hintergrundabfrage abstellen
+        viewModelScope.launch { Background.summaryChanged(getApplication()) }   // Widget leeren
         summary = null
         stack.clear()
         stack.add(Screen.Home)
+    }
+
+    /** Aus Benachrichtigung oder Widget (Notify.EXTRA_OPEN): „match:<Datei>“, „matches“ oder „home“. */
+    fun openFromIntent(target: String) {
+        if (!paired) return
+        open(Screen.Home)
+        when {
+            target.startsWith("match:") -> open(Screen.Match(target.removePrefix("match:")))
+            target == "matches" -> open(Screen.Matches)
+        }
+    }
+
+    // ---- Benachrichtigungen (Hintergrundabfrage, SyncWorker)
+    var notify by mutableStateOf(store.notify)
+        private set
+    var wlanOnly by mutableStateOf(store.wlanOnly)
+        private set
+
+    fun changeNotify(on: Boolean) {
+        store.notify = on
+        notify = on
+        SyncWorker.schedule(getApplication(), restart = on)
+    }
+
+    fun changeWlanOnly(on: Boolean) {
+        store.wlanOnly = on
+        wlanOnly = on
+        SyncWorker.schedule(getApplication())
     }
 
     fun dismissError() {

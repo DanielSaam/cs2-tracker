@@ -14,8 +14,8 @@ android {
         applicationId = "de.cs2tracker.app"
         minSdk = 26
         targetSdk = 37          // Handy des Nutzers: Android 17 (Berechtigung fürs lokale Netz, docs/android.md)
-        versionCode = 4
-        versionName = "0.2.1"   // eigene Version der App, unabhängig von APP_VERSION des PC-Programms
+        versionCode = 5
+        versionName = "0.3.0"   // eigene Version der App, unabhängig von APP_VERSION des PC-Programms
     }
 
     buildTypes {
@@ -47,6 +47,10 @@ dependencies {
     implementation(libs.okhttp)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.zxing.embedded)
+    implementation(libs.work.runtime)        // Benachrichtigung bei neuen Matches (UpdateWorker)
+    implementation(libs.glance.appwidget)    // Widget auf dem Startbildschirm
+    implementation(libs.media3.exoplayer)    // Clips abspielen
+    implementation(libs.media3.ui)
     debugImplementation(libs.compose.ui.tooling)
 
     testImplementation(libs.junit)

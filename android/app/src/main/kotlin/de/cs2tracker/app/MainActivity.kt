@@ -1,5 +1,6 @@
 package de.cs2tracker.app
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -29,16 +30,21 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.LifecycleStartEffect
+import de.cs2tracker.app.data.clipUrl
 import de.cs2tracker.app.ui.C
+import de.cs2tracker.app.ui.ClipScreen
+import de.cs2tracker.app.ui.ShareImage
 import de.cs2tracker.app.ui.HomeScreen
 import de.cs2tracker.app.ui.IngameScreen
 import de.cs2tracker.app.ui.MatchScreen
 import de.cs2tracker.app.ui.MatchesScreen
+import de.cs2tracker.app.ui.NotifyDialog
 import de.cs2tracker.app.ui.Muted
 import de.cs2tracker.app.ui.PairScreen
 import de.cs2tracker.app.ui.TrackerTheme
@@ -52,6 +58,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        Notify.channels(this)
+        if (savedInstanceState == null) openFrom(intent)
         setContent {
             TrackerTheme {
                 Box(Modifier.fillMaxSize()) {
@@ -59,6 +67,19 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    // Benachrichtigung oder Widget, während die App schon läuft (launchMode singleTop)
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        openFrom(intent)
+    }
+
+    /** Tippen auf Benachrichtigung oder Widget: Match, Liste oder Übersicht öffnen (Notify.EXTRA_OPEN). */
+    private fun openFrom(intent: Intent?) {
+        val open = intent?.getStringExtra(Notify.EXTRA_OPEN) ?: return
+        intent.removeExtra(Notify.EXTRA_OPEN)
+        model.openFromIntent(open)
     }
 }
 
@@ -79,8 +100,10 @@ fun App(model: AppModel) {
 
     val s = model.summary
     val screen = model.screen
+    val ctx = LocalContext.current
     var menu by remember { mutableStateOf(false) }
     var confirmUnpair by remember { mutableStateOf(false) }
+    var notifyDialog by remember { mutableStateOf(false) }
 
     Scaffold(
         containerColor = C.bg,
@@ -95,6 +118,7 @@ fun App(model: AppModel) {
                         val title = when (screen) {
                             is Screen.Match -> model.match?.map?.let { mapName(it) } ?: "Match"
                             is Screen.Web -> "Dashboard"
+                            is Screen.Clip -> screen.label
                             is Screen.Matches -> "Matches"
                             is Screen.Ingame -> "Ingame"
                             else -> "CS2 Tracker" + (s?.player?.takeIf { it.isNotEmpty() }?.let { " · $it" } ?: "")
@@ -116,13 +140,14 @@ fun App(model: AppModel) {
                     IconButton(onClick = { menu = true }) { Text("⋮", fontSize = 22.sp) }
                     DropdownMenu(menu, { menu = false }) {
                         DropdownMenuItem(text = { Text("Verbunden mit ${model.store.base?.removePrefix("http://")}") }, onClick = {}, enabled = false)
+                        DropdownMenuItem(text = { Text("Benachrichtigungen …") }, onClick = { menu = false; notifyDialog = true })
                         DropdownMenuItem(text = { Text("Entkoppeln") }, onClick = { menu = false; confirmUnpair = true })
                     }
                 },
             )
         },
         bottomBar = {
-            if (screen !is Screen.Match) NavigationBar(containerColor = C.panel) {
+            if (screen !is Screen.Match && screen !is Screen.Clip) NavigationBar(containerColor = C.panel) {
                 listOf(Triple(Screen.Home, "◉", "Übersicht"), Triple(Screen.Ingame, "⌖", "Ingame"),
                     Triple(Screen.Matches, "☰", "Matches"), Triple(Screen.Web(), "▦", "Dashboard"))
                     .forEach { (target, icon, label) ->
@@ -140,8 +165,11 @@ fun App(model: AppModel) {
         when (screen) {
             is Screen.Ingame -> IngameScreen(model, s?.metrics?.get("adr")?.ref, padding)
             is Screen.Web -> WebScreen(model.store.base ?: "", model.store.token ?: "", screen.hash, padding) { model.back() }
+            is Screen.Clip -> ClipScreen(screen.url, model.store.token ?: "", padding)
             is Screen.Match -> MatchScreen(model.match, model.matchError, s?.steamid, padding,
-                onRetry = { model.loadMatch(screen.file) }, onWeb = { model.open(Screen.Web(it)) })
+                onRetry = { model.loadMatch(screen.file) }, onWeb = { model.open(Screen.Web(it)) },
+                onShare = { m -> ShareImage.share(ctx, m, s?.player) },
+                onClip = { c -> model.open(Screen.Clip(clipUrl(model.store.base ?: "", c), c.label)) })
             else -> PullToRefreshBox(isRefreshing = model.loading, onRefresh = { model.refresh() }, modifier = Modifier.fillMaxSize()) {
                 when {
                     s == null && model.error != null -> Box(Modifier.padding(padding).padding(20.dp)) { Muted(model.error ?: "") }
@@ -168,6 +196,7 @@ fun App(model: AppModel) {
             text = { Text(model.error ?: "") },
         )
     }
+    if (notifyDialog) NotifyDialog(model) { notifyDialog = false }
     if (confirmUnpair) {
         AlertDialog(
             onDismissRequest = { confirmUnpair = false },
