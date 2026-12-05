@@ -1,6 +1,8 @@
 # Clips: echte Spielszenen (CS2 spielt die Demo ab, OBS nimmt auf)
 
-Code: `clip_*`, `Obs`, `Netcon`, `ClipSession`, Ordner `clips/` (nicht committen). Ungeprüft: Linux.
+Code: `clip_*`, `Obs`, `Netcon`, `ClipSession`, `csdm_*`, Ordner `clips/` (nicht committen). Ungeprüft: Linux (siehe unten).
+
+Zwei Wege (`clip_backend()`, steht beim Öffnen der `ClipSession` fest): **`vconsole`** = CS2 im Tools-Modus + OBS (Windows, alles unten bis „Linux“), **`csdm`** = CS Demo Manager (Linux, dort gibt es die Workshop Tools nicht).
 
 ## CS2-Steuerung über die VConsole
 
@@ -59,3 +61,79 @@ Code: `clip_*`, `Obs`, `Netcon`, `ClipSession`, Ordner `clips/` (nicht committen
   `CLIP_TODO_N` Highlights ohne Clip.
 - Geprüft 01.12.2026 mit OBS 33.0.3 und CS2: Highlights aus eigener Sicht, Längen = t1 − t0, CS2/OBS danach zu,
   Runden-Clips über die Live-Ansicht ohne ausgelösten Abruf. Attrappen in `run_tests.py` bilden die Eigenheiten nach.
+
+## Linux (Issue #6)
+
+Befund eines Nutzers (CachyOS, KDE Wayland, CS2 1.42.0.1, OBS 33.0.3, 03.12.2026):
+- Die „Counter-Strike 2 Workshop Tools“ (Steam-App 2279721) haben **kein Linux-Depot** → kein `libhammer.so`, kein
+  `-tools`, keine VConsole auf Port 29000 → der `vconsole`-Weg ist unter Linux tot (außer evtl. CS2 über Proton).
+- OBS unter Wayland bringt kein `xcomposite_input` mit, nur `pipewire-screen-capture-source` und
+  `pipewire-window-capture-source`. `cs2_window()` liefert außerhalb von Windows `None` (Fokus, Fenstergröße fehlen).
+- CS2 kennt `playdemo`, `demo_gototick`, `demo_timescale` auch ohne `-tools`: von Hand abspielen und mit OBS
+  (PipeWire-Quelle) aufnehmen geht, nur steuern kann der Tracker es nicht.
+
+Umsetzung:
+- **`clip_backend()`**: `"vconsole"` unter Windows oder wenn die Tools doch da sind, sonst `"csdm"`.
+- **CS Demo Manager** (https://cs-demo-manager.com, getestet vom Nutzer: 3.21.1 AppImage, `csdm --version`,
+  `video list`, `analyze` ok; die AppImage ist zugleich die CLI). `csdm_cmd()`: Umgebungsvariable `CS2_CSDM`, sonst
+  `csdm`/`cs-demo-manager` im PATH, sonst neueste ausführbare `*.AppImage` mit „cs…demo…manager“/„csdm“ im Namen in
+  `~/Applications`, `~/.local/bin`, `~/Downloads`, `~/AppImages`, `~`.
+- `clip_record_csdm()`: Auftrag als JSON (`csdm_config()`, Format `VideoCommandConfig` aus
+  `src/cli/commands/video-command.ts`), Aufruf `csdm video --config-file <auftrag.json>`. Mit Config-Datei ignoriert
+  die CLI alle anderen Optionen, `ffmpegSettings` ersetzt die App-Einstellungen komplett → alle Felder angeben.
+  Abschnitte = `clip_segments()`, Kamera je Abschnitt `playerCameras: [{tick: Start, playerSteamId, playerName}]`,
+  `recordingSystem "CS"` (startmovie), `encoderSoftware "FFmpeg"`, MP4, 1080p60, `trueView`, nur Killfeed, Spielton,
+  `concatenateSequences`, `closeGameAfterRecording`. Tick-Bereich braucht kein `csdm analyze` (nur `--mode player`).
+- Ausgabe: CS Demo Manager legt einen Unterordner mit der Video-ID an; Einzelteile `sequence-N-tick-A-to-B.mp4`,
+  zusammengefügt `<outputFileName>.mp4` (nur bei mehr als einem Abschnitt). Der Tracker arbeitet in
+  `clips/.csdm-*` (Temp), nimmt das richtige MP4 und löscht den Rest. Fortschritt (`Recording …`, `Converting …`) geht
+  in den Status, Fehler (letzte Zeilen, ANSI entfernt) zum Nutzer. Abbruch nach `CSDM_TIMEOUT_S` + 3 × Cliplänge.
+- Vorabprüfung `csdm_requirements()`: CS Demo Manager, CS2, Steam (OBS und Tools nicht). `/api/clip-check` und
+  `/api/clip` melden `backend`; das Dashboard passt Texte an (`clipBackend`, `clipRecorder()`, fehlende Namen in
+  `.clipwarn`).
+- Nebenwirkungen von CS Demo Manager (nicht vom Tracker): startet CS2 mit `-insecure -novid -allow_third_party_software`,
+  legt `game/csgo/csdm/libserver.so` an und ändert `gameinfo.gi` vorübergehend. Das Plugin ist an CS2-Versionen
+  gebunden (`CS2PluginVersion`, 3.21.1 bis 1.41.9.6) → nach einem CS2-Update evtl. erst ein CS-Demo-Manager-Update.
+  Steam muss laufen (prüft CS Demo Manager selbst).
+- OBS unter Linux (für den `vconsole`-Weg, falls er dort je geht): `obs_capture_input()` fragt `GetInputKindList`;
+  X11 → `xcomposite_input`, Wayland oder ohne X11-Modul → PipeWire-**Bildschirm** (das Fenster ist bei jeder Aufnahme
+  neu; die Auswahl im Desktop-Dialog merkt sich OBS als `RestoreToken` in der Szenensammlung, `SetInputSettings` mit
+  `overlay` lässt es stehen). Desktop-Audio bleibt unter Linux an (keine Quelle nur für den Ton eines Programms).
+
+### Erster echter Lauf (Nutzer, 03.12.2026: CS2 1.42.0.1, CS Demo Manager 3.21.1, KDE Wayland, dieser Weg)
+
+- CS Demo Manager startet CS2 unter Linux direkt: `SteamLinuxRuntime_sniper/_v2-entry-point --verb=waitforexitandrun
+  -- <Spiel>/game/cs2.sh <Startoptionen>`. So stürzte CS2 3/3 nach ~1 s ab (`Segmentation fault`,
+  `Game process exited with code 139` in `~/.config/csdm/logs/csdm.log`), ohne Video.
+- Über den Steam-Client lief es stabil (`steam -applaunch 730 -insecure -novid +playdemo … -width 1920 -height 1080
+  -sw`): Clip 1920x1080, 60 fps, H.264 + AAC, 17,5 s, 33,6 MB, ~39 s insgesamt. Plugin danach wieder entfernt,
+  `gameinfo.gi` unverändert (sha256). Das Plugin von 3.21.1 lädt also auch mit CS2 1.42.0.1.
+- Der Nutzer hat dafür von Hand ein eigenes „CS2-Programm“ eingetragen (Wrapper in einem Schattenordner mit Symlinks,
+  weil CS Demo Manager den Spielordner aus dessen Pfad ableitet). Ursache des Absturzes (CS2, Runtime, Startweg) ist
+  nicht geklärt.
+
+### Start über den Steam-Client (`csdm_steam_start`, Standard an)
+
+- CS Demo Manager hat dafür eine eigene Einstellung (Quelle `src/node/counter-strike/launcher/start-counter-strike.ts`):
+  `playback.customCs2SteamRuntimeScriptLocationEnabled` + `playback.cs2SteamRuntimeScriptPath` ersetzen die Steam
+  Linux Runtime; der CS2-Pfad bleibt der echte (Plugin landet im echten Spielordner, kein Schattenordner nötig).
+- `csdm_steam_start()` trägt für die Dauer der Aufnahme `DATA_DIR/csdm/cs2-ueber-steam.sh` (`CSDM_STEAM_SCRIPT`,
+  bei jeder Aufnahme neu geschrieben) in `~/.config/csdm/settings.json` ein (`$XDG_CONFIG_HOME/csdm`, Windows/macOS
+  `~/.csdm`) und setzt danach beide Werte zurück (fehlten sie, wieder entfernt; nur wenn noch unser Skript drinsteht).
+  Ein eigenes Runtime-Skript des Nutzers bleibt unangetastet; ohne `settings.json` (nie geöffnet) passiert nichts.
+  CS Demo Manager liest `settings.json` bei jedem Start von CS2 neu (`getSettings()`), auch der laufende Dienst.
+- Das Skript überspringt alles bis `--` und den Pfad von `cs2.sh`, ruft `steam -applaunch 730 <Startoptionen>` auf,
+  wartet bis `CSDM_STEAM_WAIT_S` auf einen Prozess `cs2` (über `/proc/*/comm`, `pgrep` fehlt in der Steam Runtime)
+  und dann, bis er weg ist (CS Demo Manager räumt erst nach dem Ende des Startprozesses auf). Startet CS2 nicht:
+  Code 1.
+- Nebenwirkungen des Umwegs: Steam hängt die eigenen Startoptionen des Nutzers für CS2 an. Die Umgebungsvariablen
+  von CS Demo Manager kommen nicht bei CS2 an: `CSDM_WS_PORT` (Plugin nimmt dann den Standard 4574, geht nur schief,
+  wenn CS Demo Manager wegen belegtem Port ausgewichen ist) und die Vulkan-Ebene für die Ingame-Panels von CS Demo
+  Manager (für die Aufnahme egal).
+- `csdm_crash_hint()`: Bei Fehlern sucht der Tracker in den neuen Zeilen von `csdm.log` (ab Größe vor der Aufnahme)
+  nach Code 139 / Segmentation fault und hängt einen Hinweis an (ohne Steam-Start: „csdm_steam_start einschalten“).
+- Vorabprüfung: Steam muss laufen (`process_running("steam.exe", "steam")`), sonst bricht CS Demo Manager ab.
+
+Offen: Lauf des Trackers mit `cs2-ueber-steam.sh` (der Nutzer hat den Umweg von Hand getestet, nicht dieses
+Skript), mehrere Abschnitte (Alle Highlights) und weitere Demos, PipeWire-Dialog beim ersten Mal über die
+Fernsteuerung.

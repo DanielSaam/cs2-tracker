@@ -2316,6 +2316,182 @@ class FakeVConsole:
         self.srv.close()
 
 
+CSDM_FAKE = r"""# Attrappe von „csdm video --config-file“ (CS Demo Manager 3.21.1): schreibt je Abschnitt eine Datei in einen
+# Unterordner mit der Video-ID, bei mehreren Abschnitten zusätzlich das zusammengefügte Video; Fortschritt mit ANSI/\r.
+import json, os, sys, uuid
+from pathlib import Path
+assert sys.argv[1:3] == ["video", "--config-file"], sys.argv
+cfg = json.loads(Path(sys.argv[3]).read_text(encoding="utf-8"))
+st = Path(os.environ.get("XDG_CONFIG_HOME") or "-") / "csdm" / "settings.json"
+cfg["_playback"] = json.loads(st.read_text(encoding="utf-8")).get("playback") if st.is_file() else None
+with open(os.environ["CSDM_FAKE_LOG"], "a", encoding="utf-8") as f:
+    f.write(json.dumps(cfg) + "\n")
+if os.environ.get("CSDM_FAKE_FAIL"):
+    log = st.parent / "logs" / "csdm.log"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with log.open("a", encoding="utf-8") as f:
+        f.write("Game output: Segmentation fault\nGame process exited with code 139\n")
+    print("\x1b[31mError while generating the video\nThe game crashed (CS2PluginVersion 14196)\x1b[0m")
+    sys.exit(1)
+out = Path(cfg["outputFolderPath"]) / str(uuid.uuid4())
+out.mkdir()
+seqs = cfg["sequences"]
+sys.stdout.write("\x1b[36mRecording %d sequences... 00:01\r" % len(seqs))
+for s in seqs:
+    (out / f"sequence-{s['number']}-tick-{s['startTick']}-to-{s['endTick']}.mp4").write_bytes(b"fake-csdm seq")
+if cfg["concatenateSequences"] and len(seqs) > 1:
+    print("Concatenating sequences...")
+    (out / (cfg["outputFileName"] + ".mp4")).write_bytes(b"fake-csdm clip")
+print("\x1b[32mVideo generated in " + str(out) + "\x1b[0m")
+"""
+
+
+def clip_linux_tests(work: Path) -> None:
+    """Linux: OBS-Quelle je nach Sitzung (X11/Wayland), Suche nach CS Demo Manager, Demo-Pfad aus playdemo."""
+    class O:
+        def __init__(self, kinds):
+            self.kinds = kinds
+
+        def call(self, typ, **kw):
+            if self.kinds is None:
+                raise t.ClipError("unbekannt")
+            assert typ == "GetInputKindList" and kw == {"unversioned": True}
+            return {"inputKinds": self.kinds}
+
+    old_env = {k: os.environ.get(k) for k in ("WAYLAND_DISPLAY", "XDG_SESSION_TYPE", t.CSDM_ENV)}
+    old_plat = sys.platform
+    try:
+        sys.platform = "linux"
+        pw = ["pipewire-screen-capture-source", "pipewire-window-capture-source"]
+        for env, kinds, want in (({}, ["xcomposite_input"] + pw, "xcomposite_input"),
+                                 ({"WAYLAND_DISPLAY": "wayland-0"}, ["xcomposite_input"] + pw, pw[0]),
+                                 ({"XDG_SESSION_TYPE": "wayland"}, pw, pw[0]),
+                                 ({}, pw, pw[0]),          # OBS ohne X11-Modul (wie im Issue) auch unter X11
+                                 ({}, None, "xcomposite_input"),
+                                 ({"WAYLAND_DISPLAY": "w"}, None, pw[0])):
+            for k in ("WAYLAND_DISPLAY", "XDG_SESSION_TYPE"):
+                os.environ.pop(k, None)
+            os.environ.update(env)
+            kind, st = t.obs_capture_input(O(kinds))
+            check(kind == want and (st.get("ShowCursor") is False or st.get("show_cursor") is False),
+                  f"OBS-Quelle unter Linux {env} {kinds}: {kind} {st}")
+        try:
+            t.obs_capture_input(O(["v4l2_input"]))
+            check(False, "OBS ohne Bildschirmquelle nicht gemeldet")
+        except t.ClipError:
+            pass
+        os.environ.pop("WAYLAND_DISPLAY", None)
+        os.environ.pop("XDG_SESSION_TYPE", None)
+        sys.platform = "win32"
+        check(t.obs_capture_input(O(None))[0] == "game_capture", "OBS-Quelle unter Windows")
+        sys.platform = old_plat
+        # CS Demo Manager: Pfad aus der Umgebungsvariable (nur wenn die Datei existiert)
+        app = work / "CS-Demo-Manager-3.21.1.AppImage"
+        app.write_bytes(b"")
+        os.environ[t.CSDM_ENV] = str(app)
+        check(t.csdm_cmd() == [str(app)], f"CS Demo Manager aus {t.CSDM_ENV}: {t.csdm_cmd()}")
+        os.environ[t.CSDM_ENV] = str(work / "fehlt.AppImage")
+        check(t.csdm_cmd() is None, "CS Demo Manager: fehlende Datei angenommen")
+        csdm_steam_tests(work)
+        # Demo-Pfad: replays/<Name> aus dem CS2-Ordner, absoluter Pfad, gepackt/fehlend
+        rep = work / "cs2" / "game" / "csgo" / "replays"
+        rep.mkdir(parents=True)
+        (rep / "match730_1.dem").write_bytes(b"x")
+        old_find = t.find_cs2_replay_folders
+        t.find_cs2_replay_folders = lambda: [rep]
+        try:
+            check(t.clip_demo_path({"playdemo": t.playdemo_cmd(rep / "match730_1.dem")}) == rep / "match730_1.dem"
+                  and t.clip_demo_path({"playdemo": f'playdemo "{app}"'}) == app
+                  and t.clip_demo_path({"playdemo": "playdemo replays/fehlt"}) is None
+                  and t.clip_demo_path({}) is None, "Clips: Demo-Pfad aus playdemo")
+        finally:
+            t.find_cs2_replay_folders = old_find
+    finally:
+        sys.platform = old_plat
+        for k, v in old_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
+def csdm_steam_tests(work: Path) -> None:
+    """CS Demo Manager startet CS2 über den Steam-Client (Issue #6): Einstellungen umschalten und zurücksetzen,
+    Startskript (nur unter Linux ausführbar), Absturz-Hinweis nur für neue Log-Zeilen."""
+    old = (os.environ.get("XDG_CONFIG_HOME"), t.steam_exe, t.CSDM_STEAM_WAIT_S, sys.platform)
+    xdg = work / "xdg-steam"
+    st = xdg / "csdm" / "settings.json"
+    st.parent.mkdir(parents=True)
+    os.environ["XDG_CONFIG_HOME"] = str(xdg)
+    try:
+        sys.platform = "linux"
+        t.steam_exe = lambda: "/usr/bin/steam"
+        check(t.csdm_settings_path() == st, f"CS Demo Manager: Einstellungen unter {t.csdm_settings_path()}")
+        with t.csdm_steam_start() as sc:              # CS Demo Manager nie geöffnet: nichts tun
+            check(sc is None and not st.exists(), "CS Demo Manager: Einstellungen ohne settings.json angelegt")
+        for pb in ({"x": 1}, {"customCs2SteamRuntimeScriptLocationEnabled": False, "cs2SteamRuntimeScriptPath": "/a/b"}):
+            st.write_text(json.dumps({"playback": pb, "y": [1]}), encoding="utf-8")
+            with t.csdm_steam_start() as sc:
+                cur = json.loads(st.read_text(encoding="utf-8"))
+                check(sc and cur["playback"]["cs2SteamRuntimeScriptPath"] == str(sc)
+                      and cur["playback"]["customCs2SteamRuntimeScriptLocationEnabled"] is True and cur["y"] == [1],
+                      f"CS Demo Manager: Startskript nicht eingetragen {cur}")
+                txt = Path(sc).read_text(encoding="utf-8")
+                check("'/usr/bin/steam' -applaunch 730" in txt or "/usr/bin/steam -applaunch 730" in txt,
+                      "CS Demo Manager: Steam-Aufruf im Startskript")
+            check(json.loads(st.read_text(encoding="utf-8")) == {"playback": pb, "y": [1]},
+                  f"CS Demo Manager: Einstellungen nicht wie vorher {pb}")
+        own = {"playback": {"customCs2SteamRuntimeScriptLocationEnabled": True, "cs2SteamRuntimeScriptPath": "/mein.sh"}}
+        st.write_text(json.dumps(own), encoding="utf-8")
+        with t.csdm_steam_start() as sc:
+            check(sc is None and json.loads(st.read_text(encoding="utf-8")) == own,
+                  "CS Demo Manager: eigenes Runtime-Skript des Nutzers überschrieben")
+        st.write_text(json.dumps({"playback": {}}), encoding="utf-8")
+        with t.csdm_steam_start(False) as sc:
+            check(sc is None and json.loads(st.read_text(encoding="utf-8")) == {"playback": {}},
+                  "CS Demo Manager: csdm_steam_start=false nicht beachtet")
+        # Absturz-Hinweis: nur was nach dem Start der Aufnahme ins Log kam
+        log = st.parent / "logs" / "csdm.log"
+        log.parent.mkdir()
+        log.write_text("Game process exited with code 139\n", encoding="utf-8")
+        mark = t.csdm_log_size()
+        check(t.csdm_crash_hint(mark, False) == "", "CS Demo Manager: alter Absturz im Log gemeldet")
+        with log.open("a", encoding="utf-8") as f:
+            f.write("Game output: Segmentation fault\n")
+        check("csdm_steam_start" in t.csdm_crash_hint(mark, False) and "csdm_steam_start" not in t.csdm_crash_hint(mark, True)
+              and "139" in t.csdm_crash_hint(mark, True), "CS Demo Manager: Absturz-Hinweis")
+        sys.platform = old[3]
+        # Startskript wirklich ausführen (nur Linux mit bash): Steam-Attrappe startet einen Prozess „cs2“
+        if old[3].startswith("linux") and shutil.which("bash") and Path("/bin/sleep").exists():
+            bin_ = work / "steam-fake"
+            bin_.mkdir()
+            shutil.copy("/bin/sleep", bin_ / "cs2")
+            args = bin_ / "args.txt"
+            fake = bin_ / "steam"
+            fake.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > "{args}"\n'
+                            f'[ -n "$NO_CS2" ] || "{bin_ / "cs2"}" 1.5 &\n', encoding="utf-8")
+            fake.chmod(0o755)
+            t.steam_exe = lambda: str(fake)
+            t.CSDM_STEAM_WAIT_S = 3
+            sc = t.csdm_steam_script()
+            cmd = f'"{sc}" --verb=waitforexitandrun -- "/spiel/game/cs2.sh" +playdemo "/a b/c.dem" -width 1920'
+            t0 = time.time()
+            r = subprocess.run(cmd, shell=True, timeout=30)
+            dt = time.time() - t0
+            got = args.read_text(encoding="utf-8").splitlines() if args.exists() else []
+            check(r.returncode == 0 and got == ["-applaunch", "730", "+playdemo", "/a b/c.dem", "-width", "1920"]
+                  and dt >= 1.2, f"Startskript: Aufruf von Steam {got}, Code {r.returncode}, {dt:.1f} s")
+            r = subprocess.run(cmd, shell=True, timeout=30, env=dict(os.environ, NO_CS2="1"))
+            check(r.returncode == 1, f"Startskript: CS2 startet nicht, Code {r.returncode}")
+    finally:
+        sys.platform = old[3]
+        t.steam_exe, t.CSDM_STEAM_WAIT_S = old[1], old[2]
+        if old[0] is None:
+            os.environ.pop("XDG_CONFIG_HOME", None)
+        else:
+            os.environ["XDG_CONFIG_HOME"] = old[0]
+
+
 def clip_tests(work: Path) -> None:
     """Clips: OBS- und CS2-Attrappe, Live-Auftrag über /api/clip, Runde und alle Highlights, Video mit Range."""
     import http.client
@@ -2336,8 +2512,10 @@ def clip_tests(work: Path) -> None:
     cfg_file.write_text(json.dumps({"server_port": obs.port}), encoding="utf-8")
     waits: list[float] = []
     old = (t.CLIP_DIR, t.obs_config_dir, t.process_running, t.NETCON_PORT, t.clip_wait, t.clip_window, t.foreground_get)
-    old_req = (t.obs_exe, t.cs2_tools_installed, t.find_cs2_replay_folders, t.steam_exe)
+    old_req = (t.obs_exe, t.cs2_tools_installed, t.find_cs2_replay_folders, t.steam_exe, t.clip_backend, t.csdm_cmd,
+               t.cs2_running)
     have = {"obs": True, "tools": True, "steam": True}    # Vorabprüfung: was ist „installiert“?
+    t.clip_backend = lambda: "vconsole"   # Windows-Weg (Tools-Modus + OBS), auf jedem System gleich geprüft
     t.obs_exe = lambda: Path("obs64.exe") if have["obs"] else None
     t.cs2_tools_installed = lambda: have["tools"]
     t.find_cs2_replay_folders = lambda: [work / "replays"]
@@ -2446,7 +2624,8 @@ def clip_tests(work: Path) -> None:
                   and s["params"].get(("CS2-Tracker", "RecEncoder")) == t.OBS_ENCODER
                   and s.get("reloads", 0) >= 1, f"Clips: Ausgabemodus {s['params']} (Profil neu geladen: {s.get('reloads')})")
             check(s["params"].get(("CS2-Tracker", "RecFormat2")) == "mp4" and s["dir"] == str(t.CLIP_DIR)
-                  and s["inputs"] == ["CS2"] and s["muted"] == {"Desktop-Audio", "Mikrofon"},
+                  and s["inputs"] == ["CS2"]
+                  and s["muted"] == ({"Desktop-Audio", "Mikrofon"} if sys.platform == "win32" else {"Mikrofon"}),
                   f"Clips: OBS nicht vorbereitet ({s['params']}, {s['dir']}, {s['inputs']}, {s['muted']})")
             check(any(c[0] == "pong" and c[1] == b"hallo?" for c in obs.calls), "Clips: Ping von OBS nicht beantwortet")
             end = time.time() + 5    # Zurückschalten nach dem Auftrag (verzögert wie in OBS)
@@ -2560,6 +2739,94 @@ def clip_tests(work: Path) -> None:
                 req("POST", "/api/clip", H, json.dumps({"file": gz, "kind": 0}).encode())
                 d = until("error", 0)
                 check(d and d["state"] == "error" and "gepackt" in d["msg"], f"Clips: gepackte Demo {d}")
+
+            # Linux ohne Workshop Tools: CS Demo Manager (Attrappe der CLI) spielt ab und nimmt auf, ohne OBS/VConsole
+            fake = work / "csdm_fake.py"
+            fake.write_text(CSDM_FAKE, encoding="utf-8")
+            jobs_log = work / "csdm_auftraege.jsonl"
+            os.environ["CSDM_FAKE_LOG"] = str(jobs_log)
+            xdg = work / "xdg"
+            (xdg / "csdm").mkdir(parents=True)
+            csdm_set = xdg / "csdm" / "settings.json"
+            csdm_orig = {"playback": {"launchParameters": "-x", "followSymbolicLinks": False}, "video": {"width": 1}}
+            csdm_set.write_text(json.dumps(csdm_orig), encoding="utf-8")
+            (xdg / "csdm" / "logs").mkdir()
+            (xdg / "csdm" / "logs" / "csdm.log").write_text("alt: Game process exited with code 139\n", encoding="utf-8")
+            old_xdg = os.environ.get("XDG_CONFIG_HOME")
+            os.environ["XDG_CONFIG_HOME"] = str(xdg)
+            t.process_running = lambda *a: True     # Steam läuft
+            end = time.time() + 10      # vorige Sitzung (Weg steht beim Öffnen fest) erst schließen lassen
+            while live.clip_active and time.time() < end:
+                time.sleep(0.1)
+            t.clip_backend = lambda: "csdm"
+            t.csdm_cmd = lambda: None
+            t.cs2_running = lambda: False
+            st, body, _ = req("GET", "/api/clip-check")
+            d = json.loads(body)
+            check(d.get("backend") == "csdm" and not d["ok"] and [i["id"] for i in d["items"]] == ["csdm"]
+                  and "Workshop Tools" in d["items"][0]["hint"] and d["items"][0]["links"],
+                  f"Clips (Linux): Vorabprüfung ohne CS Demo Manager {d}")
+            st, body, _ = req("POST", "/api/clip", H, json.dumps({"file": m["file"], "kind": 0}).encode())
+            check(st == 409 and json.loads(body).get("backend") == "csdm", f"Clips (Linux): Auftrag ohne CS Demo Manager ({st})")
+            t.csdm_cmd = lambda: [sys.executable, str(fake)]
+            check(json.loads(req("GET", "/api/clip-check")[1])["ok"], "Clips (Linux): Vorabprüfung mit CS Demo Manager")
+            n_obs, n_vcon = len(obs.calls), len(vcon.cmds)
+            req("POST", "/api/clip", H, json.dumps({"file": m["file"], "kind": 0}).encode())
+            d = until("done", 0)
+            check(d and d["state"] == "done", f"Clips (Linux): Runde 1 nicht aufgenommen ({d})")
+            f0 = t.CLIP_DIR / f"{rid}_r01.mp4"
+            jobs = [json.loads(x) for x in jobs_log.read_text(encoding="utf-8").splitlines()]
+            R0 = t.load_replay(m["replay"])["rounds"][0]
+            j = jobs[-1] if jobs else {}
+            seq = (j.get("sequences") or [{}])[0]
+            linux = sys.platform.startswith("linux")
+            pb = j.get("_playback") or {}
+            script = t.DATA_DIR / "csdm" / "cs2-ueber-steam.sh"
+            check((pb.get("customCs2SteamRuntimeScriptLocationEnabled") is True
+                   and pb.get("cs2SteamRuntimeScriptPath") == str(script) and script.is_file()
+                   and os.access(script, os.X_OK) and pb.get("launchParameters") == "-x") if linux
+                  else pb == csdm_orig["playback"], f"Clips (Linux): Start über Steam nicht eingestellt {pb}")
+            check(json.loads(csdm_set.read_text(encoding="utf-8")) == csdm_orig,
+                  "Clips (Linux): Einstellungen von CS Demo Manager nicht zurückgesetzt")
+            check(f0.is_file() and f0.read_bytes().startswith(b"fake-csdm")
+                  and not [x for x in t.CLIP_DIR.iterdir() if x.name.startswith(".csdm-")],
+                  "Clips (Linux): Datei fehlt oder Arbeitsordner bleibt liegen")
+            check(Path(j.get("demoPath", "")).name == m["file"].split("|")[0] and j.get("recordingSystem") == "CS"
+                  and j.get("concatenateSequences") is True and j["ffmpegSettings"]["videoContainer"] == "mp4"
+                  and (seq.get("startTick"), seq.get("endTick")) == (R0["s"], R0["e"] + t.CLIP_TAIL_S * t.TICKRATE)
+                  and seq["playerCameras"] == [{"tick": R0["s"], "playerSteamId": ME, "playerName": m["player_name"]}]
+                  and seq["showOnlyDeathNotices"] and seq["recordAudio"],
+                  f"Clips (Linux): Auftrag an CS Demo Manager {j}")
+            check(len(obs.calls) == n_obs and len(vcon.cmds) == n_vcon, "Clips (Linux): OBS oder VConsole benutzt")
+            # Alle Highlights: mehrere Abschnitte, zusammengefügtes Video (nicht die Einzelteile)
+            t.CLIP_DIR.joinpath(f"{rid}_reel.mp4").unlink(missing_ok=True)
+            req("POST", "/api/clip", H, json.dumps({"file": m["file"], "kind": "reel"}).encode())
+            d = until("done", "reel")
+            jr = json.loads(jobs_log.read_text(encoding="utf-8").splitlines()[-1])
+            fr = t.CLIP_DIR / f"{rid}_reel.mp4"
+            check(d and d["state"] == "done" and fr.is_file() and fr.read_bytes() == b"fake-csdm clip"
+                  and len(jr["sequences"]) == len([h for h in m["highlights"] if h.get("t0") and h.get("t1")]) >= 2,
+                  f"Clips (Linux): alle Highlights ({d}, {len(jr.get('sequences', []))} Abschnitte)")
+            # Fehler von CS Demo Manager kommt beim Nutzer an, keine Datei
+            os.environ["CSDM_FAKE_FAIL"] = "1"
+            req("POST", "/api/clip", H, json.dumps({"file": m["file"], "kind": 3}).encode())
+            d = until("error", 3)
+            check(d and d["state"] == "error" and "CS2PluginVersion" in d["msg"]
+                  and "Code 139" in d["msg"] and ("csdm_steam_start" not in d["msg"]) == sys.platform.startswith("linux")
+                  and not (t.CLIP_DIR / f"{rid}_r04.mp4").exists(), f"Clips (Linux): Fehler von CS Demo Manager {d}")
+            os.environ.pop("CSDM_FAKE_FAIL")
+            t.cs2_running = lambda: True
+            req("POST", "/api/clip", H, json.dumps({"file": m["file"], "kind": 3}).encode())
+            d = until("error", 3)
+            check(d and "CS2 läuft" in d["msg"], f"Clips (Linux): laufendes CS2 nicht gemeldet {d}")
+            t.cs2_running = old_req[6]
+            t.clip_backend = lambda: "vconsole"
+            t.process_running = lambda *a: False
+            if old_xdg is None:
+                os.environ.pop("XDG_CONFIG_HOME", None)
+            else:
+                os.environ["XDG_CONFIG_HOME"] = old_xdg
+            f0.unlink()
         # Live-Server holt Matches beim Start nur im Unterprozess (Steam-Sitzung als CS2 blockiert sonst den Start)
         calls = []
         old_dl = (t.download_subprocess, t.download_new_matches)
@@ -2581,7 +2848,10 @@ def clip_tests(work: Path) -> None:
             srv.shutdown()
             srv.server_close()
         t.CLIP_DIR, t.obs_config_dir, t.process_running, t.NETCON_PORT, t.clip_wait, t.clip_window, t.foreground_get = old
-        t.obs_exe, t.cs2_tools_installed, t.find_cs2_replay_folders, t.steam_exe = old_req
+        (t.obs_exe, t.cs2_tools_installed, t.find_cs2_replay_folders, t.steam_exe, t.clip_backend, t.csdm_cmd,
+         t.cs2_running) = old_req
+        os.environ.pop("CSDM_FAKE_LOG", None)
+        os.environ.pop("CSDM_FAKE_FAIL", None)
         if "orig" in locals():     # Spielername für die folgenden Tests zurücksetzen
             con.execute("UPDATE matches SET data=? WHERE file=?", (json.dumps(orig), m["file"]))
             con.commit()
@@ -2628,6 +2898,7 @@ def main() -> int:
         update_tests(work)
         lan_tests(work)
         gsi_tests(work)
+        clip_linux_tests(work)
         clip_tests(work)
         coach_tests(work)
         overview_tests(work)
