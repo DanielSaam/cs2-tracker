@@ -7,44 +7,8 @@ import de.cs2tracker.app.ui.resultText
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 
-// Reine Logik hinter Benachrichtigungen, Clips und Teilen (ohne Android, darum per Unit-Test prüfbar).
-
-/**
- * Matches, die in [new] dazugekommen sind, neueste zuerst. Ohne alten Stand (erste Abfrage nach dem Koppeln)
- * keine: sonst käme für jedes vorhandene Match eine Meldung.
- */
-fun newMatches(old: Summary?, new: Summary): List<MatchRow> {
-    if (old == null) return emptyList()
-    val known = old.matches.mapTo(HashSet()) { it.file }
-    return new.matches.filter { it.file !in known }
-}
-
-/** „Mirage 13:9 · Sieg“ */
-fun matchTitle(m: MatchRow): String =
-    "${mapName(m.map)} ${m.rounds_won ?: "–"}:${m.rounds_lost ?: "–"} · ${resultText(m.result)}"
-
-/** „22/15/4 · ADR 95 · HS 48% · Rating 1.24“ (Werte vom Server, wie die Übersicht). */
-fun matchLine(m: MatchRow): String = listOf(
-    "${m.kills ?: "–"}/${m.deaths ?: "–"}/${m.assists ?: "–"}",
-    "ADR ${fmt(m.adr, 0)}",
-    "HS ${pct(m.hs)}",
-    "Rating ${fmt(m.rating)}",
-).joinToString(" · ")
-
-/** Titel, Kurztext und (bei mehreren) eine Zeile pro Match für die Benachrichtigung. */
-data class NotifyText(val title: String, val text: String, val lines: List<String>, val file: String?)
-
-fun notifyText(fresh: List<MatchRow>): NotifyText? {
-    if (fresh.isEmpty()) return null
-    if (fresh.size == 1) {
-        val m = fresh.single()
-        val hl = m.highlights.maxByOrNull { it.score }
-        val text = matchLine(m) + (hl?.let { "\nBestes Highlight: ${it.title} (Runde ${it.r + 1})" } ?: "")
-        return NotifyText(matchTitle(m), text, emptyList(), m.file)
-    }
-    val lines = fresh.map { "${matchTitle(it)} · Rating ${fmt(it.rating)}" }
-    return NotifyText("${fresh.size} neue Matches ausgewertet", lines.first(), lines, null)
-}
+// Reine Logik hinter Clips und Teilen (ohne Android, darum per Unit-Test prüfbar). Benachrichtigungen:
+// Changes.kt (Vergleich) und Notify.kt (Texte).
 
 // ---- Clips (Ordner clips/ am PC, siehe docs/clips.md)
 

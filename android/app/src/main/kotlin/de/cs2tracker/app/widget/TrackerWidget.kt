@@ -34,7 +34,7 @@ import androidx.glance.layout.width
 import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
-import de.cs2tracker.app.EXTRA_FILE
+import de.cs2tracker.app.Notify
 import de.cs2tracker.app.MainActivity
 import de.cs2tracker.app.data.MatchRow
 import de.cs2tracker.app.data.Store
@@ -77,7 +77,7 @@ class TrackerWidget : GlanceAppWidget() {
         val m = s?.last
         val intent = Intent(ctx, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
-            if (m != null) putExtra(EXTRA_FILE, m.file)
+            putExtra(Notify.EXTRA_OPEN, if (m != null) "match:" + m.file else "home")
         }
         val size = LocalSize.current
         Column(

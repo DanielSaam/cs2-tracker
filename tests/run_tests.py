@@ -1111,6 +1111,14 @@ def lan_tests(work: Path) -> None:
                                lambda f: L("GET", "/api/v1/match?" + urllib.parse.urlencode({"file": f}), B))
             code, _, r = L("GET", "/api/v1/summary", {**B, "Accept-Encoding": "gzip"})
             check(code == 200 and r.getheader("Content-Encoding") == "gzip", "App: Zusammenfassung nicht komprimiert")
+            # Hintergrundabfrage: ETag (Start-Kennung + Datenstand), unverändert → 304 ohne Inhalt
+            etag = r.getheader("ETag") or ""
+            code, body, r = L("GET", "/api/v1/summary", {**B, "If-None-Match": etag})
+            check(re.fullmatch(r'"[0-9a-f]{8}-\d+"', etag) and code == 304 and not body and r.getheader("ETag") == etag,
+                  f"App: 304 bei gleichem ETag ({etag!r}, {code})")
+            check(L("GET", "/api/v1/summary", {**B, "If-None-Match": '"alt-0"'})[0] == 200, "App: 304 trotz anderem ETag")
+            check(L("GET", "/api/v1/summary", {"Authorization": "Bearer falsch", "If-None-Match": etag})[0] == 401,
+                  "App: 304 ohne gültiges Token")
             check(L("GET", "/api/v1/gibtsnicht", B)[0] == 404, "App: unbekannter Endpunkt")
             check(req(port, "GET", "/api/v1/summary")[0] == 200, "App: Zusammenfassung am PC nicht erreichbar")
 

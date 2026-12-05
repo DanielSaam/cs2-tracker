@@ -5691,6 +5691,8 @@ class Live:
         self.version = 0
         self.payload = b"null"
         self.app_summary, self.app_summary_gz, self.app_matches = b"null", b"", {}
+        # ETag der Zusammenfassung: Start-Kennung + Datenstand (version beginnt nach jedem Start wieder bei 1)
+        self.boot = secrets.token_hex(4)
         self.payload_gz = b""
         self.known: set[str] = set()    # ausgewertete oder übersprungene Demos (aktuelle Datenversion)
         self.failed: set[str] = set()   # mit Fehler abgebrochen -> erst nach Neustart oder geänderter Datei wieder
@@ -6344,9 +6346,13 @@ class LiveHandler(BaseHTTPRequestHandler):
         if name == "summary":
             with self.live.lock:
                 raw, gz = self.live.app_summary, self.live.app_summary_gz
+                etag = f'"{self.live.boot}-{self.live.version}"'
+            # Hintergrundabfrage der App: unverändert → 304 ohne Inhalt (spart Akku und Datenvolumen)
+            if etag in [t.strip() for t in (self.headers.get("If-None-Match") or "").split(",")]:
+                return self._send(304, b"", "application/json; charset=utf-8", {"ETag": etag})
             if gz and "gzip" in (self.headers.get("Accept-Encoding") or ""):
-                return self._send(200, gz, "application/json; charset=utf-8", {"Content-Encoding": "gzip"})
-            return self._send(200, raw, "application/json; charset=utf-8")
+                return self._send(200, gz, "application/json; charset=utf-8", {"Content-Encoding": "gzip", "ETag": etag})
+            return self._send(200, raw, "application/json; charset=utf-8", {"ETag": etag})
         if name == "match":
             file = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("file", [""])[0]
             with self.live.lock:

@@ -26,27 +26,42 @@ class Store(context: Context) {
         get() = prefs.getBoolean("vibrate", true)
         set(v) = prefs.edit().putBoolean("vibrate", v).apply()
 
-    /** Benachrichtigung, wenn am PC ein neues Match ausgewertet ist (UpdateWorker). */
+    /** Benachrichtigungen aus der Hintergrundabfrage (Arten einzeln in den Android-Einstellungen, Notify.kt).
+     *  Standard aus: die Berechtigung wird erst beim Einschalten erfragt (NotifyDialog). */
     var notify: Boolean
-        get() = prefs.getBoolean("notify", true)
+        get() = prefs.getBoolean("notify", false)
         set(v) = prefs.edit().putBoolean("notify", v).apply()
 
-    /** Nach der Berechtigung für Benachrichtigungen wurde schon einmal gefragt (nicht bei jedem Start erneut). */
-    var notifyAsked: Boolean
-        get() = prefs.getBoolean("notify_asked", false)
-        set(v) = prefs.edit().putBoolean("notify_asked", v).apply()
+    /** Hintergrundabfrage nur in einem Netz ohne Volumen (WLAN), sonst auch mobil (z. B. Tailscale unterwegs). */
+    var wlanOnly: Boolean
+        get() = prefs.getBoolean("wlan_only", true)
+        set(v) = prefs.edit().putBoolean("wlan_only", v).apply()
+
+    /** Hinweis „neu koppeln“ schon gezeigt (nur einmal pro verlorener Kopplung). */
+    var unpairNotified: Boolean
+        get() = prefs.getBoolean("unpair_notified", false)
+        set(v) = prefs.edit().putBoolean("unpair_notified", v).apply()
+
+    /** ETag der gespeicherten Zusammenfassung (nur gültig, solange die Datei da ist). */
+    val etag: String?
+        get() = if (cacheFile.exists()) prefs.getString("etag", null) else null
 
     fun unpair() {
-        prefs.edit().remove("token").apply()
+        prefs.edit().remove("token").remove("etag").apply()
         cacheFile.delete()
     }
 
     /** Letzte Zusammenfassung vom PC (roh), damit die App auch ohne Verbindung etwas zeigt. */
-    @Synchronized    // App und UpdateWorker schreiben beide
-    fun saveSummary(raw: String) {
+    fun saveSummary(raw: String, etag: String? = null) = synchronized(LOCK) {
         val tmp = File(cacheFile.parentFile, "summary.json.tmp")
         tmp.writeText(raw)
         tmp.renameTo(cacheFile)
+        prefs.edit().putString("etag", etag).apply()
+    }
+
+    companion object {
+        /** App und Hintergrundabfrage schreiben dieselbe Datei (eigene Store-Instanzen, darum ein gemeinsames Schloss). */
+        val LOCK = Any()
     }
 
     fun loadSummary(): Summary? = runCatching {

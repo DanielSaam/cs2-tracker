@@ -1,15 +1,7 @@
 package de.cs2tracker.app
 
-import android.Manifest
-import android.app.Activity
-import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
-import android.os.Build
 import android.os.Bundle
-import android.provider.Settings
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -33,14 +25,12 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.core.content.ContextCompat
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -54,6 +44,7 @@ import de.cs2tracker.app.ui.HomeScreen
 import de.cs2tracker.app.ui.IngameScreen
 import de.cs2tracker.app.ui.MatchScreen
 import de.cs2tracker.app.ui.MatchesScreen
+import de.cs2tracker.app.ui.NotifyDialog
 import de.cs2tracker.app.ui.Muted
 import de.cs2tracker.app.ui.PairScreen
 import de.cs2tracker.app.ui.TrackerTheme
@@ -67,7 +58,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        if (savedInstanceState == null) handle(intent)
+        Notify.channels(this)
+        if (savedInstanceState == null) openFrom(intent)
         setContent {
             TrackerTheme {
                 Box(Modifier.fillMaxSize()) {
@@ -80,20 +72,16 @@ class MainActivity : ComponentActivity() {
     // Benachrichtigung oder Widget, während die App schon läuft (launchMode singleTop)
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        handle(intent)
+        openFrom(intent)
     }
 
-    private fun handle(i: Intent?) {
-        i ?: return
-        model.openFromIntent(i.getStringExtra(EXTRA_FILE), i.getBooleanExtra(EXTRA_MATCHES, false))
-        i.removeExtra(EXTRA_FILE)
-        i.removeExtra(EXTRA_MATCHES)
+    /** Tippen auf Benachrichtigung oder Widget: Match, Liste oder Übersicht öffnen (Notify.EXTRA_OPEN). */
+    private fun openFrom(intent: Intent?) {
+        val open = intent?.getStringExtra(Notify.EXTRA_OPEN) ?: return
+        intent.removeExtra(Notify.EXTRA_OPEN)
+        model.openFromIntent(open)
     }
 }
-
-/** Darf die App Benachrichtigungen zeigen (ab Android 13 Laufzeit-Berechtigung)? */
-private fun notifyGranted(ctx: Context) = Build.VERSION.SDK_INT < 33 ||
-    ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -115,40 +103,7 @@ fun App(model: AppModel) {
     val ctx = LocalContext.current
     var menu by remember { mutableStateOf(false) }
     var confirmUnpair by remember { mutableStateOf(false) }
-    var notifyOn by remember { mutableStateOf(model.store.notify && notifyGranted(ctx)) }
-    val askNotify = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
-        model.store.notify = ok
-        notifyOn = ok
-    }
-    // Einmal nach dem Koppeln fragen; abgelehnt bleibt es aus (einschalten über das Menü)
-    LaunchedEffect(Unit) {
-        if (Build.VERSION.SDK_INT >= 33 && !model.store.notifyAsked && !notifyGranted(ctx)) {
-            model.store.notifyAsked = true
-            askNotify.launch(Manifest.permission.POST_NOTIFICATIONS)
-        }
-    }
-    fun toggleNotify() {
-        when {
-            notifyOn -> { model.store.notify = false; notifyOn = false }
-            notifyGranted(ctx) -> { model.store.notify = true; notifyOn = true }
-            // Zweimal abgelehnt fragt Android nicht mehr → Einstellungen der App öffnen
-            ctx is Activity && Build.VERSION.SDK_INT >= 33 &&
-                (!model.store.notifyAsked || ctx.shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS)) -> {
-                model.store.notifyAsked = true
-                askNotify.launch(Manifest.permission.POST_NOTIFICATIONS)
-            }
-            else -> {
-                model.store.notify = true
-                ctx.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                    .putExtra(Settings.EXTRA_APP_PACKAGE, ctx.packageName))
-            }
-        }
-    }
-    // Zurück aus den Einstellungen: Stand neu lesen
-    LifecycleResumeEffect(Unit) {
-        notifyOn = model.store.notify && notifyGranted(ctx)
-        onPauseOrDispose { }
-    }
+    var notifyDialog by remember { mutableStateOf(false) }
 
     Scaffold(
         containerColor = C.bg,
@@ -185,11 +140,7 @@ fun App(model: AppModel) {
                     IconButton(onClick = { menu = true }) { Text("⋮", fontSize = 22.sp) }
                     DropdownMenu(menu, { menu = false }) {
                         DropdownMenuItem(text = { Text("Verbunden mit ${model.store.base?.removePrefix("http://")}") }, onClick = {}, enabled = false)
-                        DropdownMenuItem(
-                            text = { Text("Benachrichtigung bei neuen Matches") },
-                            trailingIcon = { Text(if (notifyOn) "✓" else "", color = C.accent) },
-                            onClick = { menu = false; toggleNotify() },
-                        )
+                        DropdownMenuItem(text = { Text("Benachrichtigungen …") }, onClick = { menu = false; notifyDialog = true })
                         DropdownMenuItem(text = { Text("Entkoppeln") }, onClick = { menu = false; confirmUnpair = true })
                     }
                 },
@@ -245,6 +196,7 @@ fun App(model: AppModel) {
             text = { Text(model.error ?: "") },
         )
     }
+    if (notifyDialog) NotifyDialog(model) { notifyDialog = false }
     if (confirmUnpair) {
         AlertDialog(
             onDismissRequest = { confirmUnpair = false },

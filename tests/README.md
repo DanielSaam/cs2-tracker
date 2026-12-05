@@ -32,7 +32,8 @@ darüber laufen und prüft u. a.:
 - die Schnittstelle der Android-App (in `lan_tests()`, `app_summary_checks()`): Kopplung mit `"client": "app"` gibt
   das Token im JSON, `Authorization: Bearer` für Daten und Seite (setzt das Cookie für die WebView), falsches Token 401,
   Aktionen weiter 403; `/api/v1/summary` gegen die Rohdaten aus `/api/data` nachgerechnet (Zeilen, letztes Match,
-  Rating-Schnitt davor, Highlights, Formkurve, Kennzahlen aus eigenen Summen mit Bewertung, Ziele), `/api/v1/match`
+  Rating-Schnitt davor, Highlights, Formkurve, Kennzahlen aus eigenen Summen mit Bewertung, Ziele), `/api/v1/match`,
+  ETag der Zusammenfassung (gleiches `If-None-Match` → 304 ohne Inhalt, anderes → 200, ohne Token weiter 401)
 - die Ingame-Daten (`gsi_tests()`): `GameState` über eine Rundenfolge (ADR nur aus abgeschlossenen Runden, Tod mit
   beobachtetem Spieler, neues Match), GSI-Datei, Einrichtung, Token, kaputte/zu große Pakete, LAN abgewiesen,
   SSE-Ereignis, Map-Hinweise gegen `metric_values()`. Der CS2-Ordner ist im ganzen Test eine künstliche Installation.
