@@ -150,6 +150,7 @@ Liegt im [Datenordner](#datenordner).
 | `coach_auto` | Live-Ansicht: Bericht für neue Matches automatisch erzeugen (Standard `true`). |
 | `coach_reasoning` | Wird als `reasoning_effort` mitgeschickt, Standard `"none"` (Denk-Modus aus). `""` = nicht mitschicken. |
 | `coach_timeout` | Sekunden, die der Tracker auf eine Antwort wartet (Standard 300). |
+| `csdm_steam_start` | Nur Linux-Clips: CS Demo Manager startet CS2 über den Steam-Client statt direkt (Standard `true`, verhindert einen Absturz beim Start, siehe `docs/clips.md`). |
 
 ## Befehle
 

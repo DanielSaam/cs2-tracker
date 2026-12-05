@@ -2123,6 +2123,8 @@ const SWIPE_PX = 50;   // so weit muss ein Finger seitlich wischen, damit die Ru
 
 // ---- Clips: echte Spielszenen, von CS2 abgespielt und mit OBS aufgenommen (nur in der Live-Ansicht aufnehmbar)
 const clipBusy = {};   // "Datei|Art" -> "queued" | "running"
+let clipBackend = "";      // Weg für Clips: "vconsole" (Tools-Modus + OBS) oder "csdm" (Linux: CS Demo Manager)
+const clipRecorder = () => clipBackend === "csdm" ? "CS Demo Manager" : "OBS";
 const clipKey = (file, kind) => `${file}|${kind}`;
 // Clip-Arten: Zahl = ganze Runde (0-basiert), "h<Runde>" = nur das Highlight der Runde (wie im 2D-Replay), "reel"
 const clipSrc = (m, kind) => (m.clips || {})[kind === "reel" ? "reel" : typeof kind === "string" ? kind : "r" + kind];
@@ -2135,7 +2137,7 @@ function clipBtn(m, kind) {
   if (!src && !(CAN && m.playdemo && m.replay)) return "";
   const busy = st === "queued" || st === "running";
   const title = busy ? (st === "running" ? "Wird gerade aufgenommen …" : "Wartet auf die Aufnahme …")
-    : src ? `Clip ansehen: ${clipName(kind)}` : `Clip aufnehmen: ${clipName(kind)} (CS2 spielt die Demo im Vordergrund ab, OBS nimmt auf)`;
+    : src ? `Clip ansehen: ${clipName(kind)}` : `Clip aufnehmen: ${clipName(kind)} (CS2 spielt die Demo im Vordergrund ab, ${clipRecorder()} nimmt auf)`;
   if (kind === "reel")
     return `<button class="btn ghost" data-clip="reel" ${busy ? "disabled" : ""} title="${esc(title)}" style="margin-left:6px">🎬 ${
       busy ? (st === "running" ? "Nimmt auf …" : "Wartet …") : src ? "Alle Highlights" : "Alle Highlights aufnehmen"}</button>`;
@@ -2166,6 +2168,7 @@ async function clipRequest(m, kind) {
       body: JSON.stringify({ file: m.file, kind }) });
     d = await r.json().catch(() => ({}));
   } catch (e) { /* Tracker aus */ }
+  if (d.backend) clipBackend = d.backend;
   if (!r || !r.ok) {
     delete clipBusy[k];
     refreshClipButtons();
@@ -2173,21 +2176,24 @@ async function clipRequest(m, kind) {
     return toast("Der Tracker antwortet nicht.");
   }
   clipMissing = false;
-  toast(`${clipName(kind)}: Aufnahme angefordert. CS2 startet im Tools-Modus und braucht während der Aufnahme den Vordergrund, bitte so lange nicht am PC arbeiten.`, 9000);
+  toast(`${clipName(kind)}: Aufnahme angefordert. ${clipBackend === "csdm" ? "CS Demo Manager startet CS2 und nimmt auf" :
+    "CS2 startet im Tools-Modus und braucht während der Aufnahme den Vordergrund"}, bitte so lange nicht am PC arbeiten.`, 9000);
 }
 
-// Einrichtungsfenster: was für Clips fehlt (OBS, Workshop Tools, Steam), mit Anleitung und „Erneut prüfen“.
-// retry = Aufnahme, die daran gescheitert ist (wird angeboten, sobald alles da ist).
+// Einrichtungsfenster: was für Clips fehlt (OBS, Workshop Tools, Steam; unter Linux CS Demo Manager), mit Anleitung
+// und „Erneut prüfen“. retry = Aufnahme, die daran gescheitert ist (wird angeboten, sobald alles da ist).
 let clipMissing = false;   // letzte Prüfung in der Live-Ansicht: fehlt etwas?
+let clipMissNames = [];    // … und was (Namen aus der Prüfung)
+function clipMiss(list) { clipMissNames = list.filter(i => !i.ok).map(i => i.name); clipMissing = clipMissNames.length > 0; }
 function clipSetup(items, retry) {
   closeClip();
   const box = document.createElement("div");
   box.className = "clipbox"; box.id = "clipBox";
   const draw = list => {
     const ok = list.every(i => i.ok);
-    clipMissing = !ok;
+    clipMiss(list);
     box.innerHTML = `<div class="in setup"><div class="hd"><b>Clips einrichten</b><button class="close" id="clipX">Schließen ✕</button></div>
-      <div class="sub">${ok ? "Alles da. Clips können aufgenommen werden." : "Für Clips spielt CS2 die Demo ab und OBS nimmt sie auf. Dafür fehlt noch:"}</div>
+      <div class="sub">${ok ? "Alles da. Clips können aufgenommen werden." : `Für Clips spielt CS2 die Demo ab und ${clipRecorder()} nimmt sie auf. Dafür fehlt noch:`}</div>
       ${list.map(i => `<div class="req ${i.ok ? "ok" : "no"}"><span class="mk">${i.ok ? "✓" : "✗"}</span><div><b>${esc(i.name)}</b>
         ${i.ok ? `<span class="sub">gefunden</span>` : `<div class="sub">${esc(i.hint)}</div>
         <div class="lk">${(i.links || []).map(([t, u]) => `<a href="${esc(u)}" ${u.startsWith("http") ? 'target="_blank" rel="noopener"' : ""}>${esc(t)} ↗</a>`).join("")}</div>`}</div></div>`).join("")}
@@ -2196,7 +2202,7 @@ function clipSetup(items, retry) {
     box.querySelector("#clipX").onclick = closeClip;
     box.querySelector("#clipRecheck").onclick = async e => {
       e.target.disabled = true; e.target.textContent = "Prüfe …";
-      try { draw((await (await fetch("api/clip-check")).json()).items); }
+      try { const d = await (await fetch("api/clip-check")).json(); if (d.backend) clipBackend = d.backend; draw(d.items); }
       catch (err) { toast("Der Tracker antwortet nicht."); e.target.disabled = false; e.target.textContent = "Erneut prüfen"; }
       if (CAN && clipsMs.length) renderClipTodo(clipsMs);
     };
@@ -2211,12 +2217,14 @@ function clipSetup(items, retry) {
 async function clipCheck() {   // beim Start der Live-Ansicht: Hinweis im Reiter Clips, falls etwas fehlt
   try {
     const d = await (await fetch("api/clip-check")).json();
-    clipMissing = !d.ok;
+    if (d.backend) clipBackend = d.backend;
+    clipMiss(d.items || []);
+    clipMissing = clipMissing || !d.ok;
     if (clipsMs.length) renderClipTodo(clipsMs);
   } catch (e) { /* egal: geprüft wird beim Aufnehmen noch einmal */ }
 }
 async function clipSetupOpen() {
-  try { clipSetup((await (await fetch("api/clip-check")).json()).items); }
+  try { const d = await (await fetch("api/clip-check")).json(); if (d.backend) clipBackend = d.backend; clipSetup(d.items); }
   catch (e) { toast("Der Tracker antwortet nicht."); }
 }
 
@@ -2344,7 +2352,7 @@ function renderClipTodo(ms) {
   todo.sort((a, b) => b[1].score - a[1].score || (a[0].date < b[0].date ? 1 : -1));
   box.innerHTML = `<h2>Highlights ohne Clip <span class="sub">${todo.length > CLIP_TODO_N ? `die besten ${CLIP_TODO_N} von ${todo.length} · ` : ""}nur Demos,
       die noch da sind · CS2 kommt während der Aufnahme in den Vordergrund</span></h2>
-    ${clipMissing ? `<div class="clipwarn">Für Clips fehlt noch etwas (OBS Studio oder die CS2 Workshop Tools).
+    ${clipMissing ? `<div class="clipwarn">Für Clips fehlt noch etwas${clipMissNames.length ? ` (${esc(clipMissNames.join(", "))})` : ""}.
       <button class="mini" id="clipSetupBtn">Einrichtung ansehen</button></div>` : ""}
     ${todo.length ? todo.slice(0, CLIP_TODO_N).map(([m, h]) => hlRow(m, h, true, clipTodoBtn(m, "h" + h.r))).join("")
       : `<div class="sub">Zu allen Highlights mit vorhandener Demo gibt es schon einen Clip.</div>`}`;
