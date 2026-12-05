@@ -22,6 +22,7 @@ import os
 import queue
 import re
 import secrets
+import shlex
 import shutil
 import socket
 import sqlite3
@@ -98,6 +99,7 @@ DEFAULT_CONFIG = {
     "lan_access": False,       # Live-Ansicht auch im WLAN (Handy), nur für gekoppelte Geräte und nur lesend
     "lan_devices": [],         # gekoppelte Geräte (Name, Datum, Prüfsumme des Tokens; das Token selbst nie)
     "gsi_token": "",           # Ingame-Daten aus CS2: Token in game/csgo/cfg/gamestate_integration_cs2tracker.cfg
+    "csdm_steam_start": True,  # Linux-Clips: CS Demo Manager startet CS2 über den Steam-Client (docs/clips.md)
 }
 
 
@@ -3684,6 +3686,13 @@ OBS_VIDEO = {"baseWidth": 1920, "baseHeight": 1080, "outputWidth": 1920, "output
 # startet CS2 selbst mit eigenem Server-Plugin, nimmt mit startmovie + FFmpeg auf und schließt CS2 wieder.
 CSDM_ENV = "CS2_CSDM"         # Pfad zur CS-Demo-Manager-Datei (AppImage), falls nicht im PATH
 CSDM_TIMEOUT_S = 900          # Start von CS2 + Laden der Demo + Umwandeln; dazu kommt die Länge des Clips
+# CS Demo Manager startet CS2 unter Linux direkt über die Steam Linux Runtime
+# („_v2-entry-point --verb=waitforexitandrun -- …/cs2.sh <Startoptionen>“). Bei einem Nutzer stürzte CS2 so
+# reproduzierbar nach ~1 s ab (Segmentation fault, Code 139, CS2 1.42.0.1, CachyOS), über den Steam-Client
+# („steam -applaunch 730 …“) lief es stabil (Issue #6, 03.12.2026). CS Demo Manager erlaubt ein eigenes Runtime-Skript
+# (Einstellungen playback.customCs2SteamRuntimeScriptLocationEnabled/cs2SteamRuntimeScriptPath): der Tracker setzt dort
+# für die Dauer der Aufnahme CSDM_STEAM_SCRIPT ein, das CS2 über Steam startet und wartet, bis es wieder zu ist.
+CSDM_STEAM_WAIT_S = 120       # so lange darf Steam brauchen, bis CS2 läuft
 
 
 class ClipError(RuntimeError):
@@ -4342,9 +4351,11 @@ def csdm_requirements() -> list[dict]:
         items.append({"id": "cs2", "name": "Counter-Strike 2", "ok": False,
                       "hint": "Counter-Strike 2 wurde in keiner Steam-Bibliothek gefunden.",
                       "links": [["CS2 in Steam öffnen", "steam://nav/games/details/730"]]})
-    if not steam_exe():
+    if not steam_exe() or not process_running("steam.exe", "steam"):
         items.append({"id": "steam", "name": "Steam", "ok": False,
-                      "hint": "Steam wurde nicht gefunden; CS Demo Manager startet CS2 über Steam (Steam muss laufen).",
+                      "hint": ("Steam läuft nicht. Bitte Steam starten: CS Demo Manager startet CS2 nur bei laufendem "
+                               "Steam.") if steam_exe() else
+                              "Steam wurde nicht gefunden; CS Demo Manager startet CS2 über Steam (Steam muss laufen).",
                       "links": [["store.steampowered.com", "https://store.steampowered.com/about/"]]})
     return items
 
@@ -4570,6 +4581,125 @@ def clip_record(nc: Netcon, obs: Obs, m: dict, kind, me: str, say=print) -> Path
     return target
 
 
+CSDM_STEAM_SCRIPT = """#!/usr/bin/env bash
+# Vom CS2-Tracker erzeugt (Clips unter Linux, docs/clips.md), wird bei jeder Aufnahme neu geschrieben.
+# CS Demo Manager ruft das statt der Steam Linux Runtime auf: <dieses Skript> --verb=… -- <cs2.sh> <Startoptionen>.
+# Startet CS2 stattdessen über den Steam-Client und wartet, bis es wieder beendet ist (CS Demo Manager wartet auf uns).
+while [ $# -gt 0 ]; do a="$1"; shift; if [ "$a" = "--" ]; then shift; break; fi; done
+cs2_running() {   # pgrep fehlt unter Umständen (Steam Runtime) -> /proc
+  local f c
+  for f in /proc/[0-9]*/comm; do
+    IFS= read -r c < "$f" 2>/dev/null || continue
+    [ "$c" = "cs2" ] && return 0
+  done
+  return 1
+}
+{steam} -applaunch 730 "$@" >/dev/null 2>&1 &
+for i in $(seq 1 {wait}); do cs2_running && break; sleep 1; done
+cs2_running || exit 1
+while cs2_running; do sleep 1; done
+exit 0
+"""
+
+
+def csdm_settings_path() -> Path:
+    """settings.json von CS Demo Manager (Linux: $XDG_CONFIG_HOME/csdm bzw. ~/.config/csdm, sonst ~/.csdm)."""
+    if sys.platform.startswith("linux"):
+        base = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "csdm"
+    else:
+        base = Path.home() / ".csdm"
+    return base / "settings.json"
+
+
+def csdm_steam_script() -> Path:
+    """Schreibt das Startskript (CS2 über den Steam-Client) in den Datenordner und gibt den Pfad zurück."""
+    steam = steam_exe()
+    if not steam:
+        raise ClipError("Steam wurde nicht gefunden (CS2 soll über Steam starten).")
+    path = DATA_DIR / "csdm" / "cs2-ueber-steam.sh"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = CSDM_STEAM_SCRIPT.replace("{steam}", shlex.quote(steam)).replace("{wait}", str(CSDM_STEAM_WAIT_S))
+    if not path.is_file() or path.read_text(encoding="utf-8") != text:
+        path.write_text(text, encoding="utf-8", newline="\n")
+    path.chmod(0o755)
+    return path
+
+
+CSDM_SCRIPT_KEYS = ("customCs2SteamRuntimeScriptLocationEnabled", "cs2SteamRuntimeScriptPath")
+
+
+def csdm_settings_write(path: Path, data: dict) -> None:
+    tmp = path.with_name(path.name + ".cs2tracker.tmp")
+    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+@contextmanager
+def csdm_steam_start(enabled: bool = True):
+    """Für die Dauer einer Aufnahme: CS Demo Manager startet CS2 über CSDM_STEAM_SCRIPT (Steam-Client) statt über
+    die Steam Linux Runtime. Danach die beiden Einstellungen wie vorher (fehlten sie, wieder entfernt). Hat der Nutzer
+    selbst ein eigenes Runtime-Skript eingetragen, bleibt das unangetastet. CS Demo Manager liest settings.json bei
+    jedem Start von CS2 neu (getSettings()), läuft es gerade, greift die Änderung trotzdem."""
+    path = csdm_settings_path()
+    if not enabled or not sys.platform.startswith("linux") or not path.is_file():
+        yield None
+        return
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        pb = data.get("playback")
+    except (OSError, ValueError):
+        pb = None
+    if not isinstance(pb, dict) or (pb.get(CSDM_SCRIPT_KEYS[0]) and pb.get(CSDM_SCRIPT_KEYS[1])
+                                    and Path(str(pb[CSDM_SCRIPT_KEYS[1]])).name != "cs2-ueber-steam.sh"):
+        yield None
+        return
+    script = csdm_steam_script()
+    before = {k: pb[k] for k in CSDM_SCRIPT_KEYS if k in pb}
+    pb.update({CSDM_SCRIPT_KEYS[0]: True, CSDM_SCRIPT_KEYS[1]: str(script)})
+    csdm_settings_write(path, data)
+    try:
+        yield script
+    finally:
+        try:            # neu lesen: CS Demo Manager kann inzwischen selbst etwas gespeichert haben
+            data = json.loads(path.read_text(encoding="utf-8"))
+            pb = data.get("playback")
+            if isinstance(pb, dict) and pb.get(CSDM_SCRIPT_KEYS[1]) == str(script):
+                for k in CSDM_SCRIPT_KEYS:
+                    pb.pop(k, None)
+                pb.update(before)
+                csdm_settings_write(path, data)
+        except (OSError, ValueError):
+            pass
+
+
+def csdm_log() -> Path:
+    return csdm_settings_path().parent / "logs" / "csdm.log"
+
+
+def csdm_log_size() -> int:
+    try:
+        return csdm_log().stat().st_size
+    except OSError:
+        return 0
+
+
+def csdm_crash_hint(since: int, steam_start: bool) -> str:
+    """Ist CS2 während dieser Aufnahme abgestürzt (Code 139 = Segmentation fault)? Steht im Log von CS Demo Manager,
+    gelesen ab der Größe vor der Aufnahme (ältere Abstürze zählen nicht)."""
+    try:
+        with csdm_log().open("rb") as f:
+            f.seek(max(since, csdm_log().stat().st_size - 256_000))
+            new = f.read().decode("utf-8", "replace")
+    except OSError:
+        return ""
+    if not re.search(r"exited with code 139|Segmentation fault", new):
+        return ""
+    if steam_start:
+        return " CS2 ist abgestürzt (Code 139, Segmentation fault; Log: ~/.config/csdm/logs/csdm.log)."
+    return (" CS2 ist beim Start abgestürzt (Code 139). Hilft meist: CS2 über den Steam-Client starten lassen "
+            "(„csdm_steam_start“: true in der config.json, Steam muss laufen).")
+
+
 def clip_demo_path(m: dict) -> Path | None:
     """Pfad der Demo aus dem playdemo-Befehl des Matches (CS2-Ordner replays/ oder absoluter Pfad)."""
     cmd = str(m.get("playdemo") or "")
@@ -4607,7 +4737,7 @@ def csdm_config(demo: Path, segs: list[tuple[int, int]], me: str, name: str, out
 CSDM_ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
 
-def clip_record_csdm(m: dict, kind, me: str, say=print) -> Path:
+def clip_record_csdm(m: dict, kind, me: str, say=print, steam_start: bool = True) -> Path:
     """Linux ohne Workshop Tools: CS Demo Manager spielt die Abschnitte in CS2 ab und erzeugt daraus ein Video."""
     segs = clip_segments(m, kind)
     if not segs:
@@ -4629,46 +4759,53 @@ def clip_record_csdm(m: dict, kind, me: str, say=print) -> Path:
     CLIP_DIR.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix=".csdm-", dir=CLIP_DIR))
     try:
-        name = str(m.get("player_name") or "")
-        cfg = work / "auftrag.json"
-        cfg.write_text(json.dumps(csdm_config(demo, segs, me, name, work), ensure_ascii=False, indent=1),
-                       encoding="utf-8")
-        say("CS Demo Manager startet CS2 …")
-        limit = CSDM_TIMEOUT_S + sum(b - a for a, b in segs) / TICKRATE * 3
-        proc = subprocess.Popen(cmd + ["video", "--config-file", str(cfg)], stdout=subprocess.PIPE,
-                                stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, text=True, encoding="utf-8",
-                                errors="replace")
-        killed = []
-        timer = threading.Timer(limit, lambda: (killed.append(1), proc.kill()))
-        timer.start()
-        tail: list[str] = []
-        try:
-            for raw in proc.stdout:
-                for ln in CSDM_ANSI.sub("", raw).replace("\r", "\n").splitlines():
-                    ln = ln.strip()
-                    if ln:
-                        tail = (tail + [ln])[-8:]
-                        if re.match(r"(Recording|Converting|Concatenating|Moving|Installing|Waiting)", ln):
-                            say(re.sub(r"\s+\d+(:\d+)+$|\s+\d+(\.\d+)?\s*m?s$", "", ln))
-            code = proc.wait()
-        finally:
-            timer.cancel()
-            proc.stdout.close()
-        if killed:
-            raise ClipError(f"CS Demo Manager hat nach {limit / 60:.0f} min nicht fertig aufgenommen (abgebrochen).")
-        if code:
-            raise ClipError("CS Demo Manager: " + (" | ".join(tail[-3:]) or f"Fehler {code}"))
-        vids = sorted(work.rglob("*.mp4"), key=lambda f: f.stat().st_mtime)
-        # mehrere Abschnitte: CS Demo Manager hängt sie zu clip.mp4 zusammen, die Einzelteile heißen sequence-N-…
-        out = next((f for f in reversed(vids) if not f.name.startswith("sequence-")), None) if len(segs) > 1 else None
-        out = out or (vids[-1] if vids else None)
-        if not out or out.stat().st_size <= 0:
-            raise ClipError("CS Demo Manager hat kein Video erzeugt.")
-        target = clip_path(rid, kind)
-        os.replace(out, target)
-        return target
+        with csdm_steam_start(steam_start) as script:
+            return _csdm_run(cmd, demo, segs, rid, kind, m, me, work, say, bool(script))
     finally:
         shutil.rmtree(work, ignore_errors=True)
+
+
+def _csdm_run(cmd: list[str], demo: Path, segs: list, rid: str, kind, m: dict, me: str, work: Path, say,
+              via_steam: bool) -> Path:
+    log_at = csdm_log_size()
+    name = str(m.get("player_name") or "")
+    cfg = work / "auftrag.json"
+    cfg.write_text(json.dumps(csdm_config(demo, segs, me, name, work), ensure_ascii=False, indent=1),
+                   encoding="utf-8")
+    say("CS Demo Manager startet CS2 über Steam …" if via_steam else "CS Demo Manager startet CS2 …")
+    limit = CSDM_TIMEOUT_S + sum(b - a for a, b in segs) / TICKRATE * 3
+    proc = subprocess.Popen(cmd + ["video", "--config-file", str(cfg)], stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, text=True, encoding="utf-8",
+                            errors="replace")
+    killed = []
+    timer = threading.Timer(limit, lambda: (killed.append(1), proc.kill()))
+    timer.start()
+    tail: list[str] = []
+    try:
+        for raw in proc.stdout:
+            for ln in CSDM_ANSI.sub("", raw).replace("\r", "\n").splitlines():
+                ln = ln.strip()
+                if ln:
+                    tail = (tail + [ln])[-8:]
+                    if re.match(r"(Recording|Converting|Concatenating|Moving|Installing|Waiting)", ln):
+                        say(re.sub(r"\s+\d+(:\d+)+$|\s+\d+(\.\d+)?\s*m?s$", "", ln))
+        code = proc.wait()
+    finally:
+        timer.cancel()
+        proc.stdout.close()
+    if killed:
+        raise ClipError(f"CS Demo Manager hat nach {limit / 60:.0f} min nicht fertig aufgenommen (abgebrochen).")
+    if code:
+        raise ClipError("CS Demo Manager: " + (" | ".join(tail[-3:]) or f"Fehler {code}") + csdm_crash_hint(log_at, via_steam))
+    vids = sorted(work.rglob("*.mp4"), key=lambda f: f.stat().st_mtime)
+    # mehrere Abschnitte: CS Demo Manager hängt sie zu clip.mp4 zusammen, die Einzelteile heißen sequence-N-…
+    out = next((f for f in reversed(vids) if not f.name.startswith("sequence-")), None) if len(segs) > 1 else None
+    out = out or (vids[-1] if vids else None)
+    if not out or out.stat().st_size <= 0:
+        raise ClipError("CS Demo Manager hat kein Video erzeugt." + csdm_crash_hint(log_at, via_steam))
+    target = clip_path(rid, kind)
+    os.replace(out, target)
+    return target
 
 
 class ClipSession:
@@ -4683,9 +4820,9 @@ class ClipSession:
         self.focus = None           # Fenster, das vorher den Fokus hatte (bekommt ihn am Ende zurück)
         self.backend = clip_backend()
 
-    def record(self, m: dict, kind, me: str, say=print) -> Path:
+    def record(self, m: dict, kind, me: str, say=print, cfg: dict | None = None) -> Path:
         if self.backend == "csdm":
-            return clip_record_csdm(m, kind, me, say)
+            return clip_record_csdm(m, kind, me, say, bool((cfg or {}).get("csdm_steam_start", True)))
         self.open(say)
         return clip_record(self.nc, self.obs, m, kind, me, say)
 
@@ -6393,7 +6530,7 @@ class Live:
             if not row:
                 raise ClipError("Match nicht gefunden.")
             m = json.loads(row[0])
-            out = session.record(m, kind, self.me, say)
+            out = session.record(m, kind, self.me, say, self.cfg)
             self.refresh(con)
         except Exception as e:
             msg = str(e) if isinstance(e, ClipError) else f"Fehler: {e}"

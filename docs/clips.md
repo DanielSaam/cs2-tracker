@@ -62,7 +62,7 @@ Zwei Wege (`clip_backend()`, steht beim Öffnen der `ClipSession` fest): **`vcon
 - Geprüft 01.12.2026 mit OBS 33.0.3 und CS2: Highlights aus eigener Sicht, Längen = t1 − t0, CS2/OBS danach zu,
   Runden-Clips über die Live-Ansicht ohne ausgelösten Abruf. Attrappen in `run_tests.py` bilden die Eigenheiten nach.
 
-## Linux (Issue #6, ungeprüft mit echtem CS2)
+## Linux (Issue #6)
 
 Befund eines Nutzers (CachyOS, KDE Wayland, CS2 1.42.0.1, OBS 33.0.3, 03.12.2026):
 - Die „Counter-Strike 2 Workshop Tools“ (Steam-App 2279721) haben **kein Linux-Depot** → kein `libhammer.so`, kein
@@ -100,5 +100,40 @@ Umsetzung:
   neu; die Auswahl im Desktop-Dialog merkt sich OBS als `RestoreToken` in der Szenensammlung, `SetInputSettings` mit
   `overlay` lässt es stehen). Desktop-Audio bleibt unter Linux an (keine Quelle nur für den Ton eines Programms).
 
-Offen: echter Lauf mit CS Demo Manager (Plugin mit CS2 1.42.0.1? Liegt das Video wirklich im Unterordner? Exit-Code
-bei Fehlern?), Name der zusammengefügten Datei, PipeWire-Dialog beim ersten Mal über die Fernsteuerung.
+### Erster echter Lauf (Nutzer, 03.12.2026: CS2 1.42.0.1, CS Demo Manager 3.21.1, KDE Wayland, dieser Weg)
+
+- CS Demo Manager startet CS2 unter Linux direkt: `SteamLinuxRuntime_sniper/_v2-entry-point --verb=waitforexitandrun
+  -- <Spiel>/game/cs2.sh <Startoptionen>`. So stürzte CS2 3/3 nach ~1 s ab (`Segmentation fault`,
+  `Game process exited with code 139` in `~/.config/csdm/logs/csdm.log`), ohne Video.
+- Über den Steam-Client lief es stabil (`steam -applaunch 730 -insecure -novid +playdemo … -width 1920 -height 1080
+  -sw`): Clip 1920x1080, 60 fps, H.264 + AAC, 17,5 s, 33,6 MB, ~39 s insgesamt. Plugin danach wieder entfernt,
+  `gameinfo.gi` unverändert (sha256). Das Plugin von 3.21.1 lädt also auch mit CS2 1.42.0.1.
+- Der Nutzer hat dafür von Hand ein eigenes „CS2-Programm“ eingetragen (Wrapper in einem Schattenordner mit Symlinks,
+  weil CS Demo Manager den Spielordner aus dessen Pfad ableitet). Ursache des Absturzes (CS2, Runtime, Startweg) ist
+  nicht geklärt.
+
+### Start über den Steam-Client (`csdm_steam_start`, Standard an)
+
+- CS Demo Manager hat dafür eine eigene Einstellung (Quelle `src/node/counter-strike/launcher/start-counter-strike.ts`):
+  `playback.customCs2SteamRuntimeScriptLocationEnabled` + `playback.cs2SteamRuntimeScriptPath` ersetzen die Steam
+  Linux Runtime; der CS2-Pfad bleibt der echte (Plugin landet im echten Spielordner, kein Schattenordner nötig).
+- `csdm_steam_start()` trägt für die Dauer der Aufnahme `DATA_DIR/csdm/cs2-ueber-steam.sh` (`CSDM_STEAM_SCRIPT`,
+  bei jeder Aufnahme neu geschrieben) in `~/.config/csdm/settings.json` ein (`$XDG_CONFIG_HOME/csdm`, Windows/macOS
+  `~/.csdm`) und setzt danach beide Werte zurück (fehlten sie, wieder entfernt; nur wenn noch unser Skript drinsteht).
+  Ein eigenes Runtime-Skript des Nutzers bleibt unangetastet; ohne `settings.json` (nie geöffnet) passiert nichts.
+  CS Demo Manager liest `settings.json` bei jedem Start von CS2 neu (`getSettings()`), auch der laufende Dienst.
+- Das Skript überspringt alles bis `--` und den Pfad von `cs2.sh`, ruft `steam -applaunch 730 <Startoptionen>` auf,
+  wartet bis `CSDM_STEAM_WAIT_S` auf einen Prozess `cs2` (über `/proc/*/comm`, `pgrep` fehlt in der Steam Runtime)
+  und dann, bis er weg ist (CS Demo Manager räumt erst nach dem Ende des Startprozesses auf). Startet CS2 nicht:
+  Code 1.
+- Nebenwirkungen des Umwegs: Steam hängt die eigenen Startoptionen des Nutzers für CS2 an. Die Umgebungsvariablen
+  von CS Demo Manager kommen nicht bei CS2 an: `CSDM_WS_PORT` (Plugin nimmt dann den Standard 4574, geht nur schief,
+  wenn CS Demo Manager wegen belegtem Port ausgewichen ist) und die Vulkan-Ebene für die Ingame-Panels von CS Demo
+  Manager (für die Aufnahme egal).
+- `csdm_crash_hint()`: Bei Fehlern sucht der Tracker in den neuen Zeilen von `csdm.log` (ab Größe vor der Aufnahme)
+  nach Code 139 / Segmentation fault und hängt einen Hinweis an (ohne Steam-Start: „csdm_steam_start einschalten“).
+- Vorabprüfung: Steam muss laufen (`process_running("steam.exe", "steam")`), sonst bricht CS Demo Manager ab.
+
+Offen: Lauf des Trackers mit `cs2-ueber-steam.sh` (der Nutzer hat den Umweg von Hand getestet, nicht dieses
+Skript), mehrere Abschnitte (Alle Highlights) und weitere Demos, PipeWire-Dialog beim ersten Mal über die
+Fernsteuerung.
